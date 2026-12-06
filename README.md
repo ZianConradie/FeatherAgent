@@ -1,2 +1,520 @@
 # FeatherAgent
-A token-efficient, modular AI coding agent with a Hyprland-inspired tiling terminal interface. Built in Go.
+
+**Lightweight by design. Powerful by choice.**
+
+A token-efficient, modular AI coding agent with a Hyprland-inspired tiling terminal interface. Inspired by the lightweight experience of [Claude Code](https://github.com/anthropics/claude-code), the capabilities of [Hermes Agent](https://github.com/NousResearch/hermes-agent), and the dynamic tiling of [Hyprland](https://github.com/hyprwm/Hyprland).
+
+> **Status: Planning / pre-alpha.** No working implementation or release is available yet. Everything below describes the intended design and development roadmap, not existing functionality. Arch Linux is the initial target.
+
+## At a glance
+
+- **Token efficiency first:** RTK-based output compression, reactive context compaction, on-demand tools and skills, detailed usage analytics.
+- **A terminal that feels like a desktop:** Fullscreen TUI, automatic tiling, live tool output, code viewers, diffs and nested subagent clients.
+- **Modular by design:** Go runtime independent of the interface, interchangeable model providers and lazy-loaded MCP integrations.
+- **Flexible agents:** User-defined subagent profiles, independent contexts, bidirectional messaging and configurable internal models.
+- **Local-first application state:** YAML settings, JSONL sessions, Markdown memory and skills. Model requests may use remote API providers.
+
+## Development TODOs
+
+All items are intentionally unchecked. Development is incremental; each milestone should pass its tests before the next begins.
+
+### Milestone 1 — Core runtime
+- [ ] Initialize Go module and modular package structure.
+- [ ] Implement independent agent loop and typed event/control interface.
+- [ ] Implement unified model provider interface and OpenAI-compatible adapter.
+- [ ] Support streamed text and tool calls, sequential tool execution and cancellation.
+- [ ] Add a minimal runnable client and mock-provider tests.
+
+### Milestone 2 — Configuration and sessions
+- [ ] Implement YAML configuration, role-specific models and separate credentials.
+- [ ] Add append-only JSONL event history and session recovery/resume.
+- [ ] Resolve working directory and project configuration.
+- [ ] Add plain-text core prompt and global `SOUL.md` loading.
+
+### Milestone 3 — Terminal and file tools
+- [ ] Implement `terminal` and `process`, including cancellation, service detection and process ownership.
+- [ ] Implement `read_file`, pagination, output budgets and context-aware deduplication.
+- [ ] Implement `edit_file` and `write_file`, exact matching, stale-state checks, shared locks and atomic writes.
+- [ ] Verify file and process behavior in controlled local tests; enforce appropriate execution protections before general use.
+
+### Milestone 4 — Fullscreen tiling TUI
+- [ ] Implement chat, input, streamed Markdown, keyboard/mouse navigation and status area.
+- [ ] Build recursive largest-pane splitting, bottom-left chat placement and resize/reflow.
+- [ ] Add eight-pane capacity, 300-second visibility timeout, FIFO eviction and waiting queue.
+- [ ] Implement terminal, code, unified diff and generic pane renderers.
+- [ ] Add slash-command overlays, input history, message queue, `/btw`, `/steer` and cancellation controls.
+- [ ] Test simulated nested clients and pane lifecycle edge cases.
+
+### Milestone 5 — Permissions and RTK
+- [ ] Implement Plan, Manual, Auto and Bypass modes with runtime enforcement.
+- [ ] Fork RTK, strip unneeded features and build the Rust companion binary locally.
+- [ ] Integrate compression while preserving authorized raw output for the UI.
+- [ ] Test read-only isolation, approval flows, compression and error paths.
+
+### Milestone 6 — Context and usage
+- [ ] Implement reactive/manual compaction, original-history preservation and cache-aware prompt assembly.
+- [ ] Implement `session_search` over JSONL history.
+- [ ] Add `/usage`, model/subagent breakdowns, token/cost budgets and RTK savings estimates.
+- [ ] Add GPT-4-compatible `cl100k_base` fallback token counting.
+- [ ] Implement retry, overflow recovery and repeated-call detection.
+
+### Milestone 7 — Web, memory, skills and interactions
+- [ ] Integrate DDGS through an isolated Python environment.
+- [ ] Implement `web_search` and `web_fetch` with their read-only panes.
+- [ ] Implement on-demand project memory and Agent Skills support.
+- [ ] Add the bundled `featheragent` skill and approval-protected persistent skill changes.
+- [ ] Implement `todo` with persistent checklist pane and `ask_user` with focused question pane.
+
+### Milestone 8 — Subagents
+- [ ] Implement configurable, description-selected subagent profiles.
+- [ ] Implement `delegate`, `message_agent`, independent contexts and disposable parallel workers.
+- [ ] Render complete nested FeatherAgent clients with independent eight-tool-pane capacity.
+- [ ] Support parent/child messaging, cancellation, process handoff, concise final reports and cleanup.
+
+### Milestone 9 — MCP and dynamic tools
+- [ ] Implement user integration directory and `load_tool`.
+- [ ] Initialize MCP connections lazily and expose schemas on demand.
+- [ ] Preserve permission boundaries and output budgets for loaded tools.
+- [ ] Connect loaded tools to generic pane rendering.
+
+### Milestone 10 — Personal deployment and release preparation
+- [ ] Build development setup script and interactive `featheragent setup` wizard.
+- [ ] Run end-to-end smoke tests and real-provider coding tests.
+- [ ] Profile prompt and tool token costs; optimize based on measurements.
+- [ ] Test personal Arch Linux deployment.
+- [ ] Prepare installation instructions, licensing and upstream attribution for public release.
+
+### Future / deferred
+- [ ] Native graphical client using the same runtime and tiling principles.
+- [ ] macOS and Windows compatibility.
+- [ ] Native adapters for additional model providers.
+- [ ] Custom integration pane renderers.
+- [ ] Consider semantic session search and document extraction if useful.
+
+## Technical design
+
+The following sections preserve the detailed implementation plan, including tool schemas, UI rules and open decisions. They are the reference for future development.
+
+### 1. Vision and priorities
+
+FeatherAgent is planned as a coding-first agent built from scratch, using existing projects as design references rather than inheriting their architecture. General-purpose capabilities remain extensible.
+
+Priority order:
+
+1. Low token consumption, while retaining functionality and reliability.
+2. Clean, responsive interface.
+3. Runtime performance and other optimizations.
+
+An initial context under 20,000 tokens is a desirable target, not a hard limit. Implement functionality first, measure actual token consumption, then optimize the largest contributors. Avoid imposing a prescribed coding workflow on the model. User preferences belong in SOUL.md and skills; runtime safety, permissions and tool contracts remain enforced independently of prompt instructions.
+
+### 2. Architecture and dependencies
+
+- Go modular monolith; one primary application and Go module.
+- Fullscreen TUI first; graphical desktop client later, using the same runtime interface.
+- Agent runtime independent of the interface; headless execution must be possible without a graphical client.
+- Native Go channels and typed events connect runtime and interface. UI commands are sent back through an explicit control interface.
+- Independently loadable optional capabilities; avoid unnecessary services and abstraction layers.
+- OpenAI-compatible provider implementation first, behind a unified provider interface. Native provider adapters can be added later.
+- Fork RTK, build the Rust companion binary locally, remove unneeded features and add project-specific output filters. Do not reimplement its compression logic in Go by default.
+- DDGS as initial web-search backend, integrated through an isolated Python environment and a small Go-to-Python bridge. Keep provider interfaces interchangeable.
+- Development `setup.sh` installs/builds required components. An interactive setup wizard (`featheragent setup`) is a later release requirement; users should not need to edit environment files manually to get started.
+- Arch Linux first. Public-release usability, macOS and Windows support are deferred.
+
+#### Proposed repository layout
+
+```text
+featheragent/
+├── cmd/
+├── internal/
+│   ├── agent/
+│   ├── providers/
+│   ├── tools/
+│   ├── context/
+│   ├── sessions/
+│   ├── permissions/
+│   ├── subagents/
+│   ├── skills/
+│   ├── usage/
+│   ├── config/
+│   ├── events/
+│   └── tui/
+│       ├── layout/
+│       ├── panes/
+│       ├── overlays/
+│       └── components/
+├── integrations/
+│   ├── rtk/
+│   └── ddgs/
+├── skills/
+│   └── featheragent/
+│       └── SKILL.md
+├── docs/
+├── go.mod
+├── go.sum
+└── README.md
+```
+
+Folder names are a proposed starting structure, not a requirement to introduce empty abstractions.
+
+#### Event interface
+
+Example events: `agent.started`, `agent.message.delta`, `agent.completed`, `tool.started`, `tool.output.delta`, `tool.completed`, `tool.failed`, `subagent.spawned`, `subagent.message`, `subagent.completed`, `permission.requested`, `permission.resolved`, `context.compacted`, `usage.updated`, `todo.updated`. Include ownership/agent and call identifiers where needed. Do not make the core depend on a pane renderer. Critical state transitions must not be lost when the UI is slow.
+
+### 3. Agent runtime and providers
+
+A turn begins with a user request. Stream model text and tool calls. Execute all calls from a model response **sequentially in the requested order**; return their results together in the next model request. Continue until completion, cancellation, a blocker or a configured budget pause. Background services and independent subagents are exceptions to blocking execution, not a change to the per-agent sequential tool-call policy.
+
+Support streaming responses/tool calls, configurable reasoning effort, vision attachments, reasoning summaries where exposed by the provider, provider-specific parameters, prompt caching where supported, cancellation, configurable context window and output-token maximum. Handle unsupported features gracefully; do not invent provider usage fields.
+
+No hard model-round limit by default. Optional token and cost budgets; ask the user when configured limits are reached. Detect repeated tool-call loops. Compact context as needed. Retry transient failures with exponential backoff, respecting provider retry guidance; retry network errors up to three times. Invalid credentials stop the request with an actionable error. Context overflow triggers compaction and retry where feasible. Tool failures return to the model for recovery. No automatic model fallback unless explicitly configured. All retries are visible and cancellable.
+
+#### Role-specific models and subagent selection
+
+Main, compaction, permissions and service-check models are configurable independently; missing roles fall back to the main model. Subagents are user-defined profiles with a model, effort and natural-language description. The main agent selects profiles from their descriptions; the runtime does not hardcode a task-to-model hierarchy.
+
+Illustrative configuration (model names/efforts are user examples; not validated API identifiers):
+
+```yaml
+models:
+  main: luna
+  compaction: luna-light
+  permissions: luna-light
+  service_check: luna-light
+subagents:
+  luna-light:
+    model: gpt-6-luna
+    effort: low
+    description: Simple edits, renaming and codebase exploration.
+  luna:
+    model: gpt-6-luna
+    effort: max
+    description: General-purpose coding, implementation and debugging.
+  sol:
+    model: gpt-6-sol
+    effort: medium
+    description: Complex tasks Luna cannot solve.
+  astra:
+    model: gpt-6-astra
+    effort: medium
+    description: Exceptionally difficult tasks Sol cannot solve.
+```
+
+### 4. Configuration, context and persistence
+
+#### Configuration
+
+YAML global configuration under `~/.config/featheragent/`, with optional `.featheragent/` project overrides. Keep API credentials separate from project configuration. Core system prompt exists as an editable plain-text file; no dedicated prompt-editing command. The precise configuration schema, secret store and prompt filename are implementation decisions.
+
+`featheragent` uses the current working directory; `featheragent /path/to/project` selects a directory; resuming restores the session's working directory. Project config, memory and skills resolve against that directory.
+
+#### Prompt assembly and context
+
+Use stable prompt sections to improve cache reuse: core prompt, SOUL.md, system tool definitions, user integration names and short descriptions, skill names and short descriptions, subagent profiles, and environment information. Full project memory, skills and user tool definitions load only on demand. Keep required runtime instructions concise, but do not force an arbitrary 2,000-token budget.
+
+Reactive compaction at a configurable context threshold, with manual `/compact`. Preserve original session history. Use a configurable compaction model and make prior messages retrievable. Track when compaction invalidates cached read knowledge; do not return deduplication stubs referencing content that is no longer available. Prefer stable prompt/cache prefixes and avoid unnecessary compaction.
+
+#### Persistence and memory
+
+- Append-only JSONL session files: user/assistant messages, tool calls and results, compaction events, subagent reports and other necessary state. Support crash recovery and resuming. Keep raw output separately where needed, referenced from session events. Never confuse a compressed prompt with the original transcript.
+- `SOUL.md`: global identity, communication preferences and instructions; always loaded. Agent modification requires user approval.
+- `.featheragent/MEMORY.md`: human-readable, agent-managed project memory, loaded only when explicitly requested. No automatic project-memory injection on quick tasks.
+- Session history: actual conversation and event history, with on-demand retrieval of compacted or past content.
+- Search JSONL files initially with keywords, not embeddings or a database. Semantic search is a possible future improvement, not a requirement.
+
+#### Tool output and usage
+
+Use the RTK fork for terminal compression. Shared output management limits model-visible output, stores oversized output locally, and provides references/pagination for retrieval. Full authorized output remains inspectable in the TUI. Native tools and MCP responses need their own output limiting even when RTK cannot handle them. Do not summarize source files automatically.
+
+`/usage` tracks provider-reported input, output, cached and reasoning tokens when available; per-model/subagent totals; estimated costs; context utilization; estimated breakdown of prompt/tool definitions/tool output/history; estimated RTK savings; and internal calls (compaction, permissions, service checks). Include current session, today and lifetime ranges. Use GPT-4's `cl100k_base` tokenizer (tiktoken or a compatible Go implementation) as the fallback for estimates; label estimates clearly. Pricing not available from the provider/configuration should be shown as unknown, not zero.
+
+### 5. Permission modes
+
+| Mode | Behaviour |
+|---|---|
+| Plan | Read-only. File inspection and web research allowed; writes, edits and other side effects blocked. Enforce at runtime, including commands and MCP tools; when read-only status cannot be verified, refuse the operation. |
+| Manual | Ask the user to approve every tool call. |
+| Auto | Determine whether an operation is safe and whether human approval is needed, using a configurable model. Deterministic checks can handle obvious cases and reduce model calls. Uncertain or failed classifications require user approval rather than silently proceeding. |
+| Bypass permissions | No interactive permission checks. Explicitly selected by the user. Does not remove tool correctness checks, process ownership or structural runtime constraints. |
+
+Permissions propagate to subagents and loaded tools; subagents cannot independently elevate their authority. Persistent skill and SOUL changes require user approval as separately agreed. Permission checks are not merely system prompt instructions. Implement robust filesystem/process isolation for Plan mode rather than relying on command-name heuristics alone. Exact sandbox implementation remains open.
+
+### 6. Fullscreen TUI
+
+Feels like a normal desktop GUI inside the terminal. Mouse support, keyboard navigation, scrollable panes, overlays, command palette/autocomplete, multiline input, input history, streamed Markdown and syntax highlighting. Status area shows model, mode, context and cost. Bubble Tea/Lip Gloss are suggested candidates, not finalized dependencies.
+
+#### Recursive tiling
+
+- Main chat is always bottom-left and at least tied for the largest pane.
+- Start with a single chat pane. Each new tiled pane splits the largest existing pane into two equal halves along its longer dimension: if wider than tall, divide into left/right; if taller than wide, divide into top/bottom.
+- Keep chat in the left or bottom child when it must split. For equal-area candidates prefer splitting non-chat panes to preserve chat space.
+- Use a recursive binary space partitioning tree. Removing a pane allows its sibling to reclaim the space; maintain chat positioning/size invariants when recomputing layout.
+- Compare rendered physical dimensions, accounting for terminal cell aspect ratio; exact tie-break and resize policy still need to be defined.
+- Subagent panes contain a complete nested FeatherAgent client, with their own chat and independent eight-tool-pane capacity. No recursive subagents.
+- Tool-specific renderers reuse common primitives; generic renderer for loaded integrations. Tool logic never renders directly.
+
+#### Pane lifecycle
+
+- Default maximum: eight **tool panes** per client, configurable; main chat is excluded. Persistent todo pane is excluded.
+- Default pane visibility timeout: 300 seconds, configured by runtime/user, never a model-provided tool argument. It begins when the pane becomes visible. Keep execution timeout separate.
+- Two normal removal mechanisms: visibility timeout or FIFO overflow. Evict the oldest non-running eligible pane when adding would exceed capacity. Preserve outputs in session history.
+- When all eligible slots are running, queue new pane requests. They become visible only when a slot is available, then start their own timer. Running panes should not be interrupted merely to evict them.
+- Todo pane persists until all tasks are completed/cancelled; unfinished tasks remain visible if the agent stops early. No timeout or FIFO eviction.
+- Clarification pane is protected while waiting, grabs focus, closes when answered.
+- Ordinary tool panes do not steal keyboard focus while the user is typing. Completed subagent panes can be inspected after the runtime is disposed, subject to applicable pane lifecycle policy.
+
+#### Interaction and cancellation
+
+- Normal input + Enter: queue until the current task finishes; then send as an ordinary new user message.
+- `/btw <prompt>`: independent, tool-free model request using a snapshot of the main agent's active context. Neither question nor answer enters the main context. Show the answer separately; count usage.
+- `/steer <prompt>`: add a message to the next model round, without canceling the ongoing workflow.
+- Double Esc: cancel current task, retain completed work and context, return to idle. Ctrl+C exits FeatherAgent.
+- Cancellation must propagate to active model/foreground tool calls and unblock waiting UI interactions. Background service survival policy on exit remains to be finalized.
+
+#### Slash commands
+
+| Command | Function |
+|---|---|
+| `/help` | List commands |
+| `/new` | Start a session |
+| `/sessions` | Browse/resume sessions |
+| `/model` | Model and reasoning effort |
+| `/providers` | Manage providers |
+| `/compact` | Force compaction |
+| `/permissions` | Change mode |
+| `/skills` | Manage skills |
+| `/mcp` | Manage MCP integrations |
+| `/btw` | Tool-free side question |
+| `/steer` | Steer active workflow |
+| `/usage` | Usage, cost and context analytics |
+| `/settings` | Settings overlay |
+
+Management commands open TUI overlays. Installed skills can be invoked as slash commands (e.g. `/grilling`); the exact collision policy with built-ins is open. No `/prompt` command; use the plain-text file directly.
+
+### 7. System tools (15)
+
+System tool names, descriptions and usage guidance are available on every request. User-level integrations appear in a lightweight directory and are expanded on demand. No dedicated `search` tool: use terminal commands such as grep, rg and find. No dedicated Git, package-manager, Python or build tool. The following contracts describe model-visible parameters, not internal ownership/session/authorization fields.
+
+#### 1. `terminal`
+
+| Parameter | Type | Default |
+|---|---|---|
+| command | string | required |
+| timeout | integer (seconds) | 120 |
+| workdir | string | session working directory |
+| pty | boolean | false |
+
+Stateless per-invocation working directory, configured shell, cancellation and permission checks. No model-supplied description, pane_timeout or background flag. If timeout exceeds 600 seconds, use the service-check model to classify whether the command is a service; background detected services, otherwise execute normally in foreground. Capture output, compress through RTK and apply output budget. Return output, exit code, duration, truncation/reference information; background execution returns running status and process ID. Full authorized output remains available to UI and retrieval.
+
+**Pane:** Read-only terminal emulator, ANSI colors, live scrollable output, command and cwd, running/completed/failed status, duration/exit code, visibility expiration. No interactive typing into ordinary terminal pane; process input is handled separately.
+
+#### 2. `process`
+
+| Parameter | Type | Default |
+|---|---|---|
+| action | enum | required |
+| process_id | string | required except list |
+| data | string | optional |
+| timeout | integer (seconds) | 120 |
+| offset | integer | optional |
+| limit | integer | 200 log lines |
+
+Actions: `list` (background processes), `poll` (status and new output), `log` (paged output), `wait` (until exit or timeout, with partial output), `write` (raw stdin), `submit` (stdin plus Enter), `close` (EOF), `kill` (terminate), `handoff` (transfer subagent-owned process to parent; data describes purpose). Support unique ID prefixes. Ownership, output limits, completion/error notification and duplicate-notification suppression are internal. Retain completed results for inspection at least within the owning session. Clean up subagent-owned processes unless handed off.
+
+**Pane:** None.
+
+#### 3. `read_file`
+
+| Parameter | Type | Default |
+|---|---|---|
+| path | string | required |
+| offset | integer | 1 |
+| limit | integer | 500 lines |
+
+Absolute/relative paths, line numbers, negative offsets for tail reads, total lines and file size, truncation and next_offset. Character/token caps apply to formatted output. Deduplicate unchanged identical regions only when the content remains in active context; warn on third consecutive identical read and block the fourth if still applicable. Compaction or file changes invalidate stale dedup entries. Reject unsupported binaries, devices, FIFOs, sockets and unsafe special paths. Protect sensitive credentials/internal files; identify unresolved Git conflict markers. Vision-supported image input where available. Document extraction deferred.
+
+**Pane:** Read-only code editor, language highlighting, line numbers, horizontal/vertical scrolling, requested section; image preview where terminal supports it.
+
+#### 4. `edit_file`
+
+| Parameter | Type | Default |
+|---|---|---|
+| path | string | required |
+| old_string | string | required |
+| new_string | string | required |
+| replace_all | boolean | false |
+
+Exact matching only initially. Reject absent/ambiguous matches unless replace_all permits multiple matches. Require relevant prior read, detect stale file state, lock per resolved path, write atomically, return actual absolute path and compact diff. After three failed matches, instruct rereading. Update/invalidate read tracking. No fuzzy matching or V4A patches initially.
+
+**Pane:** Read-only unified Git-style diff, red removals, green additions, syntax highlighting, context lines, scrolling and approval controls when needed. Full diff in UI.
+
+#### 5. `write_file`
+
+| Parameter | Type | Default |
+|---|---|---|
+| path | string | required |
+| content | string | required |
+
+Create missing parents. For existing files require full-file knowledge and verify SHA-256 baseline; reject stale overwrites. Atomic writes, shared file locking, sensitive file protection, binary overwrite rejection, guard against accidentally copying read_file line-number prefixes. Successful own write establishes a current full-file baseline. Hint to use edit_file for small edits. Return success, resolved path, created/overwritten state and write statistics; do not echo supplied content.
+
+**Pane:** Reuse unified diff renderer; new files show all additions, existing files show changes.
+
+#### 6. `web_search`
+
+| Parameter | Type | Default |
+|---|---|---|
+| query | string | required, non-empty |
+| limit | integer | 5 |
+| recency | integer (days) | unrestricted |
+
+DDGS initial backend; provider abstraction. Return title, URL and short snippet. Deduplicate, cache and bound output. No auto-fetch or LLM summary. Recency must be honored when backend supports it; report lack of support rather than inventing filtering. Configurable providers via YAML.
+
+**Pane:** Scrollable read-only Google-style results, query, titles, URLs, snippets and status; URLs open in user's browser.
+
+#### 7. `web_fetch`
+
+| Parameter | Type | Default |
+|---|---|---|
+| url | string | required |
+| offset | integer | 1 |
+| limit | integer | 500 lines |
+
+One URL per call, clean Markdown reader content (headings, links, tables, code when extractable). Remove navigation/clutter, no LLM summarization, cache and paginate, bound output. Validate public HTTP(S) URLs, block private/internal network access including redirect destinations, avoid leaking URL credentials, replace inline base64 image payloads with safe text/placeholders, treat content as untrusted. DDGS extraction is a candidate; backend may need a dedicated extractor for Markdown fidelity.
+
+**Pane:** Read-only browser reader mode, URL and rendered Markdown with scrolling.
+
+#### 8. `todo`
+
+| Parameter | Type | Default |
+|---|---|---|
+| todos | array of task objects | omitted = read |
+| merge | boolean | false |
+
+Task object: id, content, status (`pending`, `in_progress`, `completed`, `cancelled`). Omission reads current list; supplied array replaces it unless merge is true (update by ID). Return list, revision and status counts. Persist across compaction.
+
+**Pane:** One persistent checklist per client, progress bar, task states and counts. Updates in place. No timeout, eviction or tool-pane quota usage. Closes when all tasks are completed/cancelled. Unfinished tasks stay visible on early stop.
+
+#### 9. `ask_user`
+
+Model-visible shape: list of 1–5 questions, each with question text, optional choices and optional recommendation. Exact field names to be finalized. Always support custom free text, even for multiple choice. Pause workflow, return answers, handle cancellation.
+
+**Pane:** Focused question dialog inside a pane, questions shown sequentially, radio-style choices or text field, optional recommendation, waiting state. No expiration/eviction while awaiting input; closes on response.
+
+#### 10. `memory`
+
+| Parameter | Type | Default |
+|---|---|---|
+| action | enum: read, write, append | required |
+| content | string | optional (required for mutations) |
+
+Project memory only, `.featheragent/MEMORY.md`. Missing file reads as empty. Respect permissions, use shared safe file operations. No automatic prompt injection.
+
+**Pane:** Read-only Markdown viewer for reads; unified diff for writes/append.
+
+#### 11. `session_search`
+
+| Parameter | Type | Default |
+|---|---|---|
+| query | string | required for search |
+| scope | enum: current, project, global | project |
+| limit | integer | 5 |
+| session_id | string | optional |
+| around_message_id | message identifier | optional |
+| window | integer | proposed 5 surrounding messages |
+
+Keyword search JSONL session history, return excerpts, IDs, timestamps and message references. Support retrieving surrounding messages by reference without requiring a keyword. Bound outputs, include compacted history in current-session search, keep session access scoped to user-authorized records.
+
+**Pane:** None; subtle conversation indication sufficient.
+
+#### 12. `skill`
+
+| Parameter | Type | Default |
+|---|---|---|
+| action | enum: read, create, update, delete | required |
+| name | string | required |
+| content | string | optional |
+| scope | enum: global, project | global |
+| file | string | SKILL.md |
+
+Standard Agent Skills format. Global skills in `~/.config/featheragent/skills/`, project skills in `.featheragent/skills/`. Include names/descriptions every request, read full instructions or reference files on demand. Validate frontmatter and file paths; support reference files and scripts without automatically executing them. Creation/update/deletion requires explicit user approval. Ship a bundled `featheragent` skill documenting functionality and configuration. Installed skills may be invoked by slash command.
+
+**Pane:** None for reads; diff viewer and approval UI for persistent changes.
+
+#### 13. `load_tool`
+
+| Parameter | Type | Default |
+|---|---|---|
+| name | string | required |
+
+Load a user integration (primarily MCP) lazily, exposing full schemas/instructions for subsequent model rounds of the current turn. Connections initialize on demand; duplicate loads do not duplicate schemas. Concise errors; permission checks apply to resulting tools.
+
+**Pane:** None for loading. Executing loaded tools can open generic panes for arguments/progress/results; custom renderers deferred.
+
+#### 14. `delegate`
+
+| Parameter | Type | Default |
+|---|---|---|
+| agent | string | required configured profile name |
+| task | string | required |
+| context | string | optional |
+
+Spawn asynchronous independent agent with fresh context, configured model/effort, inherited working directory and applicable permissions, selected tools/skills. Parent can keep working and cancel subagent. Bidirectional messaging; concise final report delivered automatically. Flat hierarchy: no delegation by subagents. Disposable: no resume; retain results/history for inspection, release runtime resources. Parallel subagents allowed, with configurable resource/concurrency limits. Return a unique subagent identifier so the parent can address it.
+
+**Pane:** Nested FeatherAgent client within a tiled pane, independent chat and eight-tool-pane capacity, own live output and usage. Completed runtime disposed, pane available for inspection until lifecycle removal.
+
+#### 15. `message_agent`
+
+| Parameter | Type | Default |
+|---|---|---|
+| recipient | string | required |
+| message | string | required |
+
+Parent sends to running subagents; subagents send to parent only. Queue message for recipient's next model round without interrupting current tools. Progress, clarification and discoveries can be communicated during execution. Do not inject entire subagent transcripts into parent context. Automatic completion report is separate.
+
+**Pane:** None; show messages in agent chats with clear sender labels.
+
+### 8. Development milestones
+
+| # | Deliverable | Minimum acceptance checkpoint |
+|---|---|---|
+| 1 | Core loop + provider interface | Mock provider exercises streaming, multi-call sequential execution and cancellation; minimal runnable client. |
+| 2 | YAML config + JSONL sessions | Load config; append and replay session; resume restores cwd. |
+| 3 | Terminal and file tools | Correct output, read/write/edit, pagination, staleness, locking and cancellation tests. |
+| 4 | Fullscreen TUI + recursive layout | Dynamic pane creation, resizing, FIFO/timeouts, queueing, renderer reuse and simulated nested panes. |
+| 5 | Permissions + RTK fork | Mode enforcement; authorized raw/compressed output separation; compression tests and safe failure paths. |
+| 6 | Context management + usage | Reactive/manual compaction, history retrieval, token fallback, cache-aware behavior and usage totals. |
+| 7 | Web, memory, skills + remaining local interactions | DDGS bridge, reader extraction, memory/skill persistence, todo and clarification workflows. |
+| 8 | Subagents + messaging | Profile selection, parallel workers, nested clients, steering, disposal, service ownership and final reports. |
+| 9 | MCP + lazy loading | Integrations discoverable, schemas loaded once per turn, permissions preserved, generic panes. |
+| 10 | Installation, release tests, optimization | Setup wizard, end-to-end smoke tests, measured token optimization, personal deployment; public polish when ready. |
+
+These checkpoints are proposed testable deliverables. Build and test incrementally. Early milestones use controlled local testing; tool execution must have appropriate protections before general use even though the full permissions subsystem is milestone 5.
+
+#### Testing
+
+Use Go's standard test framework. Unit tests for tools, config, usage and permissions; integration tests for model loop, persistence and compaction; deterministic mock provider to avoid spending API credits; TUI layout tests for split, resize, nested layout, eviction and timers; manual live-provider coding tasks when necessary. Each milestone must pass its tests before moving on. External dependencies should have controlled test fixtures where practical.
+
+### 9. Remaining implementation details (not yet decided)
+
+Resolve these details as the relevant milestones are implemented.
+
+- Exact Go TUI dependencies, module paths, event/control schemas, configuration keys and defaults not explicitly agreed, storage paths for logs/usage, and prompt filename.
+- Exact layout tie-breaks, resize/reflow behavior and handling narrow nested panes. Equal splits naturally make chat tied for largest at times; enforce bottom-left placement when rebuilding after eviction. Determine if special clarification panes count against the normal capacity and how to handle capacity when waiting for user input.
+- Running-pane expiration semantics: the timer starts on visibility and running panes are protected from FIFO eviction; whether a running pane is protected against timeout eviction is still open. No model pane_timeout argument (later decision supersedes early suggestion).
+- Raw output capture before RTK filtering, RTK fork scope/build strategy and retrieval references; inspect the upstream implementation during integration.
+- DDGS bridge protocol and lifecycle, extraction fidelity, supported recency filters, request caching policy and URL safety implementation.
+- Plan-mode isolation backend, sensitive data redaction, file concurrency guarantees against external edits and safe command/process cancellation. Runtime guarantees should not depend on a model's judgment alone.
+- Process lifetimes on session exit/resume, exact service timeout semantics, and duplicate completion event handling. Decide whether any explicit service override is needed later; not part of the current terminal schema.
+- Subagent cancellation/control surface, waiting strategy for outstanding subagents, how late reports enter context, concurrency default, and exact workspace removal policy.
+- Skill name collisions, exact ask_user schema, session search matching semantics, token/cost reporting details and model-specific API support.
+- No code has been implemented or tested as part of this design document. Upstream repository references and supplied snippets informed design discussions; this is not a dependency audit or a guarantee of current upstream APIs.
+
+### 10. Design references
+
+These are references discussed during planning, not mandatory dependencies other than the selected RTK fork and DDGS backend. Upstream behavior must be checked when implementing relevant milestones.
+
+- RTK: https://github.com/rtk-ai/rtk
+- Grilling skill: https://github.com/mattpocock/skills/blob/main/skills/productivity/grilling/SKILL.md
+- Hermes SOUL: https://hermes-agent.nousresearch.com/docs/guides/use-soul-with-hermes
+- Hermes skills: https://hermes-agent.nousresearch.com/docs/user-guide/features/skills
+- Hermes self-knowledge skill: https://hermes-agent.nousresearch.com/docs/user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-hermes-agent
+- Hermes tool implementations consulted during design: terminal, process, file read/edit/write, web search/extraction, todo, clarify, memory, session search. Use as design references; do not assume Python implementation details transfer directly to Go.
