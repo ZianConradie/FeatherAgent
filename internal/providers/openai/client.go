@@ -28,11 +28,12 @@ type Client struct {
 }
 
 type request struct {
-	Model    string        `json:"model"`
-	Messages []wireMessage `json:"messages"`
-	Tools    []tool        `json:"tools,omitempty"`
-	Stream   bool          `json:"stream"`
-	Usage    usage         `json:"stream_options"`
+	Model           string        `json:"model"`
+	ReasoningEffort string        `json:"reasoning_effort,omitempty"`
+	Messages        []wireMessage `json:"messages"`
+	Tools           []tool        `json:"tools,omitempty"`
+	Stream          bool          `json:"stream"`
+	Usage           usage         `json:"stream_options"`
 }
 
 type wireMessage struct {
@@ -134,7 +135,7 @@ func (c *Client) stream(ctx context.Context, in agent.Request, emit func(agent.S
 		t.Function.Name, t.Function.Description, t.Function.Parameters = spec.Name, spec.Description, spec.Parameters
 		tools = append(tools, t)
 	}
-	body, err := json.Marshal(request{Model: in.Model, Messages: wireMessages(in.Messages), Tools: tools, Stream: true, Usage: usage{Include: true}})
+	body, err := json.Marshal(request{Model: in.Model, ReasoningEffort: in.Effort, Messages: wireMessages(in.Messages), Tools: tools, Stream: true, Usage: usage{Include: true}})
 	if err != nil {
 		return err
 	}

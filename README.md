@@ -26,10 +26,10 @@ Milestone 1 provides an independently runnable Go runtime, OpenAI-compatible str
 - [x] Add a minimal runnable client and mock-provider tests.
 
 ### Milestone 2 — Configuration and sessions
-- [ ] Implement YAML configuration, role-specific models and separate credentials.
-- [ ] Add append-only JSONL event history and session recovery/resume.
-- [ ] Resolve working directory and project configuration.
-- [ ] Add plain-text core prompt and global `SOUL.md` loading.
+- [x] Implement YAML configuration, role-specific models and separate credentials.
+- [x] Add append-only JSONL event history and session recovery/resume.
+- [x] Resolve working directory and project configuration.
+- [x] Add plain-text core prompt and global `SOUL.md` loading.
 
 ### Milestone 3 — Terminal and file tools
 - [ ] Implement `terminal` and `process`, including cancellation, service detection and process ownership.

@@ -3,10 +3,19 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/providers/openai"
+	"github.com/featheragent/featheragent/internal/sessions"
 )
 
 type demoTool struct{}
@@ -24,49 +33,195 @@ func (demoTool) Execute(_ context.Context, args json.RawMessage) (string, error)
 	return input.Message, nil
 }
 
-type mockProvider struct{ round int }
+type mockProvider struct{}
 
-func (m *mockProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+func (m *mockProvider) Stream(_ context.Context, request agent.Request) (<-chan agent.StreamEvent, <-chan error) {
 	out := make(chan agent.StreamEvent, 2)
 	errs := make(chan error)
-	if m.round == 0 {
+	toolWasCalled := false
+	lastUser := ""
+	for _, message := range request.Messages {
+		if message.Role == "user" {
+			lastUser = message.Content
+		}
+		for _, call := range message.ToolCalls {
+			toolWasCalled = toolWasCalled || call.ID == "demo-1"
+		}
+	}
+	if len(request.Messages) == 1 && lastUser == "Run the harmless demo tool" {
 		call := agent.ToolCall{ID: "demo-1", Name: "echo", Arguments: json.RawMessage(`{"message":"hello from mock tool"}`)}
 		out <- agent.StreamEvent{ToolCall: &call}
 	} else {
-		out <- agent.StreamEvent{TextDelta: "Milestone 1 mock run complete."}
+		out <- agent.StreamEvent{TextDelta: "FeatherAgent mock run complete."}
 	}
 	out <- agent.StreamEvent{Finish: true}
-	m.round++
 	close(out)
 	close(errs)
 	return out, errs
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] != "--mock" {
-		fmt.Fprintln(os.Stderr, "M1 client supports only --mock; live provider wiring is not configured yet")
-		os.Exit(2)
-	}
-	registry, err := agent.NewRegistry(demoTool{})
-	if err != nil {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	runtime := agent.Runtime{Provider: &mockProvider{}, Registry: registry, Model: "mock"}
-	events, results := runtime.Run(context.Background(), "Run the harmless demo tool")
+}
+
+func run(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("featheragent", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	mock := flags.Bool("mock", false, "run the deterministic local demo (default)")
+	live := flags.Bool("live", false, "use the configured OpenAI-compatible provider")
+	list := flags.Bool("list-sessions", false, "list saved sessions")
+	resumeID := flags.String("resume", "", "resume a saved session by ID")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if *mock && *live {
+		return errors.New("--mock and --live cannot be used together")
+	}
+	store, err := sessions.DefaultStore()
+	if err != nil {
+		return err
+	}
+	if *list {
+		items, err := store.List()
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\n", item.ID, item.CreatedAt.Format("2006-01-02T15:04:05Z"), item.WorkingDir)
+		}
+		return nil
+	}
+	input := strings.TrimSpace(strings.Join(flags.Args(), " "))
+	if *resumeID != "" {
+		session, err := store.Load(*resumeID)
+		if err != nil {
+			return err
+		}
+		if input == "" {
+			return errors.New("provide a prompt when resuming a session")
+		}
+		previousDir, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		if err := os.Chdir(session.Metadata.WorkingDir); err != nil {
+			return fmt.Errorf("restore session working directory: %w", err)
+		}
+		defer os.Chdir(previousDir)
+		runtime, err := loadRuntime(session.Metadata.WorkingDir, *live)
+		if err != nil {
+			return err
+		}
+		resumed, err := sessions.Resume(store, *resumeID, runtime)
+		if err != nil {
+			return err
+		}
+		return execute(stdout, stderr, resumed, input)
+	}
+
+	workingDir, input := resolveArgs(flags.Args())
+	if workingDir == "" {
+		workingDir, err = os.Getwd()
+		if err != nil {
+			return err
+		}
+	}
+	if *live && input == "" {
+		return errors.New("provide a prompt for live mode")
+	}
+	runtime, err := loadRuntime(workingDir, *live)
+	if err != nil {
+		return err
+	}
+	metadata, err := store.Create(workingDir)
+	if err != nil {
+		return err
+	}
+	if input == "" {
+		input = "Run the harmless demo tool"
+	}
+	return execute(stdout, stderr, &sessions.Runtime{Agent: runtime, Store: store, Session: metadata}, input)
+}
+
+func resolveArgs(args []string) (workingDir, input string) {
+	if len(args) == 0 {
+		return "", ""
+	}
+	candidate, err := filepath.Abs(args[0])
+	if err == nil {
+		if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
+			return candidate, strings.TrimSpace(strings.Join(args[1:], " "))
+		}
+	}
+	return "", strings.TrimSpace(strings.Join(args, " "))
+}
+
+func mockRuntime() agent.Runtime {
+	registry, _ := agent.NewRegistry(demoTool{})
+	return agent.Runtime{Provider: &mockProvider{}, Registry: registry, Model: "mock"}
+}
+
+func loadRuntime(workingDir string, live bool) (agent.Runtime, error) {
+	runtime := mockRuntime()
+	if live {
+		var err error
+		runtime, err = configuredRuntime(workingDir)
+		if err != nil {
+			return agent.Runtime{}, err
+		}
+	}
+	prompt, err := config.LoadPrompt()
+	if err != nil {
+		return agent.Runtime{}, err
+	}
+	runtime.SystemPrompt = prompt
+	return runtime, nil
+}
+
+func configuredRuntime(workingDir string) (agent.Runtime, error) {
+	cfg, err := config.Load(workingDir)
+	if err != nil {
+		return agent.Runtime{}, err
+	}
+	_, profile, ok := cfg.ProfileForRole("main")
+	if !ok {
+		return agent.Runtime{}, errors.New("configuration requires models.main and its subagent profile")
+	}
+	providerName, provider, ok := cfg.ProviderFor(profile)
+	if !ok {
+		return agent.Runtime{}, fmt.Errorf("profile %q has no configured provider", cfg.Models["main"])
+	}
+	key, err := cfg.Credential(providerName)
+	if err != nil {
+		return agent.Runtime{}, err
+	}
+	return agent.Runtime{
+		Provider: &openai.Client{Endpoint: provider.ChatCompletionsURL(), APIKey: key, HTTP: http.DefaultClient},
+		Model:    profile.Model,
+		Effort:   profile.Effort,
+	}, nil
+}
+
+func execute(stdout, stderr io.Writer, runtime *sessions.Runtime, input string) error {
+	events, results := runtime.Run(context.Background(), input)
 	for event := range events {
 		switch event.Type {
 		case agent.EventTextDelta:
-			fmt.Print(event.Text)
+			fmt.Fprint(stdout, event.Text)
 		case agent.EventToolCompleted:
-			fmt.Fprintf(os.Stderr, "[tool %s] %s\n", event.ToolName, event.Output)
+			fmt.Fprintf(stderr, "[tool %s] %s\n", event.ToolName, event.Output)
 		case agent.EventToolFailed, agent.EventFailed:
-			fmt.Fprintf(os.Stderr, "[error] %v\n", event.Err)
+			fmt.Fprintf(stderr, "[error] %v\n", event.Err)
 		}
 	}
 	result := <-results
 	if result.Err != nil {
-		os.Exit(1)
+		return result.Err
 	}
-	fmt.Println()
+	fmt.Fprintln(stdout)
+	fmt.Fprintf(stderr, "[session %s]\n", runtime.Session.ID)
+	return nil
 }

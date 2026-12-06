@@ -1,0 +1,307 @@
+package sessions
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/featheragent/featheragent/internal/agent"
+)
+
+type Metadata struct {
+	ID         string    `json:"id"`
+	WorkingDir string    `json:"working_dir"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+type Record struct {
+	Type       string           `json:"type"`
+	At         time.Time        `json:"at"`
+	Content    string           `json:"content,omitempty"`
+	Call       *agent.ToolCall  `json:"call,omitempty"`
+	Calls      []agent.ToolCall `json:"calls,omitempty"`
+	ToolCallID string           `json:"tool_call_id,omitempty"`
+	ToolName   string           `json:"tool_name,omitempty"`
+	Output     string           `json:"output,omitempty"`
+	Error      string           `json:"error,omitempty"`
+}
+
+type Session struct {
+	Metadata Metadata
+	Messages []agent.Message
+	Records  []Record
+}
+
+type Store struct{ Root string }
+
+func NewStore(root string) *Store { return &Store{Root: root} }
+
+func DefaultStore() (*Store, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	return NewStore(filepath.Join(dir, "featheragent", "sessions")), nil
+}
+
+func (s *Store) Create(workingDir string) (Metadata, error) {
+	resolved, err := filepath.Abs(workingDir)
+	if err != nil {
+		return Metadata{}, err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return Metadata{}, fmt.Errorf("working directory: %w", err)
+	}
+	if !info.IsDir() {
+		return Metadata{}, fmt.Errorf("working directory %q is not a directory", resolved)
+	}
+	if err := os.MkdirAll(s.Root, 0700); err != nil {
+		return Metadata{}, err
+	}
+	id, err := newID()
+	if err != nil {
+		return Metadata{}, err
+	}
+	metadata := Metadata{ID: id, WorkingDir: resolved, CreatedAt: time.Now().UTC()}
+	dir := filepath.Join(s.Root, id)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return Metadata{}, err
+	}
+	data, err := json.Marshal(metadata)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, "session.json"), append(data, '\n'), 0600)
+	}
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return Metadata{}, err
+	}
+	file, err := os.OpenFile(filepath.Join(dir, "events.jsonl"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return Metadata{}, err
+	}
+	if err := file.Close(); err != nil {
+		return Metadata{}, err
+	}
+	return metadata, nil
+}
+
+func (s *Store) Append(id string, record Record) error {
+	if !validID(id) {
+		return fmt.Errorf("invalid session id %q", id)
+	}
+	if record.Type == "" {
+		return errors.New("session record type is required")
+	}
+	path := filepath.Join(s.Root, id, "events.jsonl")
+	file, err := os.OpenFile(path, os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	end, err := recoverTail(file)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Seek(end, io.SeekStart); err != nil {
+		return err
+	}
+	if record.At.IsZero() {
+		record.At = time.Now().UTC()
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(append(data, '\n')); err != nil {
+		return err
+	}
+	return file.Sync()
+}
+
+// recoverTail truncates only an unterminated trailing record; malformed complete records fail closed.
+func recoverTail(file *os.File) (int64, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return 0, err
+	}
+	reader := bufio.NewReader(file)
+	var offset, lastGood int64
+	for {
+		line, err := reader.ReadBytes('\n')
+		offset += int64(len(line))
+		complete := len(line) > 0 && line[len(line)-1] == '\n'
+		if complete {
+			var record Record
+			if json.Unmarshal(line[:len(line)-1], &record) != nil || record.Type == "" {
+				return 0, fmt.Errorf("invalid JSONL record at byte %d", lastGood)
+			}
+			lastGood = offset
+		}
+		if err != nil {
+			if err != io.EOF {
+				return 0, err
+			}
+			break
+		}
+	}
+	stat, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if lastGood != stat.Size() {
+		if err := file.Truncate(lastGood); err != nil {
+			return 0, err
+		}
+	}
+	return lastGood, nil
+}
+
+func (s *Store) Load(id string) (Session, error) {
+	if !validID(id) {
+		return Session{}, fmt.Errorf("invalid session id %q", id)
+	}
+	dir := filepath.Join(s.Root, id)
+	metadataBytes, err := os.ReadFile(filepath.Join(dir, "session.json"))
+	if err != nil {
+		return Session{}, err
+	}
+	var metadata Metadata
+	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
+		return Session{}, fmt.Errorf("decode session metadata: %w", err)
+	}
+	if metadata.ID != id || metadata.WorkingDir == "" {
+		return Session{}, errors.New("session metadata is incomplete")
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "events.jsonl"), os.O_RDWR, 0600)
+	if err != nil {
+		return Session{}, err
+	}
+	defer f.Close()
+	if _, err := recoverTail(f); err != nil {
+		return Session{}, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return Session{}, err
+	}
+	session := Session{Metadata: metadata}
+	r := bufio.NewReader(f)
+	for {
+		line, readErr := r.ReadBytes('\n')
+		if len(line) > 0 {
+			var record Record
+			if err := json.Unmarshal(line[:len(line)-1], &record); err != nil || record.Type == "" {
+				return Session{}, errors.New("decode session record: invalid JSONL record")
+			}
+			session.Records = append(session.Records, record)
+		}
+		if readErr != nil {
+			if readErr != io.EOF {
+				return Session{}, readErr
+			}
+			break
+		}
+	}
+	session.Messages = replay(session.Records)
+	return session, nil
+}
+
+func (s *Store) List() ([]Metadata, error) {
+	entries, err := os.ReadDir(s.Root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var sessions []Metadata
+	for _, entry := range entries {
+		if !entry.IsDir() || !validID(entry.Name()) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(s.Root, entry.Name(), "session.json"))
+		if err != nil {
+			continue
+		}
+		var metadata Metadata
+		if json.Unmarshal(data, &metadata) == nil && metadata.ID == entry.Name() && metadata.WorkingDir != "" {
+			sessions = append(sessions, metadata)
+		}
+	}
+	sort.Slice(sessions, func(i, j int) bool { return sessions[i].CreatedAt.After(sessions[j].CreatedAt) })
+	return sessions, nil
+}
+
+func replay(records []Record) []agent.Message {
+	var messages []agent.Message
+	pending := map[string]bool{}
+	for _, record := range records {
+		switch record.Type {
+		case "user_message":
+			messages = append(messages, agent.Message{Role: "user", Content: record.Content})
+		case "assistant_delta":
+			if len(messages) == 0 || messages[len(messages)-1].Role != "assistant" || len(messages[len(messages)-1].ToolCalls) > 0 {
+				messages = append(messages, agent.Message{Role: "assistant"})
+			}
+			messages[len(messages)-1].Content += record.Content
+		case "tool_calls":
+			if len(record.Calls) == 0 {
+				continue
+			}
+			if len(messages) == 0 || messages[len(messages)-1].Role != "assistant" || len(messages[len(messages)-1].ToolCalls) > 0 {
+				messages = append(messages, agent.Message{Role: "assistant"})
+			}
+			messages[len(messages)-1].ToolCalls = append(messages[len(messages)-1].ToolCalls, record.Calls...)
+			for _, call := range record.Calls {
+				pending[call.ID] = true
+			}
+		case "tool_result":
+			if !pending[record.ToolCallID] {
+				continue
+			}
+			content := record.Output
+			if record.Error != "" {
+				content = "tool error: " + record.Error
+			}
+			messages = append(messages, agent.Message{Role: "tool", ToolCallID: record.ToolCallID, Content: content})
+			delete(pending, record.ToolCallID)
+		}
+	}
+	for _, message := range messages {
+		if message.Role != "assistant" || len(message.ToolCalls) == 0 {
+			continue
+		}
+		for _, call := range message.ToolCalls {
+			if pending[call.ID] {
+				messages = append(messages, agent.Message{Role: "tool", ToolCallID: call.ID, Content: "not executed: previous turn interrupted"})
+				delete(pending, call.ID)
+			}
+		}
+	}
+	return messages
+}
+
+func newID() (string, error) {
+	var bytes [16]byte
+	if _, err := rand.Read(bytes[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(bytes[:]), nil
+}
+
+func validID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil && !strings.ContainsAny(id, `/\\`)
+}

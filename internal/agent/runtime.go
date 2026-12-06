@@ -63,12 +63,16 @@ func (r *Runtime) run(ctx context.Context, input string, emit func(Event) bool) 
 	if !emit(Event{Type: EventStarted}) {
 		return "", ctx.Err()
 	}
-	messages := []Message{{Role: "user", Content: input}}
+	messages := append([]Message(nil), r.History...)
+	if r.SystemPrompt != "" {
+		messages = append([]Message{{Role: "system", Content: r.SystemPrompt}}, messages...)
+	}
+	messages = append(messages, Message{Role: "user", Content: input})
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		stream, errorsOut := r.Provider.Stream(ctx, Request{Model: r.Model, Messages: messages, Tools: registry.Specs()})
+		stream, errorsOut := r.Provider.Stream(ctx, Request{Model: r.Model, Effort: r.Effort, Messages: messages, Tools: registry.Specs()})
 		var response string
 		var calls []ToolCall
 		finishSeen := false
@@ -111,6 +115,9 @@ func (r *Runtime) run(ctx context.Context, input string, emit func(Event) bool) 
 				return "", fmt.Errorf("provider returned invalid tool call %q", call.ID)
 			}
 			seenIDs[call.ID] = true
+		}
+		if !emit(Event{Type: EventToolCalls, Text: response, Calls: append([]ToolCall(nil), calls...)}) {
+			return "", ctx.Err()
 		}
 		messages = append(messages, Message{Role: "assistant", Content: response, ToolCalls: calls})
 		toolMessages := make([]Message, 0, len(calls))

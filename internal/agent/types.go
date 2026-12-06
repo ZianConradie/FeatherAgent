@@ -28,6 +28,7 @@ type ToolSpec struct {
 
 type Request struct {
 	Model    string
+	Effort   string
 	Messages []Message
 	Tools    []ToolSpec
 }
@@ -58,6 +59,7 @@ type EventType string
 const (
 	EventStarted       EventType = "agent.started"
 	EventTextDelta     EventType = "agent.message.delta"
+	EventToolCalls     EventType = "agent.tool_calls"
 	EventToolStarted   EventType = "tool.started"
 	EventToolCompleted EventType = "tool.completed"
 	EventToolFailed    EventType = "tool.failed"
@@ -70,6 +72,7 @@ type Event struct {
 	Type     EventType
 	Text     string
 	Call     *ToolCall
+	Calls    []ToolCall
 	ToolName string
 	Output   string
 	Err      error
@@ -93,9 +96,12 @@ type Control struct {
 }
 
 type Runtime struct {
-	Provider Provider
-	Registry *Registry
-	Model    string
+	Provider     Provider
+	Registry     *Registry
+	Model        string
+	Effort       string
+	SystemPrompt string
+	History      []Message
 }
 
 type Registry struct{ tools map[string]Tool }

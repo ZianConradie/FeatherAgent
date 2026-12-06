@@ -13,6 +13,31 @@ import (
 	"github.com/featheragent/featheragent/internal/agent"
 )
 
+func TestStreamSendsConfiguredReasoningEffort(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if body["reasoning_effort"] != "high" {
+			t.Errorf("reasoning_effort = %#v", body["reasoning_effort"])
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+	}))
+	defer server.Close()
+	client := &Client{Endpoint: server.URL, HTTP: server.Client()}
+	events, errs := client.Stream(context.Background(), agent.Request{Model: "mock", Effort: "high"})
+	for range events {
+	}
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestStreamAssemblesTextAndFragmentedToolCalls(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test" {

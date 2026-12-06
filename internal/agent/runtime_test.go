@@ -79,6 +79,9 @@ func TestRuntimeSequentialCallsAndMultiround(t *testing.T) {
 	if types[len(types)-1] != EventCompleted {
 		t.Fatalf("last event = %v", types[len(types)-1])
 	}
+	if !reflect.DeepEqual(types[:3], []EventType{EventStarted, EventToolCalls, EventToolStarted}) {
+		t.Fatalf("tool-call event ordering = %v", types)
+	}
 }
 
 func TestRuntimeCancellationUnblocksWithoutConsumer(t *testing.T) {
