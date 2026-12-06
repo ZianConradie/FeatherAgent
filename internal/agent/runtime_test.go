@@ -1,0 +1,258 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+)
+
+type scriptedProvider struct {
+	mu       sync.Mutex
+	requests []Request
+	steps    [][]StreamEvent
+	order    *[]string
+}
+
+func (p *scriptedProvider) Stream(ctx context.Context, req Request) (<-chan StreamEvent, <-chan error) {
+	p.mu.Lock()
+	p.requests = append(p.requests, req)
+	idx := len(p.requests) - 1
+	p.mu.Unlock()
+	out := make(chan StreamEvent, len(p.steps[idx]))
+	errs := make(chan error)
+	for _, e := range p.steps[idx] {
+		out <- e
+	}
+	close(out)
+	close(errs)
+	return out, errs
+}
+
+type testTool struct {
+	name  string
+	order *[]string
+}
+
+func (t testTool) Spec() ToolSpec {
+	return ToolSpec{Name: t.name, Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+func (t testTool) Execute(_ context.Context, _ json.RawMessage) (string, error) {
+	*t.order = append(*t.order, t.name)
+	return "ran " + t.name, nil
+}
+
+func TestRuntimeSequentialCallsAndMultiround(t *testing.T) {
+	order := []string{}
+	call := func(id, name string) *ToolCall {
+		return &ToolCall{ID: id, Name: name, Arguments: json.RawMessage(`{}`)}
+	}
+	provider := &scriptedProvider{order: &order, steps: [][]StreamEvent{
+		{{ToolCall: call("1", "first")}, {ToolCall: call("2", "second")}, {Finish: true}},
+		{{TextDelta: "done"}, {Finish: true}},
+	}}
+	registry, err := NewRegistry(testTool{"first", &order}, testTool{"second", &order})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Runtime{Provider: provider, Registry: registry, Model: "mock"}
+	events, result := r.Run(context.Background(), "go")
+	var types []EventType
+	for e := range events {
+		types = append(types, e.Type)
+	}
+	got := <-result
+	if got.Err != nil || got.Text != "done" {
+		t.Fatalf("result = %+v", got)
+	}
+	if !reflect.DeepEqual(order, []string{"first", "second"}) {
+		t.Fatalf("execution order = %v", order)
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if len(provider.requests) != 2 || len(provider.requests[1].Messages) != 4 {
+		t.Fatalf("second request did not contain both results: %+v", provider.requests)
+	}
+	if types[len(types)-1] != EventCompleted {
+		t.Fatalf("last event = %v", types[len(types)-1])
+	}
+}
+
+func TestRuntimeCancellationUnblocksWithoutConsumer(t *testing.T) {
+	provider := &blockingProvider{started: make(chan struct{})}
+	registry, err := NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Runtime{Provider: provider, Registry: registry}
+	ctx, cancel := context.WithCancel(context.Background())
+	events, result := r.Run(ctx, "stop")
+	<-events // Accept the start event; leave later delivery stalled.
+	<-provider.started
+	cancel()
+	select {
+	case got := <-result:
+		if !errors.Is(got.Err, context.Canceled) {
+			t.Fatalf("err = %v", got.Err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancel did not unblock runtime")
+	}
+	var cancelled bool
+	for event := range events {
+		cancelled = cancelled || event.Type == EventCancelled
+	}
+	if !cancelled {
+		t.Fatal("cancellation event was not delivered")
+	}
+}
+
+func TestRuntimeCancellationStopsSequentialToolBatch(t *testing.T) {
+	order := []string{}
+	started := make(chan struct{})
+	call := func(id, name string) *ToolCall {
+		return &ToolCall{ID: id, Name: name, Arguments: json.RawMessage(`{}`)}
+	}
+	provider := &scriptedProvider{steps: [][]StreamEvent{{{ToolCall: call("1", "blocking")}, {ToolCall: call("2", "later")}, {Finish: true}}}}
+	registry, err := NewRegistry(waitingTool{started: started, order: &order}, testTool{"later", &order})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Runtime{Provider: provider, Registry: registry}
+	ctx, cancel := context.WithCancel(context.Background())
+	events, result := r.Run(ctx, "cancel during tool")
+	cancelOnToolStart := make(chan struct{})
+	go func() {
+		defer close(cancelOnToolStart)
+		for event := range events {
+			if event.Type == EventToolStarted {
+				cancel()
+			}
+		}
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("blocking tool did not start")
+	}
+	<-cancelOnToolStart
+	got := <-result
+	if !errors.Is(got.Err, context.Canceled) {
+		t.Fatalf("result error = %v", got.Err)
+	}
+	if !reflect.DeepEqual(order, []string{"blocking"}) {
+		t.Fatalf("executed tools = %v", order)
+	}
+}
+
+type waitingTool struct {
+	started chan struct{}
+	order   *[]string
+}
+
+func (t waitingTool) Spec() ToolSpec {
+	return ToolSpec{Name: "blocking", Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+func (t waitingTool) Execute(ctx context.Context, _ json.RawMessage) (string, error) {
+	*t.order = append(*t.order, "blocking")
+	close(t.started)
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestRuntimeToolFailureReturnsResultForRecovery(t *testing.T) {
+	call := &ToolCall{ID: "bad-call", Name: "broken", Arguments: json.RawMessage(`{}`)}
+	provider := &scriptedProvider{steps: [][]StreamEvent{
+		{{ToolCall: call}, {Finish: true}},
+		{{TextDelta: "recovered"}, {Finish: true}},
+	}}
+	registry, err := NewRegistry(failingTool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Runtime{Provider: provider, Registry: registry}
+	events, result := r.Run(context.Background(), "run")
+	var failed bool
+	for event := range events {
+		failed = failed || event.Type == EventToolFailed
+	}
+	got := <-result
+	if got.Err != nil || got.Text != "recovered" || !failed {
+		t.Fatalf("result=%+v tool_failed=%v", got, failed)
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	messages := provider.requests[1].Messages
+	if len(messages) != 3 || messages[2].ToolCallID != "bad-call" || messages[2].Content != "tool error: expected failure" {
+		t.Fatalf("recovery messages = %+v", messages)
+	}
+}
+
+type failingTool struct{}
+
+func (failingTool) Spec() ToolSpec {
+	return ToolSpec{Name: "broken", Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+func (failingTool) Execute(context.Context, json.RawMessage) (string, error) {
+	return "", errors.New("expected failure")
+}
+
+func TestControlLoopRejectsBusyAndCancels(t *testing.T) {
+	provider := &blockingProvider{started: make(chan struct{})}
+	registry, err := NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	controls := make(chan Control)
+	loop := (&Runtime{Provider: provider, Registry: registry}).ControlLoop(context.Background(), controls)
+	controls <- Control{Type: ControlSubmit, Input: "first"}
+	got := make(chan Event, 8)
+	go func() {
+		for event := range loop {
+			got <- event
+		}
+		close(got)
+	}()
+	<-provider.started
+	controls <- Control{Type: ControlSubmit, Input: "second"}
+	hasStarted, hasBusy := false, false
+	deadline := time.After(time.Second)
+	for !hasStarted || !hasBusy {
+		select {
+		case event := <-got:
+			hasStarted = hasStarted || event.Type == EventStarted
+			hasBusy = hasBusy || errors.Is(event.Err, ErrBusy)
+		case <-deadline:
+			t.Fatalf("start/busy events missing: started=%v busy=%v", hasStarted, hasBusy)
+		}
+	}
+	controls <- Control{Type: ControlCancel}
+	select {
+	case event := <-got:
+		if event.Type != EventCancelled {
+			t.Fatalf("cancel event = %+v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancel event not received")
+	}
+	close(controls)
+	for range got {
+	}
+}
+
+type blockingProvider struct{ started chan struct{} }
+
+func (p *blockingProvider) Stream(ctx context.Context, _ Request) (<-chan StreamEvent, <-chan error) {
+	close(p.started)
+	out := make(chan StreamEvent)
+	errs := make(chan error)
+	go func() {
+		<-ctx.Done()
+		close(out)
+		close(errs)
+	}()
+	return out, errs
+}

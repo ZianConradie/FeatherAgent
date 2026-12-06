@@ -1,0 +1,132 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+type Message struct {
+	Role       string     `json:"role"`
+	Content    string     `json:"content,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+}
+
+type ToolCall struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+type ToolSpec struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
+}
+
+type Request struct {
+	Model    string
+	Messages []Message
+	Tools    []ToolSpec
+}
+
+type StreamEvent struct {
+	TextDelta string
+	ToolCall  *ToolCall
+	Finish    bool
+	Usage     *Usage
+}
+
+type Usage struct {
+	InputTokens  int
+	OutputTokens int
+}
+
+type Provider interface {
+	Stream(context.Context, Request) (<-chan StreamEvent, <-chan error)
+}
+
+type Tool interface {
+	Spec() ToolSpec
+	Execute(context.Context, json.RawMessage) (string, error)
+}
+
+type EventType string
+
+const (
+	EventStarted       EventType = "agent.started"
+	EventTextDelta     EventType = "agent.message.delta"
+	EventToolStarted   EventType = "tool.started"
+	EventToolCompleted EventType = "tool.completed"
+	EventToolFailed    EventType = "tool.failed"
+	EventCompleted     EventType = "agent.completed"
+	EventCancelled     EventType = "agent.cancelled"
+	EventFailed        EventType = "agent.failed"
+)
+
+type Event struct {
+	Type     EventType
+	Text     string
+	Call     *ToolCall
+	ToolName string
+	Output   string
+	Err      error
+}
+
+type Result struct {
+	Text string
+	Err  error
+}
+
+type ControlType uint8
+
+const (
+	ControlSubmit ControlType = iota + 1
+	ControlCancel
+)
+
+type Control struct {
+	Type  ControlType
+	Input string
+}
+
+type Runtime struct {
+	Provider Provider
+	Registry *Registry
+	Model    string
+}
+
+type Registry struct{ tools map[string]Tool }
+
+func NewRegistry(tools ...Tool) (*Registry, error) {
+	r := &Registry{tools: make(map[string]Tool, len(tools))}
+	for _, tool := range tools {
+		if tool == nil {
+			return nil, errors.New("tool cannot be nil")
+		}
+		spec := tool.Spec()
+		if spec.Name == "" || !json.Valid(spec.Parameters) {
+			return nil, errors.New("tool requires a name and valid JSON schema")
+		}
+		if _, exists := r.tools[spec.Name]; exists {
+			return nil, fmt.Errorf("duplicate tool %q", spec.Name)
+		}
+		r.tools[spec.Name] = tool
+	}
+	return r, nil
+}
+
+func (r *Registry) Get(name string) (Tool, bool) {
+	t, ok := r.tools[name]
+	return t, ok
+}
+
+func (r *Registry) Specs() []ToolSpec {
+	out := make([]ToolSpec, 0, len(r.tools))
+	for _, tool := range r.tools {
+		out = append(out, tool.Spec())
+	}
+	return out
+}

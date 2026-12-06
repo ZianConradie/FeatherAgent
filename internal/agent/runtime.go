@@ -1,0 +1,241 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+var ErrBusy = errors.New("agent turn already running")
+
+func (r *Runtime) Run(ctx context.Context, input string) (<-chan Event, <-chan Result) {
+	events := make(chan Event, 1)
+	results := make(chan Result, 1)
+	go func() {
+		defer close(events)
+		defer close(results)
+		runCtx, stop := context.WithCancel(ctx)
+		text, err := r.run(runCtx, input, func(e Event) bool {
+			select {
+			case events <- e:
+				return true
+			case <-runCtx.Done():
+				return false
+			}
+		})
+		stop()
+		terminal := Event{Type: EventCompleted, Text: text, Err: err}
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				terminal.Type = EventCancelled
+			} else {
+				terminal.Type = EventFailed
+			}
+		}
+		select {
+		case events <- terminal:
+		default:
+			// Cancellation must not stall on an abandoned event consumer.
+			select {
+			case <-events:
+			default:
+			}
+			events <- terminal
+		}
+		results <- Result{Text: text, Err: err}
+	}()
+	return events, results
+}
+
+func (r *Runtime) run(ctx context.Context, input string, emit func(Event) bool) (string, error) {
+	if r.Provider == nil {
+		return "", errors.New("provider is required")
+	}
+	registry := r.Registry
+	if registry == nil {
+		var err error
+		registry, err = NewRegistry()
+		if err != nil {
+			return "", err
+		}
+	}
+	if !emit(Event{Type: EventStarted}) {
+		return "", ctx.Err()
+	}
+	messages := []Message{{Role: "user", Content: input}}
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		stream, errorsOut := r.Provider.Stream(ctx, Request{Model: r.Model, Messages: messages, Tools: registry.Specs()})
+		var response string
+		var calls []ToolCall
+		finishSeen := false
+		for stream != nil || errorsOut != nil {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case event, ok := <-stream:
+				if !ok {
+					stream = nil
+					continue
+				}
+				if event.TextDelta != "" {
+					response += event.TextDelta
+					if !emit(Event{Type: EventTextDelta, Text: event.TextDelta}) {
+						return "", ctx.Err()
+					}
+				}
+				if event.ToolCall != nil {
+					calls = append(calls, *event.ToolCall)
+				}
+				finishSeen = finishSeen || event.Finish
+			case err, ok := <-errorsOut:
+				if !ok {
+					errorsOut = nil
+				} else if err != nil {
+					return "", err
+				}
+			}
+		}
+		if !finishSeen {
+			return "", errors.New("provider stream ended without a completed response")
+		}
+		if len(calls) == 0 {
+			return response, nil
+		}
+		seenIDs := make(map[string]bool, len(calls))
+		for _, call := range calls {
+			if call.ID == "" || seenIDs[call.ID] || call.Name == "" || ValidateToolArguments(call.Arguments) != nil {
+				return "", fmt.Errorf("provider returned invalid tool call %q", call.ID)
+			}
+			seenIDs[call.ID] = true
+		}
+		messages = append(messages, Message{Role: "assistant", Content: response, ToolCalls: calls})
+		toolMessages := make([]Message, 0, len(calls))
+		for i, call := range calls {
+			if err := ctx.Err(); err != nil {
+				for _, remaining := range calls[i:] {
+					toolMessages = append(toolMessages, Message{Role: "tool", ToolCallID: remaining.ID, Content: "not executed: turn cancelled"})
+				}
+				messages = append(messages, toolMessages...)
+				return "", err
+			}
+			tool, ok := registry.Get(call.Name)
+			output := ""
+			var toolErr error
+			if !ok {
+				toolErr = fmt.Errorf("unknown tool %q", call.Name)
+			} else {
+				callCopy := call
+				if !emit(Event{Type: EventToolStarted, Call: &callCopy, ToolName: call.Name}) {
+					for _, remaining := range calls[i:] {
+						toolMessages = append(toolMessages, Message{Role: "tool", ToolCallID: remaining.ID, Content: "not executed: turn cancelled"})
+					}
+					messages = append(messages, toolMessages...)
+					return "", ctx.Err()
+				}
+				output, toolErr = tool.Execute(ctx, call.Arguments)
+			}
+			if ctx.Err() != nil {
+				for _, remaining := range calls[i:] {
+					content := "not executed: turn cancelled"
+					if remaining.ID == call.ID {
+						content = "tool interrupted"
+						if toolErr == nil {
+							content = output
+						}
+					}
+					toolMessages = append(toolMessages, Message{Role: "tool", ToolCallID: remaining.ID, Content: content})
+				}
+				messages = append(messages, toolMessages...)
+				return "", ctx.Err()
+			}
+			if toolErr != nil {
+				output = "tool error: " + toolErr.Error()
+				callCopy := call
+				if !emit(Event{Type: EventToolFailed, Call: &callCopy, ToolName: call.Name, Err: toolErr}) {
+					return "", ctx.Err()
+				}
+			} else {
+				callCopy := call
+				if !emit(Event{Type: EventToolCompleted, Call: &callCopy, ToolName: call.Name, Output: output}) {
+					return "", ctx.Err()
+				}
+			}
+			toolMessages = append(toolMessages, Message{Role: "tool", ToolCallID: call.ID, Content: output})
+		}
+		messages = append(messages, toolMessages...)
+	}
+}
+
+// ControlLoop accepts one turn at a time. A running turn rejects new submissions.
+func (r *Runtime) ControlLoop(ctx context.Context, controls <-chan Control) <-chan Event {
+	out := make(chan Event)
+	go func() {
+		defer close(out)
+		var cancel context.CancelFunc
+		var events <-chan Event
+		var results <-chan Result
+		var pending []Event
+		for controls != nil || events != nil || results != nil || len(pending) != 0 {
+			var send chan Event
+			var next Event
+			if len(pending) != 0 {
+				send, next = out, pending[0]
+			}
+			select {
+			case <-ctx.Done():
+				if cancel != nil {
+					cancel()
+				}
+				return
+			case control, ok := <-controls:
+				if !ok {
+					controls = nil
+					continue
+				}
+				switch control.Type {
+				case ControlCancel:
+					if cancel != nil {
+						cancel()
+					}
+				case ControlSubmit:
+					if events != nil || results != nil {
+						pending = append(pending, Event{Type: EventFailed, Err: ErrBusy})
+						continue
+					}
+					turnCtx, stop := context.WithCancel(ctx)
+					cancel = stop
+					events, results = r.Run(turnCtx, control.Input)
+				}
+			case event, ok := <-events:
+				if !ok {
+					events = nil
+				} else {
+					pending = append(pending, event)
+				}
+			case send <- next:
+				pending = pending[1:]
+			case _, ok := <-results:
+				if !ok {
+					results = nil
+					if events == nil && cancel != nil {
+						cancel()
+						cancel = nil
+					}
+				}
+			}
+		}
+	}()
+	return out
+}
+
+func ValidateToolArguments(raw json.RawMessage) error {
+	var object map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &object) != nil || object == nil {
+		return errors.New("tool arguments must be a JSON object")
+	}
+	return nil
+}

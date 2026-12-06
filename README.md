@@ -4,7 +4,7 @@
 
 A token-efficient, modular AI coding agent with a Hyprland-inspired tiling terminal interface. Inspired by the lightweight experience of [Claude Code](https://github.com/anthropics/claude-code), the capabilities of [Hermes Agent](https://github.com/NousResearch/hermes-agent), and the dynamic tiling of [Hyprland](https://github.com/hyprwm/Hyprland).
 
-> **Status: Planning / pre-alpha.** No working implementation or release is available yet. Everything below describes the intended design and development roadmap, not existing functionality. Arch Linux is the initial target.
+> **Status: Planning / pre-alpha.** Milestone 1 provides a small Go runtime, an OpenAI-compatible streaming provider, and a mock-only terminal client. Arch Linux remains the initial target.
 
 ## At a glance
 
@@ -16,14 +16,14 @@ A token-efficient, modular AI coding agent with a Hyprland-inspired tiling termi
 
 ## Development TODOs
 
-All items are intentionally unchecked. Development is incremental; each milestone should pass its tests before the next begins.
+Milestone 1 provides an independently runnable Go runtime, OpenAI-compatible streaming adapter, and mock-only terminal client. Provider-neutral options outside this milestone—such as vision, reasoning controls, provider-specific parameters and prompt caching—remain unsupported.
 
 ### Milestone 1 — Core runtime
-- [ ] Initialize Go module and modular package structure.
-- [ ] Implement independent agent loop and typed event/control interface.
-- [ ] Implement unified model provider interface and OpenAI-compatible adapter.
-- [ ] Support streamed text and tool calls, sequential tool execution and cancellation.
-- [ ] Add a minimal runnable client and mock-provider tests.
+- [x] Initialize Go module and modular package structure.
+- [x] Implement independent agent loop and typed event/control interface.
+- [x] Implement unified model provider interface and OpenAI-compatible adapter.
+- [x] Support streamed text and tool calls, sequential tool execution and cancellation.
+- [x] Add a minimal runnable client and mock-provider tests.
 
 ### Milestone 2 — Configuration and sessions
 - [ ] Implement YAML configuration, role-specific models and separate credentials.

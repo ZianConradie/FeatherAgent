@@ -1,0 +1,206 @@
+package openai
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/featheragent/featheragent/internal/agent"
+)
+
+func TestStreamAssemblesTextAndFragmentedToolCalls(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test" {
+			t.Errorf("authorization = %q", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunks := []string{
+			`{"choices":[{"index":0,"delta":{"content":"hello "},"finish_reason":null}]}`,
+			`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_","type":"function","function":{"name":"say","arguments":"{\"x\":"}}]},"finish_reason":null}]}`,
+			`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"1","function":{"name":"_hi","arguments":"1}"}}]},"finish_reason":null}]}`,
+			`{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+			`{"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4}}`,
+		}
+		for _, chunk := range chunks {
+			_, _ = fmt.Fprintf(w, "data: %s\r\n\r\n", chunk)
+		}
+		_, _ = fmt.Fprint(w, "data: [DONE]\r\n\r\n")
+	}))
+	defer server.Close()
+	client := &Client{Endpoint: server.URL, APIKey: "test", HTTP: server.Client()}
+	events, errs := client.Stream(context.Background(), agent.Request{Model: "mock"})
+	var got []agent.StreamEvent
+	for event := range events {
+		got = append(got, event)
+	}
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(got) != 4 || got[0].TextDelta != "hello " || got[1].ToolCall == nil || got[1].ToolCall.ID != "call_1" || got[1].ToolCall.Name != "say_hi" || string(got[1].ToolCall.Arguments) != `{"x":1}` || got[2].Usage == nil || got[2].Usage.InputTokens != 3 || !got[3].Finish {
+		t.Fatalf("events = %+v", got)
+	}
+}
+
+func TestStreamSerializesToolHistoryAsOpenAIShape(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Error(err)
+			return
+		}
+		assistant := got.Messages[1]
+		calls := assistant["tool_calls"].([]any)
+		call := calls[0].(map[string]any)
+		if call["type"] != "function" || call["id"] != "id-1" {
+			t.Errorf("tool call = %#v", call)
+		}
+		function := call["function"].(map[string]any)
+		if function["arguments"] != `{"q":1}` {
+			t.Errorf("arguments = %#v", function["arguments"])
+		}
+		toolMessage := got.Messages[2]
+		if toolMessage["role"] != "tool" || toolMessage["tool_call_id"] != "id-1" {
+			t.Errorf("tool message = %#v", toolMessage)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+	}))
+	defer server.Close()
+	client := &Client{Endpoint: server.URL, HTTP: server.Client()}
+	messages := []agent.Message{
+		{Role: "user", Content: "question"},
+		{Role: "assistant", ToolCalls: []agent.ToolCall{{ID: "id-1", Name: "search", Arguments: json.RawMessage(`{"q":1}`)}}},
+		{Role: "tool", ToolCallID: "id-1", Content: "result"},
+	}
+	events, errs := client.Stream(context.Background(), agent.Request{Messages: messages})
+	for range events {
+	}
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestStreamRejectsLengthFinish(t *testing.T) {
+	checkStreamError(t, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n")
+}
+
+func TestStreamRejectsOversizedLine(t *testing.T) {
+	checkStreamError(t, "data: "+strings.Repeat("x", maxLine)+"\n\n")
+}
+
+func TestStreamRejectsOversizedResponse(t *testing.T) {
+	checkStreamError(t, "data: "+strings.Repeat("x", maxResponse+64)+"\n\n")
+}
+
+func checkStreamError(t *testing.T, body string) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, body)
+	}))
+	defer server.Close()
+	client := &Client{Endpoint: server.URL, HTTP: server.Client()}
+	events, errs := client.Stream(context.Background(), agent.Request{Model: "mock"})
+	for range events {
+	}
+	found := false
+	for err := range errs {
+		found = found || err != nil
+	}
+	if !found {
+		t.Fatal("expected provider stream error")
+	}
+}
+
+func TestStreamPropagatesHTTPError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "invalid key", http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	client := &Client{Endpoint: server.URL, HTTP: server.Client()}
+	events, errs := client.Stream(context.Background(), agent.Request{Model: "mock"})
+	for range events {
+	}
+	var got error
+	for err := range errs {
+		got = err
+	}
+	if got == nil || !strings.Contains(got.Error(), "HTTP 401") || !strings.Contains(got.Error(), "invalid key") {
+		t.Fatalf("provider error = %v", got)
+	}
+}
+
+func TestStreamRejectsMalformedToolArguments(t *testing.T) {
+	checkStreamError(t, "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"search\",\"arguments\":\"{\\\"q\\\":\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+}
+
+func TestStreamCancellationClosesChannels(t *testing.T) {
+	started := make(chan struct{})
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		close(started)
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	client := &Client{Endpoint: "http://provider.test", HTTP: &http.Client{Transport: transport}}
+	events, errs := client.Stream(ctx, agent.Request{Model: "mock"})
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("request did not start")
+	}
+	cancel()
+	done := make(chan error, 1)
+	go func() {
+		for range events {
+		}
+		for err := range errs {
+			if err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("canceled stream error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled stream did not close channels")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestStreamRejectsPrematureEOF(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}] }\n\n")
+	}))
+	defer server.Close()
+	c := &Client{Endpoint: server.URL, HTTP: server.Client()}
+	events, errs := c.Stream(context.Background(), agent.Request{Model: "mock"})
+	for range events {
+	}
+	found := false
+	for err := range errs {
+		found = found || err != nil
+	}
+	if !found {
+		t.Fatal("expected premature EOF error")
+	}
+}
