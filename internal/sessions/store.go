@@ -246,8 +246,12 @@ func replay(records []Record) []agent.Message {
 	pending := map[string]bool{}
 	for _, record := range records {
 		switch record.Type {
-		case "user_message":
-			messages = append(messages, agent.Message{Role: "user", Content: record.Content})
+		case "user_message", "steering_message":
+			content := record.Content
+			if record.Type == "steering_message" {
+				content = "Steering guidance: " + content
+			}
+			messages = append(messages, agent.Message{Role: "user", Content: content})
 		case "assistant_delta":
 			if len(messages) == 0 || messages[len(messages)-1].Role != "assistant" || len(messages[len(messages)-1].ToolCalls) > 0 {
 				messages = append(messages, agent.Message{Role: "assistant"})

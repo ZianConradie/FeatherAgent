@@ -23,6 +23,10 @@ func Resume(store *Store, id string, runtime agent.Runtime) (*Runtime, error) {
 }
 
 func (r *Runtime) Run(ctx context.Context, input string) (<-chan agent.Event, <-chan agent.Result) {
+	return r.RunWithSteering(ctx, input, nil)
+}
+
+func (r *Runtime) RunWithSteering(ctx context.Context, input string, steering <-chan string) (<-chan agent.Event, <-chan agent.Result) {
 	out := make(chan agent.Event, 1)
 	results := make(chan agent.Result, 1)
 	go func() {
@@ -45,7 +49,7 @@ func (r *Runtime) Run(ctx context.Context, input string) (<-chan agent.Event, <-
 		}
 		runCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		events, result := runtime.Run(runCtx, input)
+		events, result := runtime.RunWithSteering(runCtx, input, steering)
 		var persistErr error
 		for event := range events {
 			if persistErr == nil {
@@ -76,6 +80,13 @@ func (r *Runtime) Run(ctx context.Context, input string) (<-chan agent.Event, <-
 	return out, results
 }
 
+// AskSideQuestion runs a tool-free request over a copied conversation snapshot.
+func (r *Runtime) AskSideQuestion(ctx context.Context, snapshot []agent.Message, question string) (<-chan agent.StreamEvent, <-chan error) {
+	messages := append([]agent.Message(nil), snapshot...)
+	messages = append(messages, agent.Message{Role: "user", Content: question})
+	return r.Agent.Provider.Stream(ctx, agent.Request{Model: r.Agent.Model, Effort: r.Agent.Effort, Messages: messages})
+}
+
 func (r *Runtime) persist(event agent.Event) error {
 	record := Record{}
 	switch event.Type {
@@ -95,7 +106,9 @@ func (r *Runtime) persist(event agent.Event) error {
 			record.Error = event.Err.Error()
 			record.Output = "tool error: " + record.Error
 		}
-	case agent.EventCompleted:
+	case agent.EventSteerAdded:
+		record.Type, record.Content = "steering_message", event.Text
+	case agent.EventContextSnapshot, agent.EventCompleted:
 		return nil
 	case agent.EventCancelled:
 		record.Type = "turn_cancelled"

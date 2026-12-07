@@ -79,8 +79,29 @@ func TestRuntimeSequentialCallsAndMultiround(t *testing.T) {
 	if types[len(types)-1] != EventCompleted {
 		t.Fatalf("last event = %v", types[len(types)-1])
 	}
-	if !reflect.DeepEqual(types[:3], []EventType{EventStarted, EventToolCalls, EventToolStarted}) {
+	if !reflect.DeepEqual(types[:4], []EventType{EventStarted, EventContextSnapshot, EventToolCalls, EventToolStarted}) {
 		t.Fatalf("tool-call event ordering = %v", types)
+	}
+}
+
+func TestRuntimeEmitsFinalContextSnapshot(t *testing.T) {
+	provider := &scriptedProvider{steps: [][]StreamEvent{{{TextDelta: "answer"}, {Finish: true}}}}
+	registry, err := NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, results := (&Runtime{Provider: provider, Registry: registry}).Run(context.Background(), "question")
+	var finalSnapshot []Message
+	for event := range events {
+		if event.Type == EventContextSnapshot {
+			finalSnapshot = event.Messages
+		}
+	}
+	if result := <-results; result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	if len(finalSnapshot) != 2 || finalSnapshot[1].Role != "assistant" || finalSnapshot[1].Content != "answer" {
+		t.Fatalf("final snapshot = %+v", finalSnapshot)
 	}
 }
 
@@ -233,13 +254,15 @@ func TestControlLoopRejectsBusyAndCancels(t *testing.T) {
 		}
 	}
 	controls <- Control{Type: ControlCancel}
-	select {
-	case event := <-got:
-		if event.Type != EventCancelled {
-			t.Fatalf("cancel event = %+v", event)
+	cancelled := false
+	deadline = time.After(time.Second)
+	for !cancelled {
+		select {
+		case event := <-got:
+			cancelled = event.Type == EventCancelled
+		case <-deadline:
+			t.Fatal("cancel event not received")
 		}
-	case <-time.After(time.Second):
-		t.Fatal("cancel event not received")
 	}
 	close(controls)
 	for range got {

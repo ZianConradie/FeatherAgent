@@ -70,6 +70,8 @@ const (
 	EventCompleted       EventType = "agent.completed"
 	EventCancelled       EventType = "agent.cancelled"
 	EventFailed          EventType = "agent.failed"
+	EventSteerAdded      EventType = "agent.steer_added"
+	EventContextSnapshot EventType = "agent.context_snapshot"
 )
 
 type Event struct {
@@ -81,6 +83,7 @@ type Event struct {
 	Output   string
 	Stream   string
 	Data     json.RawMessage
+	Messages []Message
 	Err      error
 }
 

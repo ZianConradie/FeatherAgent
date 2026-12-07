@@ -1,0 +1,242 @@
+package tui
+
+import (
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/featheragent/featheragent/internal/tui/layout"
+)
+
+// dragKind says what the press currently in progress is dragging.
+type dragKind uint8
+
+const (
+	dragNone dragKind = iota
+	dragBody
+	dragInput
+)
+
+// horizontalScrollStep is how many columns one horizontal wheel tick moves.
+const horizontalScrollStep = 4
+
+// bodyDrag captures a pane body's geometry at press time: where the body sits
+// on screen, how wide it is, and the un-scrolled source rows it was built
+// from. Capturing once keeps a drag mapping into the same region even if the
+// layout or content changes underneath it.
+type bodyDrag struct {
+	paneID  layout.ID
+	x0, y0  int
+	width   int // body content width
+	height  int // body height in rows
+	scrollX int // horizontal offset at press time
+	scroll  int // resolved vertical offset at press time
+	rows    []bodyRow
+}
+
+// clamp keeps a point inside the captured body rectangle.
+func (d bodyDrag) clamp(x, y int) (int, int) {
+	return clampInt(x, d.x0, d.x0+d.width-1), clampInt(y, d.y0, d.y0+d.height-1)
+}
+
+// posAt maps a screen point inside the body onto the source row and column it
+// shows: the vertical scroll shifts the row, and columns past the stationary
+// chrome are shifted by the horizontal scroll, exactly like renderBodyRow
+// draws them.
+func (d bodyDrag) posAt(x, y int) (cellPos, bool) {
+	if len(d.rows) == 0 || d.width < 1 {
+		return cellPos{}, false
+	}
+	row := clampInt(d.scroll+(y-d.y0), 0, len(d.rows)-1)
+	cell := clampInt(x-d.x0, 0, d.width-1)
+	col := cell
+	if cell >= d.rows[row].chromeWidth() {
+		col = cell + d.scrollX
+	}
+	return cellPos{Row: row, Col: col}, true
+}
+
+// paneAt returns the pane whose leaf contains the point, or nil when the point
+// is outside every pane (the status bar and the chat input live there).
+func (m *Model) paneAt(x, y int) *Pane {
+	for _, leaf := range m.panes.Tree.Leaves(m.panes.Width, m.panes.Height) {
+		if x >= leaf.Rect.X && x < leaf.Rect.X+leaf.Rect.Width &&
+			y >= leaf.Rect.Y && y < leaf.Rect.Y+leaf.Rect.Height {
+			return m.panes.Panes[leaf.ID]
+		}
+	}
+	return nil
+}
+
+// captureBodyDrag builds the drag geometry for a press that landed inside a
+// pane's body. Presses on headers, footers and borders are not body hits: the
+// body is the only region that behaves like a read-only editor.
+func (m *Model) captureBodyDrag(x, y int) (bodyDrag, bool) {
+	for _, leaf := range m.panes.Tree.Leaves(m.panes.Width, m.panes.Height) {
+		if x < leaf.Rect.X || x >= leaf.Rect.X+leaf.Rect.Width ||
+			y < leaf.Rect.Y || y >= leaf.Rect.Y+leaf.Rect.Height {
+			continue
+		}
+		pane := m.panes.Panes[leaf.ID]
+		// Panes too small to render have no body to select from.
+		if pane == nil || leaf.Rect.Width < 4 || leaf.Rect.Height < 3 {
+			return bodyDrag{}, false
+		}
+		viewport := paneViewportFor(pane, leaf.Rect.Width, leaf.Rect.Height, m.panes.now(), m.panes.Timeout)
+		if viewport.bodyHeight < 1 || viewport.contentWidth < 1 {
+			return bodyDrag{}, false
+		}
+		rows := paneBodySource(pane, viewport.contentWidth)
+		if len(rows) == 0 {
+			return bodyDrag{}, false
+		}
+		drag := bodyDrag{
+			paneID:  leaf.ID,
+			x0:      leaf.Rect.X + 1 + viewport.inset,
+			y0:      leaf.Rect.Y + 2 + boolInt(viewport.showTarget),
+			width:   viewport.contentWidth,
+			height:  viewport.bodyHeight,
+			scrollX: pane.ScrollX,
+			scroll:  resolveScroll(pane.Scroll, len(rows), viewport.bodyHeight),
+			rows:    rows,
+		}
+		if x < drag.x0 || x >= drag.x0+drag.width || y < drag.y0 || y >= drag.y0+drag.height {
+			return bodyDrag{}, false
+		}
+		return drag, true
+	}
+	return bodyDrag{}, false
+}
+
+// clearPaneSelections drops every pane selection except the one being kept.
+func (m *Model) clearPaneSelections(except layout.ID) {
+	for id, pane := range m.panes.Panes {
+		if id != except {
+			pane.Sel = nil
+		}
+	}
+}
+
+// handleMouseEvent routes one normalised mouse event: the wheel scrolls
+// whatever pane is under the cursor without touching focus, and buttons
+// drive click-drag selection in the input or in a pane body.
+func (m *Model) handleMouseEvent(ev mouseEvent) tea.Cmd {
+	if m.overlay != "" {
+		return nil
+	}
+	if isWheelButton(ev.Button) {
+		m.handleWheel(ev)
+		return nil
+	}
+	switch ev.Action {
+	case tea.MouseActionPress:
+		return m.mousePress(ev)
+	case tea.MouseActionMotion:
+		return m.mouseMotion(ev)
+	case tea.MouseActionRelease:
+		return m.mouseRelease(ev)
+	}
+	return nil
+}
+
+// handleWheel scrolls the pane under the cursor. Shift+wheel and the
+// horizontal wheel buttons scroll horizontally; everything else scrolls
+// vertically. Focus and selections are untouched.
+func (m *Model) handleWheel(ev mouseEvent) {
+	pane := m.paneAt(ev.X, ev.Y)
+	if pane == nil {
+		return
+	}
+	horizontal := ev.Shift || ev.Button == tea.MouseButtonWheelLeft || ev.Button == tea.MouseButtonWheelRight
+	if horizontal {
+		direction := -1
+		if ev.Button == tea.MouseButtonWheelRight {
+			direction = 1
+		}
+		m.scrollPaneX(pane, direction)
+		return
+	}
+	direction := 1
+	if ev.Button == tea.MouseButtonWheelUp {
+		direction = -1
+	}
+	m.scrollPane(pane, direction)
+}
+
+// scrollPaneX scrolls a pane's content horizontally. The chat body soft-wraps
+// and is drawn without a horizontal offset, so it never scrolls sideways.
+func (m *Model) scrollPaneX(pane *Pane, direction int) {
+	if pane.ID == ChatPaneID {
+		return
+	}
+	pane.ScrollX = max(0, pane.ScrollX+direction*horizontalScrollStep)
+}
+
+// mousePress starts a selection in the chat input or in the pane body under
+// the cursor, moving keyboard focus only when a pane is clicked.
+func (m *Model) mousePress(ev mouseEvent) tea.Cmd {
+	if rect, ok := m.inputTextRect(); ok && m.inputHit(rect, ev.X, ev.Y) {
+		m.focus = ChatPaneID
+		m.clearPaneSelections("")
+		pos := m.inputPosAt(rect, ev.X, ev.Y)
+		if ev.Shift && !m.inputSel.empty() {
+			m.inputSel.Focus = pos
+		} else {
+			m.inputSel = &selection{Anchor: pos, Focus: pos}
+		}
+		m.dragKind = dragInput
+		m.dragRect = rect
+		return m.setInputCursor(pos)
+	}
+	m.focusAt(ev.X, ev.Y)
+	m.inputSel = nil
+	if drag, ok := m.captureBodyDrag(ev.X, ev.Y); ok {
+		pane := m.panes.Panes[drag.paneID]
+		pos, ok := drag.posAt(ev.X, ev.Y)
+		if pane != nil && ok {
+			m.clearPaneSelections(drag.paneID)
+			if ev.Shift && !pane.Sel.empty() {
+				pane.Sel.Focus = pos
+			} else {
+				pane.Sel = &selection{Anchor: pos, Focus: pos}
+			}
+			m.dragKind = dragBody
+			m.dragBody = drag
+			return nil
+		}
+	}
+	m.clearPaneSelections("")
+	m.dragKind = dragNone
+	return nil
+}
+
+// mouseMotion extends the active selection, clamped to the rectangle that was
+// captured when the press started.
+func (m *Model) mouseMotion(ev mouseEvent) tea.Cmd {
+	switch m.dragKind {
+	case dragBody:
+		pane := m.panes.Panes[m.dragBody.paneID]
+		if pane == nil || pane.Sel == nil {
+			return nil
+		}
+		x, y := m.dragBody.clamp(ev.X, ev.Y)
+		if pos, ok := m.dragBody.posAt(x, y); ok {
+			pane.Sel.Focus = pos
+		}
+	case dragInput:
+		if m.inputSel == nil {
+			return nil
+		}
+		x, y := m.dragRect.clamp(ev.X, ev.Y)
+		m.inputSel.Focus = m.inputPosAt(m.dragRect, x, y)
+	}
+	return nil
+}
+
+// mouseRelease ends the drag. An input drag leaves the caret where the
+// selection ended so the next keystroke continues from there.
+func (m *Model) mouseRelease(_ mouseEvent) tea.Cmd {
+	kind := m.dragKind
+	m.dragKind = dragNone
+	if kind == dragInput && !m.inputSel.empty() {
+		return m.setInputCursor(m.inputSel.Focus)
+	}
+	return nil
+}

@@ -1,0 +1,730 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textarea"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/tui/layout"
+)
+
+type eventMsg struct{ event agent.Event }
+type eventClosedMsg struct{}
+type resultMsg struct{ result agent.Result }
+type btwMsg struct {
+	text string
+	err  error
+}
+type tickMsg time.Time
+
+type Model struct {
+	runtime       *sessions.Runtime
+	input         textarea.Model
+	panes         *PaneManager
+	chat          strings.Builder
+	focus         layout.ID
+	callPanes     map[string]layout.ID
+	queued        []string
+	steering      chan string
+	turnCancel    context.CancelFunc
+	turnActive    bool
+	turnEvents    <-chan agent.Event
+	turnResult    <-chan agent.Result
+	snapshot      []agent.Message
+	status        string
+	overlay       string
+	history       []string
+	historyAt     int
+	lastEsc       time.Time
+	width         int
+	height        int
+	chatFollow    bool
+	initialPrompt string
+
+	// Mouse, selection and scrolling state.
+	reassembler     sequenceReassembler // rejoins escape sequences split across reads
+	inputBlockY     int                 // screen row of the chat input's top border
+	inputYOffset    int                 // mirror of the textarea viewport offset
+	inputStaleLines int                 // textarea viewport line count as of the last View
+	inputSel        *selection          // selection inside the chat input
+	dragKind        dragKind            // what a press is currently dragging
+	dragBody        bodyDrag            // captured pane body geometry for the drag
+	dragRect        inputDrag           // captured input text rectangle for the drag
+}
+
+func New(runtime *sessions.Runtime) *Model {
+	input := textarea.New()
+	input.Placeholder = "Ask FeatherAgent…"
+	input.ShowLineNumbers = false
+	input.SetHeight(3)
+	input.Focus()
+	model := &Model{runtime: runtime, input: input, panes: NewPaneManager(80, 24), focus: ChatPaneID, callPanes: make(map[string]layout.ID), status: "ready", historyAt: -1, chatFollow: true}
+	if runtime != nil {
+		for _, message := range runtime.Agent.History {
+			switch message.Role {
+			case "user":
+				model.chat.WriteString("\n> " + message.Content + "\n\n")
+			case "assistant":
+				model.chat.WriteString(message.Content)
+			}
+		}
+	}
+	return model
+}
+
+func Run(runtime *sessions.Runtime) error { return run(runtime, "") }
+
+func RunWithPrompt(runtime *sessions.Runtime, prompt string) error { return run(runtime, prompt) }
+
+func run(runtime *sessions.Runtime, prompt string) error {
+	model := New(runtime)
+	model.initialPrompt = prompt
+	restoreEnhancedKeys := enableEnhancedKeys()
+	defer restoreEnhancedKeys()
+	program := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	_, err := program.Run()
+	if model.turnCancel != nil {
+		model.turnCancel()
+		if prompt != "" && model.turnResult != nil {
+			<-model.turnResult
+		}
+	}
+	if runtime != nil && runtime.Agent.Close != nil {
+		if closeErr := runtime.Agent.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	return err
+}
+
+func (m *Model) Init() tea.Cmd {
+	if m.initialPrompt != "" {
+		prompt := m.initialPrompt
+		m.initialPrompt = ""
+		return tea.Batch(tickCmd(), m.startTurn(prompt))
+	}
+	return tickCmd()
+}
+
+func tickCmd() tea.Cmd {
+	return tea.Tick(time.Second, func(now time.Time) tea.Msg { return tickMsg(now) })
+}
+
+func waitEvent(events <-chan agent.Event) tea.Cmd {
+	return func() tea.Msg {
+		event, ok := <-events
+		if !ok {
+			return eventClosedMsg{}
+		}
+		return eventMsg{event}
+	}
+}
+
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if _, isKey := msg.(tea.KeyMsg); !isKey {
+		// Only back-to-back key messages can be two halves of one split
+		// escape sequence; any other message ends the hold.
+		m.reassembler.releaseEscHold()
+	}
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.panes.Resize(msg.Width, max(1, msg.Height-7))
+		m.input.SetWidth(max(1, msg.Width-4))
+		return m, m.repositionInput()
+	case tickMsg:
+		m.panes.Expire(time.Time(msg))
+		return m, tickCmd()
+	case eventMsg:
+		m.handleEvent(msg.event)
+		if m.turnEvents != nil {
+			return m, waitEvent(m.turnEvents)
+		}
+		return m, nil
+	case eventClosedMsg:
+		m.turnEvents = nil
+		if m.turnResult != nil {
+			return m, func() tea.Msg { return resultMsg{<-m.turnResult} }
+		}
+		return m, nil
+	case resultMsg:
+		m.turnActive = false
+		m.turnCancel = nil
+		m.turnResult, m.steering = nil, nil
+		if msg.result.Err != nil {
+			m.status = msg.result.Err.Error()
+		} else {
+			m.status = "ready"
+		}
+		if len(m.queued) > 0 {
+			next := m.queued[0]
+			m.queued = m.queued[1:]
+			return m, m.startTurn(next)
+		}
+		return m, nil
+	case btwMsg:
+		if msg.err != nil {
+			m.overlay = "Side question failed: " + msg.err.Error()
+		} else {
+			m.overlay = "Side question (not added to main context)\n\n" + msg.text
+		}
+		return m, nil
+	case inputPasteMsg:
+		if msg.err != nil {
+			m.status = "clipboard unavailable: " + msg.err.Error()
+			return m, nil
+		}
+		return m, m.insertInputText(msg.text)
+	case clipboardResultMsg:
+		if msg.err != nil {
+			m.status = "clipboard unavailable: " + msg.err.Error()
+		} else {
+			m.status = msg.note
+		}
+		return m, nil
+	case tea.MouseMsg:
+		return m, m.handleMouseEvent(mouseFromMsg(msg))
+	case tea.KeyMsg:
+		if m.overlay != "" {
+			if msg.Type == tea.KeyEsc || msg.Type == tea.KeyEnter {
+				m.overlay = ""
+			}
+			return m, nil
+		}
+		frag := m.reassembler.consume(msg)
+		var flushCmd tea.Cmd
+		if len(frag.flush) > 0 {
+			// Held-back text is inserted first so message order is kept.
+			flushCmd = m.insertInputText(string(frag.flush))
+		}
+		switch frag.kind {
+		case fragmentHeld:
+			return m, flushCmd
+		case fragmentMouse:
+			return m, m.handleMouseEvent(frag.mouse)
+		case fragmentCSI:
+			return m, m.handleCSIKey(frag.key)
+		default:
+			return m, tea.Batch(flushCmd, m.handleKeyMsg(msg))
+		}
+	default:
+		// Whole escape sequences bubbletea reported but did not decode
+		// (modifyOtherKeys / CSI-u) arrive as messages this package cannot
+		// name; they are recognised by their string shape. While an overlay
+		// is open they are keys like any other and are swallowed.
+		if key, ok := keyFromUnknownCSI(msg); ok {
+			if m.overlay != "" {
+				return m, nil
+			}
+			return m, m.handleCSIKey(key)
+		}
+	}
+	return m, m.updateInput(msg)
+}
+
+// handleKeyMsg routes a keyboard message: input-selection keys first, then
+// the pane-level shortcuts, then the textarea itself.
+func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
+	if handled, cmd := m.handleInputSelectionKey(msg); handled {
+		return cmd
+	}
+	switch msg.String() {
+	case "ctrl+c":
+		if m.turnCancel != nil {
+			m.turnCancel()
+		}
+		return tea.Quit
+	case "esc":
+		if m.turnCancel != nil && time.Since(m.lastEsc) < 400*time.Millisecond {
+			m.turnCancel()
+			m.status = "cancelling"
+			m.lastEsc = time.Time{}
+		} else {
+			m.lastEsc = time.Now()
+			m.status = "press Esc again to cancel"
+		}
+		return nil
+	case "tab":
+		if strings.HasPrefix(m.input.Value(), "/") {
+			matches := commandMatches(m.input.Value())
+			if len(matches) > 0 {
+				return m.setInputValue(matches[0])
+			}
+		} else {
+			m.focusNext()
+		}
+		return nil
+	case "ctrl+enter", "shift+enter":
+		_, selCmd := m.deleteInputSelection()
+		return tea.Batch(selCmd, m.mutateInput(func() { m.input.InsertString("\n") }))
+	case "left", "right":
+		if pane := m.panes.Panes[m.focus]; pane != nil && pane.Kind != "chat" {
+			if msg.String() == "right" {
+				pane.ScrollX++
+			} else {
+				pane.ScrollX = max(0, pane.ScrollX-1)
+			}
+			return nil
+		}
+	case "enter":
+		text := strings.TrimSpace(m.input.Value())
+		m.resetInput()
+		if text != "" {
+			return m.handleInput(text)
+		}
+		return nil
+	case "up":
+		if pane := m.panes.Panes[m.focus]; pane != nil && pane.ID != ChatPaneID {
+			m.scrollPane(pane, -1)
+			return nil
+		}
+		if m.input.Value() == "" && len(m.history) > 0 {
+			if m.historyAt < 0 {
+				m.historyAt = len(m.history)
+			}
+			if m.historyAt > 0 {
+				m.historyAt--
+			}
+			return m.setInputValue(m.history[m.historyAt])
+		}
+	case "down":
+		if pane := m.panes.Panes[m.focus]; pane != nil && pane.ID != ChatPaneID {
+			m.scrollPane(pane, 1)
+			return nil
+		}
+		if m.historyAt >= 0 {
+			m.historyAt++
+			if m.historyAt >= len(m.history) {
+				m.historyAt = -1
+				m.resetInput()
+				return nil
+			}
+			return m.setInputValue(m.history[m.historyAt])
+		}
+	case "pgup", "ctrl+up":
+		if pane := m.panes.Panes[m.focus]; pane != nil {
+			m.scrollPanePage(pane, -1)
+		}
+		return nil
+	case "pgdown", "ctrl+down":
+		if pane := m.panes.Panes[m.focus]; pane != nil {
+			m.scrollPanePage(pane, 1)
+		}
+		return nil
+	}
+	if inputCursorKeys[msg.String()] {
+		// The cursor is about to move: the selection it was anchored to is
+		// no longer active.
+		m.inputSel = nil
+	}
+	return m.updateInput(msg)
+}
+
+// handleInputSelectionKey applies the chat input's selection semantics before
+// a key reaches the textarea. It reports whether the message was fully
+// handled; when it was not, processing continues with the message itself.
+func (m *Model) handleInputSelectionKey(msg tea.KeyMsg) (bool, tea.Cmd) {
+	key := msg.String()
+	// Plain typing replaces an active selection.
+	if len(msg.Runes) > 0 && !msg.Alt {
+		if m.inputSel.empty() {
+			return false, nil
+		}
+		_, cmd := m.deleteInputSelection()
+		return false, cmd
+	}
+	if !m.inputSel.empty() {
+		if inputDeleteKeys[key] {
+			_, cmd := m.deleteInputSelection()
+			return true, cmd
+		}
+		if key == "ctrl+v" {
+			// Delete the selection, then let the textarea paste over it.
+			_, cmd := m.deleteInputSelection()
+			return false, cmd
+		}
+	}
+	switch key {
+	case "ctrl+a":
+		return true, m.selectAllInput()
+	}
+	if _, ok := shiftSelectionKeys[key]; ok {
+		return true, m.extendInputSelection(key)
+	}
+	return false, nil
+}
+
+// handleCSIKey dispatches a key that arrived as a decoded escape sequence.
+// Bindings that must never collapse into a plain control key (such as
+// ctrl+shift+c, which would otherwise quit the app) are matched first.
+func (m *Model) handleCSIKey(key csiKey) tea.Cmd {
+	switch key.binding() {
+	case "ctrl+shift+c":
+		return m.copySelection()
+	case "ctrl+shift+x":
+		return m.cutInputSelection()
+	case "ctrl+shift+v":
+		return m.pasteInputCmd()
+	case "ctrl+enter", "shift+enter", "ctrl+shift+enter":
+		_, selCmd := m.deleteInputSelection()
+		return tea.Batch(selCmd, m.mutateInput(func() { m.input.InsertString("\n") }))
+	}
+	msg, ok := key.keyMsg()
+	if !ok {
+		return nil
+	}
+	return m.handleKeyMsg(msg)
+}
+
+func (m *Model) handleInput(text string) tea.Cmd {
+	m.history = append(m.history, text)
+	m.historyAt = -1
+	switch {
+	case text == "/help":
+		m.overlay = "Commands: /btw <prompt> · /steer <prompt> · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes pane focus or completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line."
+	case text == "/quit":
+		return tea.Quit
+	case text == "/cancel":
+		if m.turnCancel != nil {
+			m.turnCancel()
+		}
+	case strings.HasPrefix(text, "/btw "):
+		question := strings.TrimSpace(strings.TrimPrefix(text, "/btw "))
+		if question == "" {
+			m.status = "usage: /btw <prompt>"
+		} else {
+			return m.askSideQuestion(question)
+		}
+	case strings.HasPrefix(text, "/steer "):
+		guidance := strings.TrimSpace(strings.TrimPrefix(text, "/steer "))
+		if m.turnActive && guidance != "" {
+			select {
+			case m.steering <- guidance:
+				m.status = "steering queued for next model round"
+			default:
+				m.status = "steering queue full"
+			}
+		} else {
+			m.status = "no active turn to steer"
+		}
+	case strings.HasPrefix(text, "/"):
+		m.status = "unknown command · /help"
+	default:
+		if m.turnActive {
+			m.queued = append(m.queued, text)
+			m.status = fmt.Sprintf("queued %d message(s)", len(m.queued))
+		} else {
+			return m.startTurn(text)
+		}
+	}
+	return nil
+}
+
+func (m *Model) startTurn(text string) tea.Cmd {
+	if m.runtime == nil {
+		m.status = "session runtime is unavailable"
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.turnCancel = cancel
+	m.steering = make(chan string, 16)
+	m.turnEvents, m.turnResult = m.runtime.RunWithSteering(ctx, text, m.steering)
+	m.turnActive = true
+	m.status = "working"
+	m.appendChat("\n> " + text + "\n\n")
+	return waitEvent(m.turnEvents)
+}
+
+func (m *Model) askSideQuestion(question string) tea.Cmd {
+	if m.runtime == nil || m.runtime.Agent.Provider == nil {
+		m.status = "session provider is unavailable"
+		return nil
+	}
+	snapshot := append([]agent.Message(nil), m.snapshot...)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	stream, errorsOut := m.runtime.AskSideQuestion(ctx, snapshot, question)
+	return func() tea.Msg {
+		defer cancel()
+		var response strings.Builder
+		finished := false
+		for stream != nil || errorsOut != nil {
+			select {
+			case event, ok := <-stream:
+				if !ok {
+					stream = nil
+					continue
+				}
+				response.WriteString(event.TextDelta)
+				finished = finished || event.Finish
+			case err, ok := <-errorsOut:
+				if !ok {
+					errorsOut = nil
+				} else if err != nil {
+					return btwMsg{err: err}
+				}
+			case <-ctx.Done():
+				return btwMsg{err: ctx.Err()}
+			}
+		}
+		if !finished {
+			return btwMsg{err: fmt.Errorf("provider ended side question without a completed response")}
+		}
+		return btwMsg{text: response.String()}
+	}
+}
+
+func (m *Model) appendChat(text string) {
+	m.chat.WriteString(text)
+	pane := m.panes.Panes[ChatPaneID]
+	pane.Content = m.chat.String()
+	if m.chatFollow {
+		pane.Scroll = -1
+	}
+}
+
+func (m *Model) chatMetrics() (width, height, lines int) {
+	pane := m.panes.Panes[ChatPaneID]
+	if pane == nil {
+		return 1, 1, 0
+	}
+	return m.paneMetrics(pane)
+}
+
+func (m *Model) paneMetrics(pane *Pane) (width, height, lines int) {
+	rect, ok := m.panes.Tree.Find(pane.ID, m.panes.Width, m.panes.Height)
+	if !ok {
+		return 1, 1, 0
+	}
+	viewport := paneViewportFor(pane, rect.Width, rect.Height, m.panes.now(), m.panes.Timeout)
+	width, height = viewport.contentWidth, viewport.bodyHeight
+	body := paneBodyAt(pane, width, int(^uint(0)>>1), 0, pane.ScrollX)
+	if body == "" {
+		return width, height, 0
+	}
+	return width, height, len(strings.Split(body, "\n"))
+}
+
+func (m *Model) chatLines() int {
+	_, _, lines := m.chatMetrics()
+	return lines
+}
+
+func (m *Model) chatMaxScroll() int {
+	_, height, lines := m.chatMetrics()
+	return max(0, lines-height)
+}
+
+func (m *Model) handleEvent(event agent.Event) {
+	switch event.Type {
+	case agent.EventTextDelta:
+		m.appendChat(event.Text)
+	case agent.EventContextSnapshot:
+		m.snapshot = append([]agent.Message(nil), event.Messages...)
+	case agent.EventToolStarted:
+		if event.Call == nil || event.ToolName == "process" {
+			return
+		}
+		id := layout.ID(event.Call.ID)
+		pane := paneForTool(id, event.ToolName, event.Call.Arguments, time.Now())
+		visibleID, queued := m.panes.Add(pane)
+		if queued {
+			m.status = "tool pane queued: " + event.ToolName
+			m.callPanes[event.Call.ID] = id
+		} else if visibleID != "" {
+			m.callPanes[event.Call.ID] = visibleID
+		}
+	case agent.EventToolOutput:
+		if event.Call != nil {
+			m.panes.Append(m.callPanes[event.Call.ID], event.Output)
+		}
+	case agent.EventToolArtifact:
+		if event.Call == nil {
+			return
+		}
+		id := m.callPanes[event.Call.ID]
+		pane := m.panes.Panes[id]
+		if pane == nil {
+			for i := range m.panes.Queue {
+				if m.panes.Queue[i].Pane.ID == id {
+					pane = &m.panes.Queue[i].Pane
+					break
+				}
+			}
+		}
+		if pane == nil {
+			return
+		}
+		var artifact struct {
+			Path    string `json:"path"`
+			Content string `json:"content"`
+			Diff    string `json:"diff"`
+		}
+		if json.Unmarshal(event.Data, &artifact) == nil {
+			if artifact.Path != "" {
+				pane.Title = artifact.Path
+			}
+			if artifact.Content != "" {
+				pane.Content = artifact.Content
+			}
+			if artifact.Diff != "" {
+				pane.Content = artifact.Diff
+			}
+		}
+	case agent.EventProcessComplete, agent.EventProcessFailed:
+		if event.Call != nil {
+			var metadata struct {
+				ExitCode int `json:"exit_code"`
+			}
+			_ = json.Unmarshal(event.Data, &metadata)
+			m.panes.Complete(m.callPanes[event.Call.ID], "", event.Type == agent.EventProcessFailed, &metadata.ExitCode)
+		}
+	case agent.EventToolCompleted, agent.EventToolFailed:
+		if event.Call != nil {
+			m.panes.Complete(m.callPanes[event.Call.ID], event.Output, event.Type == agent.EventToolFailed, nil)
+		}
+	case agent.EventCompleted:
+		m.status = "turn complete"
+	case agent.EventCancelled:
+		m.status = "turn cancelled"
+	case agent.EventFailed:
+		if event.Err != nil {
+			m.status = event.Err.Error()
+		}
+	case agent.EventSteerAdded:
+		m.appendChat("\n[steered] " + event.Text + "\n")
+	}
+}
+
+func (m *Model) scrollPane(pane *Pane, direction int) {
+	m.scrollPaneBy(pane, direction, 1)
+}
+
+func (m *Model) scrollPanePage(pane *Pane, direction int) {
+	_, bodyHeight, _ := m.paneMetrics(pane)
+	m.scrollPaneBy(pane, direction, max(1, bodyHeight-1))
+}
+
+func (m *Model) scrollPaneBy(pane *Pane, direction, step int) {
+	maxScroll := m.paneMaxScroll(pane)
+	if pane.Scroll < 0 {
+		pane.Scroll = maxScroll
+	}
+	pane.Scroll = min(maxScroll, max(0, pane.Scroll+direction*step))
+	if pane.ID == ChatPaneID {
+		m.chatFollow = pane.Scroll == maxScroll
+	}
+	if pane.Scroll == maxScroll {
+		pane.Scroll = -1
+	}
+}
+
+func (m *Model) paneMaxScroll(pane *Pane) int {
+	_, height, lines := m.paneMetrics(pane)
+	return max(0, lines-height)
+}
+
+func (m *Model) focusNext() {
+	panes := m.panes.Sorted()
+	if len(panes) < 2 {
+		return
+	}
+	for i, pane := range panes {
+		if pane.ID == m.focus {
+			m.focus = panes[(i+1)%len(panes)].ID
+			return
+		}
+	}
+	m.focus = ChatPaneID
+}
+
+func (m *Model) focusAt(x, y int) {
+	for _, leaf := range m.panes.Tree.Leaves(m.panes.Width, m.panes.Height) {
+		if x >= leaf.Rect.X && x < leaf.Rect.X+leaf.Rect.Width && y >= leaf.Rect.Y && y < leaf.Rect.Y+leaf.Rect.Height {
+			m.focus = leaf.ID
+			return
+		}
+	}
+}
+
+type positionedLine struct {
+	x    int
+	text string
+}
+
+func (m *Model) View() string {
+	if m.width < 1 || m.height < 1 {
+		return "Starting FeatherAgent…"
+	}
+	rows := make([][]positionedLine, m.panes.Height)
+	for _, leaf := range m.panes.Tree.Leaves(m.panes.Width, m.panes.Height) {
+		pane := m.panes.Panes[leaf.ID]
+		if pane == nil || leaf.Rect.Width < 4 || leaf.Rect.Height < 3 {
+			continue
+		}
+		block := renderPaneAt(pane, leaf.Rect.Width, leaf.Rect.Height, leaf.ID == m.focus, m.panes.now(), m.panes.Timeout)
+		for row, line := range strings.Split(block, "\n") {
+			y := leaf.Rect.Y + row
+			if y >= 0 && y < len(rows) {
+				rows[y] = append(rows[y], positionedLine{x: leaf.Rect.X, text: fitCells(line, leaf.Rect.Width)})
+			}
+		}
+	}
+	var screen strings.Builder
+	for _, row := range rows {
+		sort.Slice(row, func(i, j int) bool { return row[i].x < row[j].x })
+		x := 0
+		for _, segment := range row {
+			if segment.x > x {
+				screen.WriteString(strings.Repeat(" ", segment.x-x))
+			}
+			screen.WriteString(segment.text)
+			x = segment.x + ansi.StringWidth(segment.text)
+		}
+		screen.WriteByte('\n')
+	}
+	modelName, mode := "mock", "mock"
+	if m.runtime != nil {
+		if m.runtime.Agent.Model != "" {
+			modelName = m.runtime.Agent.Model
+		}
+		switch modelName {
+		case "demo":
+			mode = "demo"
+		case "mock":
+			mode = "mock"
+		default:
+			mode = "live"
+		}
+	}
+	contextChars := 0
+	for _, message := range m.snapshot {
+		contextChars += len(message.Content)
+	}
+	status := statusStyle.Render(fmt.Sprintf(" %s · mode %s · context %d chars · cost unknown · %s · panes %d/%d (%d tools) · queued %d ", modelName, mode, contextChars, m.status, len(m.panes.Panes), m.panes.Max, m.panes.toolCount(), len(m.queued)))
+	if value := m.input.Value(); strings.HasPrefix(value, "/") {
+		if matches := commandMatches(value); len(matches) > 0 {
+			status += "\n" + dimStyle.Render(strings.Join(matches, "  "))
+		}
+	}
+	textView := m.input.View()
+	// The textarea refreshes its viewport content inside View; remember the
+	// line count it now works with so the offset mirror can clamp the same
+	// way it does.
+	m.inputStaleLines = m.inputContentLines()
+	input := inputStyle.Width(max(1, m.width-4)).Render(m.highlightInputView(textView))
+	if m.overlay != "" {
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, overlayStyle.Width(max(1, m.width-8)).Render(m.overlay+"\n\nEnter/Esc close"))
+	}
+	final := lipgloss.JoinVertical(lipgloss.Left, strings.TrimRight(screen.String(), "\n"), status, input)
+	m.recordInputBlock(final)
+	return final
+}

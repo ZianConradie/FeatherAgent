@@ -21,6 +21,32 @@ func (p *historyProvider) Stream(_ context.Context, request agent.Request) (<-ch
 	return out, errs
 }
 
+func TestAskSideQuestionUsesCopyAndOmitsTools(t *testing.T) {
+	provider := &historyProvider{requests: make(chan agent.Request, 1)}
+	runtime := &Runtime{Agent: agent.Runtime{Provider: provider, Model: "test", Effort: "low"}}
+	snapshot := []agent.Message{{Role: "user", Content: "main context"}}
+	stream, errorsOut := runtime.AskSideQuestion(context.Background(), snapshot, "side question")
+	for stream != nil || errorsOut != nil {
+		select {
+		case _, ok := <-stream:
+			if !ok {
+				stream = nil
+			}
+		case err, ok := <-errorsOut:
+			if ok && err != nil {
+				t.Fatal(err)
+			}
+			if !ok {
+				errorsOut = nil
+			}
+		}
+	}
+	request := <-provider.requests
+	if len(snapshot) != 1 || len(request.Messages) != 2 || request.Messages[1].Content != "side question" || len(request.Tools) != 0 {
+		t.Fatalf("side request changed snapshot or included tools: snapshot=%+v request=%+v", snapshot, request)
+	}
+}
+
 func TestResumeRestoresMessagesForNextRuntimeTurn(t *testing.T) {
 	store := NewStore(t.TempDir())
 	metadata, err := store.Create(t.TempDir())

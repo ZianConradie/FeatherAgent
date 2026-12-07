@@ -4,7 +4,7 @@
 
 A token-efficient, modular AI coding agent with a Hyprland-inspired tiling terminal interface. Inspired by the lightweight experience of [Claude Code](https://github.com/anthropics/claude-code), the capabilities of [Hermes Agent](https://github.com/NousResearch/hermes-agent), and the dynamic tiling of [Hyprland](https://github.com/hyprwm/Hyprland).
 
-> **Status: Pre-alpha.** Milestones 1–3 provide the Go runtime, configuration and sessions, and verified local file/process tools. Terminal execution remains disabled by default until Milestone 5 permissions; roadmap features are marked below.
+> **Status: Pre-alpha.** Milestones 1–4 provide the Go runtime, configuration and sessions, verified local file/process tools, and the fullscreen tiling TUI. Terminal execution remains disabled by default until Milestone 5 permissions; roadmap features are marked below.
 
 ## At a glance
 
@@ -40,12 +40,15 @@ Milestone 1 provides an independently runnable Go runtime, OpenAI-compatible str
 Milestone 3 passed `go test ./...`, `go test -race ./...`, `go vet ./...` and mock CLI smoke tests. Terminal commands remain disabled by default until Milestone 5 permissions; tests explicitly enable them. Full process output is retained in a temporary disk spool, while inline/model-facing output is capped at 4 MiB. `process` supports bounded byte and line retrieval; spools are removed when the owning manager closes. Service classification uses a typed interface; model-based detection is deferred. `FileSystem.InvalidateReads` advances the deduplication generation; automatic compaction integration is deferred to Milestone 6.
 
 ### Milestone 4 — Fullscreen tiling TUI
-- [ ] Implement chat, input, streamed Markdown, keyboard/mouse navigation and status area.
-- [ ] Build recursive largest-pane splitting, bottom-left chat placement and resize/reflow.
-- [ ] Add eight-pane capacity, 300-second visibility timeout, FIFO eviction and waiting queue.
-- [ ] Implement terminal, code, unified diff and generic pane renderers.
-- [ ] Add slash-command overlays, input history, message queue, `/btw`, `/steer` and cancellation controls.
-- [ ] Test simulated nested clients and pane lifecycle edge cases.
+- [x] Implement chat, input, streamed Markdown, keyboard/mouse navigation and status area.
+- [x] Build recursive largest-pane splitting, bottom-left chat placement and resize/reflow.
+- [x] Add eight-pane capacity, 300-second visibility timeout, FIFO eviction and waiting queue.
+- [x] Implement terminal, code, unified diff and generic pane renderers.
+- [x] Add slash-command overlays, input history, message queue, `/btw`, `/steer` and cancellation controls.
+- [x] Test simulated nested clients and pane lifecycle edge cases.
+- [x] Add per-pane mouse scrolling, text selection with Ctrl+Shift+C copy, and chat input selection editing.
+
+Milestone 4 passed `gofmt -l .`, `go vet ./...`, `go build ./...`, `go test ./...` and `go test -race ./...`. The TUI ships SGR mouse input reassembled across split read buffers (escape bytes no longer leak into the chat input), wheel scrolling of the pane under the cursor without changing keyboard focus, independent per-pane vertical and horizontal scroll offsets, click-drag selection in read-only pane bodies with Ctrl+Shift+C copy, and editor-style selection in the chat input (shift+arrows, Ctrl+A, cut/copy/paste, delete-replaces-selection) while Ctrl+C remains the exit shortcut. **Known performance issue:** slow mouse/touchpad panning — every drag event re-derives pane body sources and re-renders the full fixed-size view, so fast panning stutters on large buffers; deferred to Milestone 10 for profiling and optimization. **Unfinished regression tests:** dedicated tests for the new interaction layer were not written before the milestone closed — split/complete SGR mouse parsing with an empty input, wheel routing with focus invariance, shift-wheel horizontal scroll, selection coordinate mapping and ANSI/padding-free extraction (including horizontal scroll and chrome exclusion), input click-to-cursor geometry, shift-arrow/Ctrl+A selection, editable input vs. read-only pane content, Ctrl+C quit vs. Ctrl+Shift+C copy against a fake clipboard, and CSI-u/modifyOtherKeys key parsing. Existing coverage only exercises chat scroll tracking, focus cycling with mouse selection, independent pane scrolling, gutter-fixed horizontal scrolling, the renderers, pane lifecycle and exact viewport sizes. **Deferred:** unifying `paneBodyAt` and `paneBodySource` (a selection triggers a second glamour render of the chat body); enhanced-key reporting is disabled on VTE terminals, so modified combinations such as Ctrl+Shift+C fall back to plain control bytes there; pasted text that equals a binding name (for example `tab`) can still trigger that binding, a pre-existing limitation left unchanged.
 
 ### Milestone 5 — Permissions and RTK
 - [ ] Implement Plan, Manual, Auto and Bypass modes with runtime enforcement.
@@ -70,7 +73,7 @@ Milestone 3 passed `go test ./...`, `go test -race ./...`, `go vet ./...` and mo
 ### Milestone 8 — Subagents
 - [ ] Implement configurable, description-selected subagent profiles.
 - [ ] Implement `delegate`, `message_agent`, independent contexts and disposable parallel workers.
-- [ ] Render complete nested FeatherAgent clients with independent eight-tool-pane capacity.
+- [ ] Render complete nested FeatherAgent clients with an independent eight-pane limit, including chat.
 - [ ] Support parent/child messaging, cancellation, process handoff, concise final reports and cleanup.
 
 ### Milestone 9 — MCP and dynamic tools
@@ -83,6 +86,7 @@ Milestone 3 passed `go test ./...`, `go test -race ./...`, `go vet ./...` and mo
 - [ ] Build development setup script and interactive `featheragent setup` wizard.
 - [ ] Run end-to-end smoke tests and real-provider coding tests.
 - [ ] Profile prompt and tool token costs; optimize based on measurements.
+- [ ] Profile and fix slow mouse/touchpad panning in the TUI (known Milestone 4 performance issue).
 - [ ] Test personal Arch Linux deployment.
 - [ ] Prepare installation instructions, licensing and upstream attribution for public release.
 
@@ -251,12 +255,12 @@ Feels like a normal desktop GUI inside the terminal. Mouse support, keyboard nav
 - Keep chat in the left or bottom child when it must split. For equal-area candidates prefer splitting non-chat panes to preserve chat space.
 - Use a recursive binary space partitioning tree. Removing a pane allows its sibling to reclaim the space; maintain chat positioning/size invariants when recomputing layout.
 - Compare rendered physical dimensions, accounting for terminal cell aspect ratio; exact tie-break and resize policy still need to be defined.
-- Subagent panes contain a complete nested FeatherAgent client, with their own chat and independent eight-tool-pane capacity. No recursive subagents.
+- Subagent panes contain a complete nested FeatherAgent client, with their own chat and independent eight-pane total capacity (up to seven ordinary tool panes). No recursive subagents.
 - Tool-specific renderers reuse common primitives; generic renderer for loaded integrations. Tool logic never renders directly.
 
 #### Pane lifecycle
 
-- Default maximum: eight **tool panes** per client, configurable; main chat is excluded. Persistent todo pane is excluded.
+- Default maximum: eight capacity-counted panes per client, including permanent main chat and up to seven ordinary tool panes; configurable. Persistent todo pane remains excluded from ordinary pane capacity and lifecycle eviction.
 - Default pane visibility timeout: 300 seconds, configured by runtime/user, never a model-provided tool argument. It begins when the pane becomes visible. Keep execution timeout separate.
 - Two normal removal mechanisms: visibility timeout or FIFO overflow. Evict the oldest non-running eligible pane when adding would exceed capacity. Preserve outputs in session history.
 - When all eligible slots are running, queue new pane requests. They become visible only when a slot is available, then start their own timer. Running panes should not be interrupted merely to evict them.
@@ -461,7 +465,7 @@ Load a user integration (primarily MCP) lazily, exposing full schemas/instructio
 
 Spawn asynchronous independent agent with fresh context, configured model/effort, inherited working directory and applicable permissions, selected tools/skills. Parent can keep working and cancel subagent. Bidirectional messaging; concise final report delivered automatically. Flat hierarchy: no delegation by subagents. Disposable: no resume; retain results/history for inspection, release runtime resources. Parallel subagents allowed, with configurable resource/concurrency limits. Return a unique subagent identifier so the parent can address it.
 
-**Pane:** Nested FeatherAgent client within a tiled pane, independent chat and eight-tool-pane capacity, own live output and usage. Completed runtime disposed, pane available for inspection until lifecycle removal.
+**Pane:** Nested FeatherAgent client within a tiled pane, independent chat and eight-pane total capacity (up to seven ordinary tool panes), own live output and usage. Completed runtime disposed, pane available for inspection until lifecycle removal.
 
 #### 15. `message_agent`
 

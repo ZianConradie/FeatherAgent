@@ -7,8 +7,65 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/featheragent/featheragent/internal/demo"
 	"github.com/featheragent/featheragent/internal/sessions"
 )
+
+func TestTUIFlagLaunchesWithoutPrompt(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	workDir := filepath.Join(root, "project")
+	if err := os.MkdirAll(workDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	previous := launchTUI
+	launchTUI = func(runtime *sessions.Runtime) error {
+		called = runtime != nil && runtime.Session.WorkingDir == workDir
+		return nil
+	}
+	t.Cleanup(func() { launchTUI = previous })
+	if err := run([]string{"--mock", "--tui", workDir}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("--tui did not launch the session interface")
+	}
+}
+
+func TestDemoRoutesToSafeTUIAndRejectsConflicts(t *testing.T) {
+	root := t.TempDir()
+	workDir := filepath.Join(root, "project")
+	if err := os.MkdirAll(workDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(workDir); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(original)
+	called := false
+	previous := launchDemoTUI
+	launchDemoTUI = func(runtime *sessions.Runtime, prompt string) error {
+		called = runtime != nil && runtime.Agent.Model == "demo" && runtime.Store != nil && runtime.Session.WorkingDir == workDir && prompt == demo.Prompt
+		return nil
+	}
+	t.Cleanup(func() { launchDemoTUI = previous })
+	if err := run([]string{"--demo"}, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("--demo did not launch isolated demo TUI")
+	}
+	for _, args := range [][]string{{"--demo", "--mock"}, {"--demo", "--live"}, {"--demo", "--list-sessions"}, {"--demo", "--resume", "id"}, {"--demo", workDir}} {
+		if err := run(args, &bytes.Buffer{}, &bytes.Buffer{}); err == nil {
+			t.Errorf("run(%v) succeeded, want conflict error", args)
+		}
+	}
+}
 
 func TestMockCLIListAndResume(t *testing.T) {
 	root := t.TempDir()

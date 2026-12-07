@@ -1,0 +1,272 @@
+package tui
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/featheragent/featheragent/internal/tui/layout"
+)
+
+const (
+	ChatPaneID      layout.ID = "chat"
+	DefaultMaxPanes           = 8
+	DefaultTimeout            = 300 * time.Second
+)
+
+type PaneStatus uint8
+
+const (
+	PaneRunning PaneStatus = iota + 1
+	PaneCompleted
+	PaneFailed
+)
+
+type Pane struct {
+	ID        layout.ID
+	Tool      string
+	Title     string
+	Target    string
+	Kind      string
+	Content   string
+	Command   string
+	WorkDir   string
+	Status    PaneStatus
+	ExitCode  *int
+	CreatedAt time.Time
+	VisibleAt time.Time
+	UpdatedAt time.Time
+	Scroll    int
+	ScrollX   int
+	Sel       *selection // read-only text selection inside the pane body
+}
+
+type PaneRequest struct{ Pane Pane }
+type PaneManager struct {
+	Tree    *layout.Tree
+	Panes   map[layout.ID]*Pane
+	Queue   []PaneRequest
+	Max     int
+	Timeout time.Duration
+	Width   int
+	Height  int
+	Now     func() time.Time
+}
+
+func NewPaneManager(width, height int) *PaneManager {
+	return &PaneManager{Tree: layout.New(ChatPaneID), Panes: map[layout.ID]*Pane{ChatPaneID: {ID: ChatPaneID, Tool: "chat", Title: "Chat", Kind: "chat"}}, Max: DefaultMaxPanes, Timeout: DefaultTimeout, Width: width, Height: height, Now: time.Now}
+}
+
+func (m *PaneManager) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now()
+}
+
+func (m *PaneManager) Add(p Pane) (layout.ID, bool) {
+	if !isPaneTool(p.Tool) {
+		return "", false
+	}
+	if p.ID == "" {
+		p.ID = layout.ID(fmt.Sprintf("tool-%d", m.now().UnixNano()))
+	}
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = m.now()
+	}
+	if p.Status == 0 {
+		p.Status = PaneRunning
+	}
+	if p.Scroll == 0 {
+		p.Scroll = -1
+	}
+	limit := m.Max
+	if limit < 1 {
+		limit = DefaultMaxPanes
+	}
+	if len(m.Panes) >= limit {
+		if !m.evictOldest() {
+			m.Queue = append(m.Queue, PaneRequest{Pane: p})
+			return "", true
+		}
+	}
+	if err := m.Tree.Add(p.ID, ChatPaneID, m.Width, m.Height); err != nil {
+		return "", false
+	}
+	p.VisibleAt = m.now()
+	m.Panes[p.ID] = &p
+	return p.ID, false
+}
+
+func (m *PaneManager) Complete(id layout.ID, content string, failed bool, exitCode *int) {
+	p := m.Panes[id]
+	if p == nil {
+		for i := range m.Queue {
+			if m.Queue[i].Pane.ID == id {
+				p = &m.Queue[i].Pane
+				break
+			}
+		}
+	}
+	if p == nil {
+		return
+	}
+	if content != "" {
+		p.Content = content
+	}
+	p.ExitCode = exitCode
+	p.UpdatedAt = m.now()
+	p.Status = PaneCompleted
+	if failed {
+		p.Status = PaneFailed
+	}
+	m.drainQueue()
+}
+
+func (m *PaneManager) Append(id layout.ID, content string) {
+	if p := m.Panes[id]; p != nil {
+		p.Content += content
+		p.UpdatedAt = m.now()
+		return
+	}
+	for i := range m.Queue {
+		if m.Queue[i].Pane.ID == id {
+			m.Queue[i].Pane.Content += content
+			m.Queue[i].Pane.UpdatedAt = m.now()
+			return
+		}
+	}
+}
+
+func (m *PaneManager) Resize(width, height int) {
+	if width > 0 {
+		m.Width = width
+	}
+	if height > 0 {
+		m.Height = height
+	}
+}
+
+func (m *PaneManager) Expire(now time.Time) []layout.ID {
+	var expired []layout.ID
+	for id, pane := range m.Panes {
+		if id == ChatPaneID || pane.Status == PaneRunning || pane.VisibleAt.IsZero() || now.Sub(pane.VisibleAt) < m.Timeout {
+			continue
+		}
+		expired = append(expired, id)
+	}
+	for _, id := range expired {
+		m.remove(id)
+	}
+	m.drainQueue()
+	return expired
+}
+
+func (m *PaneManager) remove(id layout.ID) {
+	if m.Tree.Remove(id, ChatPaneID) {
+		delete(m.Panes, id)
+	}
+}
+
+func (m *PaneManager) toolCount() int { return len(m.Panes) - 1 }
+
+func (m *PaneManager) evictOldest() bool {
+	items := make([]*Pane, 0, m.toolCount())
+	for id, pane := range m.Panes {
+		if id != ChatPaneID && pane.Status != PaneRunning {
+			items = append(items, pane)
+		}
+	}
+	if len(items) == 0 {
+		return false
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.Before(items[j].CreatedAt) })
+	m.remove(items[0].ID)
+	return true
+}
+
+func (m *PaneManager) drainQueue() {
+	for len(m.Queue) > 0 {
+		limit := m.Max
+		if limit < 1 {
+			limit = DefaultMaxPanes
+		}
+		if len(m.Panes) >= limit && !m.evictOldest() {
+			return
+		}
+		request := m.Queue[0]
+		m.Queue = m.Queue[1:]
+		request.Pane.VisibleAt = m.now()
+		if err := m.Tree.Add(request.Pane.ID, ChatPaneID, m.Width, m.Height); err != nil {
+			continue
+		}
+		m.Panes[request.Pane.ID] = &request.Pane
+	}
+}
+
+func isPaneTool(name string) bool {
+	return name != "" && name != "process"
+}
+
+func paneForTool(id layout.ID, tool string, args json.RawMessage, now time.Time) Pane {
+	p := Pane{ID: id, Tool: tool, Title: tool, Kind: "generic", Status: PaneRunning, CreatedAt: now}
+	switch tool {
+	case "terminal":
+		p.Kind = "terminal"
+		var input struct {
+			Command string `json:"command"`
+			WorkDir string `json:"workdir"`
+		}
+		_ = json.Unmarshal(args, &input)
+		p.Command, p.WorkDir = input.Command, input.WorkDir
+		p.Title = strings.TrimSpace(input.Command)
+		if p.Title == "" {
+			p.Title = "terminal"
+		}
+	case "read_file":
+		p.Kind = "code"
+		var input struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal(args, &input)
+		p.Title = input.Path
+	case "edit_file", "write_file":
+		p.Kind = "diff"
+		var input struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal(args, &input)
+		p.Title = input.Path
+	}
+	return p
+}
+
+func (m *PaneManager) Sorted() []*Pane {
+	leaves := m.Tree.Leaves(m.Width, m.Height)
+	out := make([]*Pane, 0, len(leaves))
+	for _, leaf := range leaves {
+		if pane := m.Panes[leaf.ID]; pane != nil {
+			out = append(out, pane)
+		}
+	}
+	return out
+}
+
+func (p Pane) StateText() string {
+	switch p.Status {
+	case PaneRunning:
+		return "running"
+	case PaneFailed:
+		if p.ExitCode != nil {
+			return fmt.Sprintf("failed · exit %d", *p.ExitCode)
+		}
+		return "failed"
+	default:
+		if p.ExitCode != nil && *p.ExitCode != 0 {
+			return fmt.Sprintf("completed · exit %d", *p.ExitCode)
+		}
+		return "completed"
+	}
+}

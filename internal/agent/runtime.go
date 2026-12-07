@@ -5,18 +5,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 var ErrBusy = errors.New("agent turn already running")
 
 func (r *Runtime) Run(ctx context.Context, input string) (<-chan Event, <-chan Result) {
+	return r.RunWithSteering(ctx, input, nil)
+}
+
+// RunWithSteering appends queued guidance before each provider round after the initial turn.
+func (r *Runtime) RunWithSteering(ctx context.Context, input string, steering <-chan string) (<-chan Event, <-chan Result) {
 	events := make(chan Event, 1)
 	results := make(chan Result, 1)
 	go func() {
 		defer close(events)
 		defer close(results)
 		runCtx, stop := context.WithCancel(ctx)
-		text, err := r.run(runCtx, input, func(e Event) bool {
+		text, err := r.run(runCtx, input, steering, func(e Event) bool {
 			select {
 			case events <- e:
 				return true
@@ -48,7 +54,7 @@ func (r *Runtime) Run(ctx context.Context, input string) (<-chan Event, <-chan R
 	return events, results
 }
 
-func (r *Runtime) run(ctx context.Context, input string, emit func(Event) bool) (string, error) {
+func (r *Runtime) run(ctx context.Context, input string, steering <-chan string, emit func(Event) bool) (string, error) {
 	if r.Provider == nil {
 		return "", errors.New("provider is required")
 	}
@@ -68,9 +74,32 @@ func (r *Runtime) run(ctx context.Context, input string, emit func(Event) bool) 
 		messages = append([]Message{{Role: "system", Content: r.SystemPrompt}}, messages...)
 	}
 	messages = append(messages, Message{Role: "user", Content: input})
+	steer := steering
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
+		}
+		drainingSteering := true
+		for steer != nil && drainingSteering {
+			select {
+			case guidance, ok := <-steer:
+				if !ok {
+					steer = nil
+					continue
+				}
+				if guidance = strings.TrimSpace(guidance); guidance != "" {
+					messages = append(messages, Message{Role: "user", Content: "Steering guidance: " + guidance})
+					if !emit(Event{Type: EventSteerAdded, Text: guidance}) {
+						return "", ctx.Err()
+					}
+				}
+			default:
+				drainingSteering = false
+			}
+		}
+		snapshot := append([]Message(nil), messages...)
+		if !emit(Event{Type: EventContextSnapshot, Messages: snapshot}) {
+			return "", ctx.Err()
 		}
 		stream, errorsOut := r.Provider.Stream(ctx, Request{Model: r.Model, Effort: r.Effort, Messages: messages, Tools: registry.Specs()})
 		var response string
@@ -107,6 +136,10 @@ func (r *Runtime) run(ctx context.Context, input string, emit func(Event) bool) 
 			return "", errors.New("provider stream ended without a completed response")
 		}
 		if len(calls) == 0 {
+			messages = append(messages, Message{Role: "assistant", Content: response})
+			if !emit(Event{Type: EventContextSnapshot, Messages: append([]Message(nil), messages...)}) {
+				return "", ctx.Err()
+			}
 			return response, nil
 		}
 		seenIDs := make(map[string]bool, len(calls))

@@ -14,10 +14,15 @@ import (
 
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/demo"
 	"github.com/featheragent/featheragent/internal/providers/openai"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tools"
+	"github.com/featheragent/featheragent/internal/tui"
 )
+
+var launchTUI = tui.Run
+var launchDemoTUI = tui.RunWithPrompt
 
 type demoTool struct{}
 
@@ -91,8 +96,19 @@ func run(args []string, stdout, stderr io.Writer) error {
 	live := flags.Bool("live", false, "use the configured OpenAI-compatible provider")
 	list := flags.Bool("list-sessions", false, "list saved sessions")
 	resumeID := flags.String("resume", "", "resume a saved session by ID")
+	tuiMode := flags.Bool("tui", false, "launch the fullscreen terminal interface")
+	demoMode := flags.Bool("demo", false, "show the safe, simulated TUI demo")
 	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
+	}
+	if *demoMode {
+		if *mock || *live || *list || *resumeID != "" {
+			return errors.New("--demo cannot be combined with --mock, --live, --list-sessions, or --resume")
+		}
+		return runDemo(flags.Args())
 	}
 	if *mock && *live {
 		return errors.New("--mock and --live cannot be used together")
@@ -117,7 +133,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if input == "" {
+		if input == "" && !*tuiMode {
 			return errors.New("provide a prompt when resuming a session")
 		}
 		previousDir, err := os.Getwd()
@@ -135,6 +151,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		resumed, err := sessions.Resume(store, *resumeID, runtime)
 		if err != nil {
 			return err
+		}
+		if *tuiMode {
+			return launchTUI(resumed)
 		}
 		return execute(stdout, stderr, resumed, input)
 	}
@@ -157,10 +176,39 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	runtimeSession := &sessions.Runtime{Agent: runtime, Store: store, Session: metadata}
+	if *tuiMode {
+		return launchTUI(runtimeSession)
+	}
 	if input == "" {
 		input = "Run the harmless demo tool"
 	}
-	return execute(stdout, stderr, &sessions.Runtime{Agent: runtime, Store: store, Session: metadata}, input)
+	return execute(stdout, stderr, runtimeSession, input)
+}
+
+func runDemo(args []string) error {
+	if len(args) != 0 {
+		return errors.New("--demo does not accept positional arguments")
+	}
+	workingDir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	runtime, err := demo.NewRuntime()
+	if err != nil {
+		return err
+	}
+	root, err := os.MkdirTemp("", "featheragent-demo-sessions-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(root)
+	store := sessions.NewStore(root)
+	metadata, err := store.Create(workingDir)
+	if err != nil {
+		return err
+	}
+	return launchDemoTUI(&sessions.Runtime{Agent: runtime, Store: store, Session: metadata}, demo.Prompt)
 }
 
 func resolveArgs(args []string) (workingDir, input string) {
