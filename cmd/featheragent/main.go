@@ -11,11 +11,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/demo"
+	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/providers/openai"
+	"github.com/featheragent/featheragent/internal/service"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/tui"
@@ -144,7 +147,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("restore session working directory: %w", err)
 		}
 		defer os.Chdir(previousDir)
-		runtime, err := loadRuntime(session.Metadata.WorkingDir, *live)
+		runtime, err := loadRuntime(session.Metadata.WorkingDir, *live, *tuiMode)
 		if err != nil {
 			return err
 		}
@@ -168,7 +171,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if *live && input == "" {
 		return errors.New("provide a prompt for live mode")
 	}
-	runtime, err := loadRuntime(workingDir, *live)
+	runtime, err := loadRuntime(workingDir, *live, *tuiMode)
 	if err != nil {
 		return err
 	}
@@ -246,23 +249,51 @@ func mockRuntime(workingDir string) (agent.Runtime, error) {
 		return agent.Runtime{}, err
 	}
 	provider := &mockProvider{tools: demoRegistry.Specs()}
-	return agent.Runtime{Provider: provider, Registry: registry, Model: "mock", Close: manager.Close}, nil
+	// The mock provider runs a fixed, harmless script; bypass mode keeps the
+	// deterministic CLI demo working without an approval surface.
+	return agent.Runtime{Provider: provider, Registry: registry, Model: "mock", Authorizer: permissions.New(permissions.ModeBypass), Close: manager.Close}, nil
 }
 
-func loadRuntime(workingDir string, live bool) (agent.Runtime, error) {
+func loadRuntime(workingDir string, live, interactive bool) (agent.Runtime, error) {
 	var runtime agent.Runtime
 	var err error
 	if live {
-		runtime, err = configuredRuntime(workingDir)
+		cfg, loadErr := config.Load(workingDir)
+		if loadErr != nil {
+			return agent.Runtime{}, loadErr
+		}
+		runtime, err = configuredRuntime(cfg)
 		if err != nil {
 			return agent.Runtime{}, err
 		}
-		registry, _, manager, err := tools.NewSystemRegistry(workingDir)
+		registry, _, manager, err := tools.NewSystemRegistry(workingDir, cfg.RTK.Path)
 		if err != nil {
 			return agent.Runtime{}, err
+		}
+		configureTerminal(regTool(registry, "terminal"), cfg)
+		if provider, model, effort, err := roleClient(cfg, "service_check"); err == nil {
+			manager.Classifier = &service.ModelClassifier{Provider: provider, Model: model, Effort: effort}
 		}
 		runtime.Registry = registry
 		runtime.Close = manager.Close
+
+		mode, err := permissions.ParseMode(cfg.PermissionMode())
+		if err != nil {
+			return agent.Runtime{}, err
+		}
+		permissionsManager := permissions.New(mode)
+		if mode == permissions.ModeAuto {
+			if provider, model, effort, err := roleClient(cfg, "permissions"); err == nil {
+				permissionsManager.SetClassifier(&permissions.ModelClassifier{Provider: provider, Model: model, Effort: effort})
+			}
+		}
+		if interactive {
+			permissionsManager.SetPrompter(permissionsManager.Broker())
+		}
+		if terminal, ok := regTool(registry, "terminal").(*tools.TerminalTool); ok {
+			terminal.PlanMode = func() bool { return permissionsManager.Mode() == permissions.ModePlan }
+		}
+		runtime.Authorizer = permissionsManager
 	} else {
 		runtime, err = mockRuntime(workingDir)
 		if err != nil {
@@ -278,28 +309,49 @@ func loadRuntime(workingDir string, live bool) (agent.Runtime, error) {
 	return runtime, nil
 }
 
-func configuredRuntime(workingDir string) (agent.Runtime, error) {
-	cfg, err := config.Load(workingDir)
+func regTool(registry *agent.Registry, name string) agent.Tool {
+	tool, _ := registry.Get(name)
+	return tool
+}
+
+// configureTerminal applies RTK configuration to the terminal tool.
+func configureTerminal(tool agent.Tool, cfg config.Config) {
+	terminal, ok := tool.(*tools.TerminalTool)
+	if !ok || terminal.RTK == nil {
+		return
+	}
+	if !cfg.RTKEnabled() {
+		terminal.RTK = nil
+		return
+	}
+	if cfg.RTK.TimeoutSeconds > 0 {
+		terminal.RTK.Timeout = time.Duration(cfg.RTK.TimeoutSeconds) * time.Second
+	}
+}
+
+func configuredRuntime(cfg config.Config) (agent.Runtime, error) {
+	provider, model, effort, err := roleClient(cfg, "main")
 	if err != nil {
 		return agent.Runtime{}, err
 	}
-	_, profile, ok := cfg.ProfileForRole("main")
+	return agent.Runtime{Provider: provider, Model: model, Effort: effort}, nil
+}
+
+// roleClient builds a provider for a configured role, falling back to main.
+func roleClient(cfg config.Config, role string) (agent.Provider, string, string, error) {
+	_, profile, ok := cfg.ProfileForRole(role)
 	if !ok {
-		return agent.Runtime{}, errors.New("configuration requires models.main and its subagent profile")
+		return nil, "", "", errors.New("configuration requires models.main and its subagent profile")
 	}
 	providerName, provider, ok := cfg.ProviderFor(profile)
 	if !ok {
-		return agent.Runtime{}, fmt.Errorf("profile %q has no configured provider", cfg.Models["main"])
+		return nil, "", "", fmt.Errorf("profile %q has no configured provider", profile.Model)
 	}
 	key, err := cfg.Credential(providerName)
 	if err != nil {
-		return agent.Runtime{}, err
+		return nil, "", "", err
 	}
-	return agent.Runtime{
-		Provider: &openai.Client{Endpoint: provider.ChatCompletionsURL(), APIKey: key, HTTP: http.DefaultClient},
-		Model:    profile.Model,
-		Effort:   profile.Effort,
-	}, nil
+	return &openai.Client{Endpoint: provider.ChatCompletionsURL(), APIKey: key, HTTP: http.DefaultClient}, profile.Model, profile.Effort, nil
 }
 
 func execute(stdout, stderr io.Writer, runtime *sessions.Runtime, input string) error {

@@ -16,15 +16,21 @@ import (
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/rtk"
 )
 
 const maxProcessOutput = 4 << 20
 
 // TerminalTool only runs commands when explicitly enabled by a controlled caller.
+// PlanMode, when set, reports whether commands must run in the read-only
+// Bubblewrap sandbox. BwrapPath is an optional override for tests.
 type TerminalTool struct {
-	WorkDir string
-	Manager *ProcessManager
-	Enabled bool
+	WorkDir   string
+	Manager   *ProcessManager
+	Enabled   bool
+	RTK       *rtk.Compressor
+	PlanMode  func() bool
+	BwrapPath string
 }
 
 func (t *TerminalTool) Spec() agent.ToolSpec {
@@ -37,7 +43,7 @@ func (t *TerminalTool) Execute(ctx context.Context, args json.RawMessage) (strin
 
 func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessage, emit func(agent.ToolEvent) bool) (string, error) {
 	if !t.Enabled {
-		return "", errors.New("terminal execution is disabled until the Milestone 5 permission system is available")
+		return "", errors.New("terminal execution is disabled for this runtime")
 	}
 	if t.Manager == nil {
 		return "", errors.New("process manager is required")
@@ -59,6 +65,13 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 	}
 	if in.Timeout < 1 || in.Timeout > 86400 {
 		return "", errors.New("timeout must be between 1 and 86400 seconds")
+	}
+	plan := t.PlanMode != nil && t.PlanMode()
+	if plan && in.PTY {
+		return "", errors.New("plan mode does not support interactive pty commands")
+	}
+	if plan && in.Timeout > 600 {
+		return "", errors.New("plan mode does not allow background service execution")
 	}
 	workdir, err := t.resolveWorkDir(in.WorkDir)
 	if err != nil {
@@ -95,12 +108,20 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(in.Timeout)*time.Second)
 	defer cancel()
+	var cmd *exec.Cmd
+	if plan {
+		cmd, err = t.sandboxedShellCommand(runCtx, in.Command, workdir)
+	} else {
+		cmd = shellCommand(runCtx, in.Command, workdir)
+	}
+	if err != nil {
+		return "", err
+	}
 	spool, err := newOutputSpool()
 	if err != nil {
 		return "", err
 	}
 	entry := &processEntry{id: newProcessID(), output: spool, started: time.Now(), workdir: workdir, command: in.Command, done: make(chan struct{}), owner: t.Manager.owner, cancel: cancel}
-	cmd := shellCommand(runCtx, in.Command, workdir)
 	entry.cmd = cmd
 	start := time.Now()
 	out := &streamBuffer{outputSpool: spool, emit: emit, cancel: cancel}
@@ -160,6 +181,14 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 	elapsed := time.Since(start)
 	output := spool.String()
 	truncated := spool.Truncated()
+	modelOutput := output
+	compression := rtk.Result{Output: output, OriginalBytes: len(output)}
+	if t.RTK != nil {
+		compression = t.RTK.Compress(ctx, in.Command, output)
+		if compression.Applied {
+			modelOutput = compression.Output
+		}
+	}
 	code := 0
 	if waitErr != nil {
 		var exit *exec.ExitError
@@ -169,7 +198,25 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 			return "", waitErr
 		}
 	}
-	payload, _ := json.Marshal(map[string]any{"process_id": entry.id, "command": in.Command, "workdir": workdir, "exit_code": code, "duration_ms": elapsed.Milliseconds(), "truncated": truncated, "output_bytes": spool.Size(), "output_file": spool.Path()})
+	payloadFields := map[string]any{
+		"process_id":           entry.id,
+		"command":              in.Command,
+		"workdir":              workdir,
+		"exit_code":            code,
+		"duration_ms":          elapsed.Milliseconds(),
+		"truncated":            truncated,
+		"output_bytes":         spool.Size(),
+		"output_file":          spool.Path(),
+		"rtk_applied":          compression.Applied,
+		"rtk_filter":           compression.Filter,
+		"rtk_original_bytes":   compression.OriginalBytes,
+		"rtk_compressed_bytes": compression.CompressedBytes,
+		"rtk_error":            compression.Err,
+	}
+	if plan {
+		payloadFields["sandbox"] = "bwrap"
+	}
+	payload, _ := json.Marshal(payloadFields)
 	eventType := agent.EventProcessComplete
 	if waitErr != nil || runCtx.Err() != nil {
 		eventType = agent.EventProcessFailed
@@ -178,10 +225,19 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 		return "", runCtx.Err()
 	}
 	result := fmt.Sprintf("process_id: %s\nexit_code: %d\nduration_ms: %d\noutput_bytes: %d\ntruncated: %t\noutput_file: %s\n", entry.id, code, elapsed.Milliseconds(), spool.Size(), truncated, spool.Path())
+	if plan {
+		result += "sandbox: bwrap\n"
+	}
+	if t.RTK != nil {
+		result += fmt.Sprintf("rtk_applied: %t\nrtk_filter: %s\nrtk_original_bytes: %d\nrtk_compressed_bytes: %d\n", compression.Applied, compression.Filter, compression.OriginalBytes, compression.CompressedBytes)
+	}
 	if truncated {
 		result += "output (first 4 MiB; use process log for complete output):\n"
 	}
-	result += output
+	if compression.Applied {
+		result += "output (RTK compressed; use process log for complete output):\n"
+	}
+	result += modelOutput
 	if waitErr != nil {
 		if runCtx.Err() != nil {
 			return result, fmt.Errorf("command stopped: %w; process_id: %s", runCtx.Err(), entry.id)
@@ -464,7 +520,10 @@ func (entry *processEntry) stdinClose() error {
 
 func (t *TerminalTool) startBackground(ctx context.Context, command, workdir string) (string, error) {
 	if !t.Enabled {
-		return "", errors.New("terminal execution is disabled until the Milestone 5 permission system is available")
+		return "", errors.New("terminal execution is disabled for this runtime")
+	}
+	if t.PlanMode != nil && t.PlanMode() {
+		return "", errors.New("plan mode does not allow background processes")
 	}
 	manager := t.Manager
 	if manager == nil {

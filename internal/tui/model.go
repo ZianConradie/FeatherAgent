@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tui/layout"
 )
@@ -24,6 +25,8 @@ type btwMsg struct {
 	text string
 	err  error
 }
+type approvalRequestMsg struct{ approval *permissions.Approval }
+type approvalClosedMsg struct{}
 type tickMsg time.Time
 
 type Model struct {
@@ -49,6 +52,8 @@ type Model struct {
 	height        int
 	chatFollow    bool
 	initialPrompt string
+	permissions   *permissions.Manager
+	approval      *permissions.Approval
 
 	// Mouse, selection and scrolling state.
 	reassembler     sequenceReassembler // rejoins escape sequences split across reads
@@ -76,6 +81,9 @@ func New(runtime *sessions.Runtime) *Model {
 			case "assistant":
 				model.chat.WriteString(message.Content)
 			}
+		}
+		if manager, ok := runtime.Agent.Authorizer.(*permissions.Manager); ok {
+			model.permissions = manager
 		}
 	}
 	return model
@@ -110,9 +118,24 @@ func (m *Model) Init() tea.Cmd {
 	if m.initialPrompt != "" {
 		prompt := m.initialPrompt
 		m.initialPrompt = ""
-		return tea.Batch(tickCmd(), m.startTurn(prompt))
+		return tea.Batch(tickCmd(), m.waitApproval(), m.startTurn(prompt))
 	}
-	return tickCmd()
+	return tea.Batch(tickCmd(), m.waitApproval())
+}
+
+// waitApproval blocks in a tea command until the runtime asks for permission.
+func (m *Model) waitApproval() tea.Cmd {
+	if m.permissions == nil {
+		return nil
+	}
+	requests := m.permissions.Broker().Requests()
+	return func() tea.Msg {
+		approval, ok := <-requests
+		if !ok {
+			return approvalClosedMsg{}
+		}
+		return approvalRequestMsg{approval: approval}
+	}
 }
 
 func tickCmd() tea.Cmd {
@@ -178,6 +201,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.overlay = "Side question (not added to main context)\n\n" + msg.text
 		}
 		return m, nil
+	case approvalRequestMsg:
+		m.approval = msg.approval
+		m.overlay = approvalOverlay(msg.approval)
+		m.status = "waiting for permission"
+		return m, nil
+	case approvalClosedMsg:
+		return m, nil
 	case inputPasteMsg:
 		if msg.err != nil {
 			m.status = "clipboard unavailable: " + msg.err.Error()
@@ -194,6 +224,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return m, m.handleMouseEvent(mouseFromMsg(msg))
 	case tea.KeyMsg:
+		if handled, cmd := m.handleApprovalKey(msg); handled {
+			return m, cmd
+		}
 		if m.overlay != "" {
 			if msg.Type == tea.KeyEsc || msg.Type == tea.KeyEnter {
 				m.overlay = ""
@@ -390,7 +423,9 @@ func (m *Model) handleInput(text string) tea.Cmd {
 	m.historyAt = -1
 	switch {
 	case text == "/help":
-		m.overlay = "Commands: /btw <prompt> · /steer <prompt> · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes pane focus or completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line."
+		m.overlay = "Commands: /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes pane focus or completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line."
+	case strings.HasPrefix(text, "/permissions"):
+		m.handlePermissions(strings.TrimSpace(strings.TrimPrefix(text, "/permissions")))
 	case text == "/quit":
 		return tea.Quit
 	case text == "/cancel":
@@ -705,11 +740,15 @@ func (m *Model) View() string {
 			mode = "live"
 		}
 	}
+	permissionMode := "unrestricted"
+	if m.permissions != nil {
+		permissionMode = m.permissions.Mode().String()
+	}
 	contextChars := 0
 	for _, message := range m.snapshot {
 		contextChars += len(message.Content)
 	}
-	status := statusStyle.Render(fmt.Sprintf(" %s · mode %s · context %d chars · cost unknown · %s · panes %d/%d (%d tools) · queued %d ", modelName, mode, contextChars, m.status, len(m.panes.Panes), m.panes.Max, m.panes.toolCount(), len(m.queued)))
+	status := statusStyle.Render(fmt.Sprintf(" %s · mode %s · permissions %s · context %d chars · cost unknown · %s · panes %d/%d (%d tools) · queued %d ", modelName, mode, permissionMode, contextChars, m.status, len(m.panes.Panes), m.panes.Max, m.panes.toolCount(), len(m.queued)))
 	if value := m.input.Value(); strings.HasPrefix(value, "/") {
 		if matches := commandMatches(value); len(matches) > 0 {
 			status += "\n" + dimStyle.Render(strings.Join(matches, "  "))

@@ -12,9 +12,25 @@ import (
 )
 
 type Config struct {
-	Providers map[string]Provider `yaml:"providers" json:"providers"`
-	Models    map[string]string   `yaml:"models" json:"models"`
-	Subagents map[string]Subagent `yaml:"subagents" json:"subagents"`
+	Providers   map[string]Provider `yaml:"providers" json:"providers"`
+	Models      map[string]string   `yaml:"models" json:"models"`
+	Subagents   map[string]Subagent `yaml:"subagents" json:"subagents"`
+	Permissions Permissions         `yaml:"permissions" json:"permissions"`
+	RTK         RTK                 `yaml:"rtk" json:"rtk"`
+}
+
+// Permissions configures the runtime permission mode.
+type Permissions struct {
+	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
+}
+
+// RTK configures the stripped-down RTK companion binary used for terminal
+// output compression.
+type RTK struct {
+	// Enabled nil means "auto": use the companion when it can be found.
+	Enabled        *bool  `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Path           string `yaml:"path,omitempty" json:"path,omitempty"`
+	TimeoutSeconds int    `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
 }
 
 type Provider struct {
@@ -137,7 +153,35 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+	if mode := strings.TrimSpace(c.Permissions.Mode); mode != "" {
+		switch mode {
+		case "plan", "manual", "auto", "bypass":
+		default:
+			return fmt.Errorf("permissions.mode %q must be plan, manual, auto or bypass", c.Permissions.Mode)
+		}
+	}
+	if strings.ContainsAny(c.RTK.Path, "\x00") {
+		return errors.New("rtk.path must not contain NUL bytes")
+	}
+	if c.RTK.TimeoutSeconds < 0 || c.RTK.TimeoutSeconds > 60 {
+		return errors.New("rtk.timeout_seconds must be 0 (default) or between 1 and 60")
+	}
 	return nil
+}
+
+// PermissionMode returns the configured mode, defaulting to manual.
+func (c Config) PermissionMode() string {
+	mode := strings.TrimSpace(c.Permissions.Mode)
+	if mode == "" {
+		return "manual"
+	}
+	return mode
+}
+
+// RTKEnabled reports whether terminal output compression is enabled. The
+// companion is used automatically when a binary can be found.
+func (c Config) RTKEnabled() bool {
+	return c.RTK.Enabled == nil || *c.RTK.Enabled
 }
 
 func (c Config) ProfileForRole(role string) (name string, profile Subagent, ok bool) {

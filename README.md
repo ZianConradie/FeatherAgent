@@ -4,13 +4,14 @@
 
 A token-efficient, modular AI coding agent with a Hyprland-inspired tiling terminal interface. Inspired by the lightweight experience of [Claude Code](https://github.com/anthropics/claude-code), the capabilities of [Hermes Agent](https://github.com/NousResearch/hermes-agent), and the dynamic tiling of [Hyprland](https://github.com/hyprwm/Hyprland).
 
-> **Status: Pre-alpha.** Milestones 1–4 provide the Go runtime, configuration and sessions, verified local file/process tools, and the fullscreen tiling TUI. Terminal execution remains disabled by default until Milestone 5 permissions; roadmap features are marked below.
+> **Status: Pre-alpha.** Milestones 1–5 provide the Go runtime, configuration and sessions, verified local file/process tools, the fullscreen tiling TUI, runtime permissions, RTK compression and Plan-mode read-only tools with terminal execution disabled pending sandbox hardening. Roadmap features are marked below.
 
 ## At a glance
 
 - **Roadmap — token efficiency:** RTK output compression, context compaction, on-demand tools and skills, and usage analytics.
 - **Roadmap — terminal desktop:** Fullscreen TUI, automatic tiling, live tool output, code viewers, diffs and nested subagent clients.
 - **Implemented foundation:** Go runtime, OpenAI-compatible provider, YAML configuration and JSONL sessions.
+- **Implemented safety:** Plan, Manual, Auto and Bypass permissions, opt-in RTK compression, and fail-closed Plan-mode read tools with terminal execution disabled pending sandbox hardening.
 - **Roadmap — flexible agents:** User-defined subagents, independent contexts, bidirectional messaging and configurable internal models.
 - **Implemented state:** Local configuration and JSONL sessions; memory and skills remain planned. Model requests may use remote API providers.
 
@@ -51,10 +52,13 @@ Milestone 3 passed `go test ./...`, `go test -race ./...`, `go vet ./...` and mo
 Milestone 4 passed `gofmt -l .`, `go vet ./...`, `go build ./...`, `go test ./...` and `go test -race ./...`. The TUI ships SGR mouse input reassembled across split read buffers (escape bytes no longer leak into the chat input), wheel scrolling of the pane under the cursor without changing keyboard focus, independent per-pane vertical and horizontal scroll offsets, click-drag selection in read-only pane bodies with Ctrl+Shift+C copy, and editor-style selection in the chat input (shift+arrows, Ctrl+A, cut/copy/paste, delete-replaces-selection) while Ctrl+C remains the exit shortcut. **Known performance issue:** slow mouse/touchpad panning — every drag event re-derives pane body sources and re-renders the full fixed-size view, so fast panning stutters on large buffers; deferred to Milestone 10 for profiling and optimization. **Unfinished regression tests:** dedicated tests for the new interaction layer were not written before the milestone closed — split/complete SGR mouse parsing with an empty input, wheel routing with focus invariance, shift-wheel horizontal scroll, selection coordinate mapping and ANSI/padding-free extraction (including horizontal scroll and chrome exclusion), input click-to-cursor geometry, shift-arrow/Ctrl+A selection, editable input vs. read-only pane content, Ctrl+C quit vs. Ctrl+Shift+C copy against a fake clipboard, and CSI-u/modifyOtherKeys key parsing. Existing coverage only exercises chat scroll tracking, focus cycling with mouse selection, independent pane scrolling, gutter-fixed horizontal scrolling, the renderers, pane lifecycle and exact viewport sizes. **Deferred:** unifying `paneBodyAt` and `paneBodySource` (a selection triggers a second glamour render of the chat body); enhanced-key reporting is disabled on VTE terminals, so modified combinations such as Ctrl+Shift+C fall back to plain control bytes there; pasted text that equals a binding name (for example `tab`) can still trigger that binding, a pre-existing limitation left unchanged.
 
 ### Milestone 5 — Permissions and RTK
-- [ ] Implement Plan, Manual, Auto and Bypass modes with runtime enforcement.
-- [ ] Fork RTK, strip unneeded features and build the Rust companion binary locally.
-- [ ] Integrate compression while preserving authorized raw output for the UI.
-- [ ] Test read-only isolation, approval flows, compression and error paths.
+- [x] Implement Plan, Manual, Auto and Bypass modes with runtime enforcement.
+- [x] Fork RTK, strip unneeded features and build the Rust companion binary locally.
+- [x] Integrate compression while preserving authorized raw output for the UI.
+- [x] Test read-only isolation, approval flows, compression and error paths.
+- [x] Implement a fail-closed Bubblewrap sandbox and disable Plan-mode terminal execution until Unix-socket isolation is hardened.
+
+Milestone 5 passed `gofmt`, `go build ./...`, `go test ./...`, `go test -race ./...`, `go vet ./...` and `git diff --check`. Plan-mode terminal execution is disabled by default: the permission layer denies every `terminal` call before execution, including harmless inspection commands, while `read_file` and read-only `process` actions remain available. A fail-closed Bubblewrap backend is implemented and tested but is not reachable from Plan mode until the hardening item below is resolved. Manual, Auto and Bypass keep their existing approval/classification behavior. **Remaining sandbox hardening requirement:** filesystem Unix sockets outside the private `/run` (for example some sockets under `/tmp` or a home directory) are not isolated; Plan-mode terminal execution must remain disabled until that is addressed. The sandbox also intentionally exposes readable host files through a read-only mount. `bwrap` is an optional Linux-only system dependency reserved for future enablement; no Go dependency was added for sandboxing.
 
 ### Milestone 6 — Context and usage
 - [ ] Implement reactive/manual compaction, original-history preservation and cache-aware prompt assembly.
@@ -121,10 +125,13 @@ An initial context under 20,000 tokens is a desirable target, not a hard limit. 
 - Native Go channels and typed events connect runtime and interface. UI commands are sent back through an explicit control interface.
 - Independently loadable optional capabilities; avoid unnecessary services and abstraction layers.
 - OpenAI-compatible provider implementation first, behind a unified provider interface. Native provider adapters can be added later.
-- Fork RTK, build the Rust companion binary locally, remove unneeded features and add project-specific output filters. Do not reimplement its compression logic in Go by default.
+- Keep dependencies minimal: prefer the Go standard library and add a module only when it removes more complexity than it introduces. Sandboxing invokes Bubblewrap directly without an abstraction layer. `bwrap` is an optional Linux system dependency reserved for re-enabling Plan-mode terminal execution after hardening; until then Plan terminal is denied regardless of whether `bwrap` is installed.
+- Maintain RTK locally at `integrations/rtk/` as a stripped-down source tree rather than depending on a separate GitHub fork. Build the Rust companion with Cargo, keep command-specific filters, and preserve the upstream Apache-2.0 `LICENSE` and `ATTRIBUTION.md`. Do not reimplement its compression logic in Go by default.
 - DDGS as initial web-search backend, integrated through an isolated Python environment and a small Go-to-Python bridge. Keep provider interfaces interchangeable.
 - Development `setup.sh` installs/builds required components. An interactive setup wizard (`featheragent setup`) is a later release requirement; users should not need to edit environment files manually to get started.
 - Arch Linux first. Public-release usability, macOS and Windows support are deferred.
+
+**Dependency philosophy:** prefer the Go standard library and small, direct integrations over frameworks or wrapper layers. Add a Go module only for a concrete capability the standard library cannot reasonably provide. External binaries are optional, discovered at runtime and never required for core operation; RTK is locally maintained source under `integrations/rtk/`, and Bubblewrap is an optional system tool reserved for future Plan-terminal enablement.
 
 #### Proposed repository layout
 
@@ -242,7 +249,7 @@ Use the RTK fork for terminal compression. Shared output management limits model
 | Auto | Determine whether an operation is safe and whether human approval is needed, using a configurable model. Deterministic checks can handle obvious cases and reduce model calls. Uncertain or failed classifications require user approval rather than silently proceeding. |
 | Bypass permissions | No interactive permission checks. Explicitly selected by the user. Does not remove tool correctness checks, process ownership or structural runtime constraints. |
 
-Permissions propagate to subagents and loaded tools; subagents cannot independently elevate their authority. Persistent skill and SOUL changes require user approval as separately agreed. Permission checks are not merely system prompt instructions. Implement robust filesystem/process isolation for Plan mode rather than relying on command-name heuristics alone. Exact sandbox implementation remains open.
+Permissions propagate to subagents and loaded tools; subagents cannot independently elevate their authority. Persistent skill and SOUL changes require user approval as separately agreed. Permission checks are not merely system prompt instructions. Plan-mode terminal execution is currently disabled at the permission layer because the Bubblewrap sandbox does not yet isolate filesystem Unix sockets outside private runtime paths. Native read-only tools remain available. The sandbox itself is implemented with a read-only host mount, private writable paths, unshared user/PID/network/IPC/UTS/cgroup namespaces and fail-closed initialization, but it is not exposed through Plan mode until that hardening requirement is resolved.
 
 ### 6. Fullscreen TUI
 
@@ -298,7 +305,7 @@ Management commands open TUI overlays. Installed skills can be invoked as slash 
 
 ### 7. Proposed system tool catalog
 
-This is the proposed tool catalog, not the current registry. Milestone 3 implements `terminal`, `process`, `read_file`, `edit_file` and `write_file`; terminal execution is disabled by default. Other tools and the interface behaviors below remain roadmap items.
+This is the proposed tool catalog, not the current registry. Milestone 3 implements `terminal`, `process`, `read_file`, `edit_file` and `write_file`; live terminal execution is enabled in Manual, Auto and Bypass under Milestone 5 permissions, while each caller still controls the tool's `Enabled` field. Other tools and the interface behaviors below remain roadmap items.
 
 #### 1. `terminal`
 
@@ -309,7 +316,7 @@ This is the proposed tool catalog, not the current registry. Milestone 3 impleme
 | workdir | string | session working directory |
 | pty | boolean | false |
 
-Current Milestone 3 behavior uses the configured shell, supports cancellation/timeouts, and returns output metadata. Calls require explicit `Enabled: true`; a positive `ServiceClassifier` result backgrounds commands over 600 seconds. Full output stays in a disk spool until manager cleanup; model-facing output is capped at 4 MiB. Model-based service detection, RTK compression, permission checks and the TUI pane below remain planned.
+Current behavior uses the configured shell, supports cancellation/timeouts, and returns output metadata. Calls require explicit `Enabled: true`; a positive `ServiceClassifier` result backgrounds commands over 600 seconds. Full output stays in a disk spool until manager cleanup; model-facing output is capped at 4 MiB. RTK compression and runtime permission checks are implemented. Plan mode currently denies all terminal commands at the permission layer pending Unix-socket sandbox hardening; the Bubblewrap backend is retained for future enablement. Native read-only tools remain available. The live TUI pane below remains planned.
 
 **Pane:** Read-only terminal emulator, ANSI colors, live scrollable output, command and cwd, running/completed/failed status, duration/exit code, visibility expiration. No interactive typing into ordinary terminal pane; process input is handled separately.
 
@@ -508,7 +515,7 @@ Resolve these details as the relevant milestones are implemented.
 - Running-pane expiration semantics: the timer starts on visibility and running panes are protected from FIFO eviction; whether a running pane is protected against timeout eviction is still open. No model pane_timeout argument (later decision supersedes early suggestion).
 - Raw output capture before RTK filtering, RTK fork scope/build strategy and retrieval references; inspect the upstream implementation during integration.
 - DDGS bridge protocol and lifecycle, extraction fidelity, supported recency filters, request caching policy and URL safety implementation.
-- Plan-mode isolation backend, sensitive data redaction, file concurrency guarantees against external edits and safe command/process cancellation. Runtime guarantees should not depend on a model's judgment alone.
+- Sensitive data redaction, file concurrency guarantees against external edits and safe command/process cancellation. Plan-mode terminal execution remains disabled until Bubblewrap can isolate filesystem Unix sockets outside private runtime paths; the read-only host mount intentionally permits inspection. Runtime guarantees should not depend on a model's judgment alone.
 - Process lifetimes on session exit/resume, exact service timeout semantics, and duplicate completion event handling. Decide whether any explicit service override is needed later; not part of the current terminal schema.
 - Subagent cancellation/control surface, waiting strategy for outstanding subagents, how late reports enter context, concurrency default, and exact workspace removal policy.
 - Skill name collisions, exact ask_user schema, session search matching semantics, token/cost reporting details and model-specific API support.

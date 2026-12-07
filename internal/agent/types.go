@@ -72,6 +72,8 @@ const (
 	EventFailed          EventType = "agent.failed"
 	EventSteerAdded      EventType = "agent.steer_added"
 	EventContextSnapshot EventType = "agent.context_snapshot"
+	EventPermissionAsked EventType = "permission.requested"
+	EventPermissionDone  EventType = "permission.resolved"
 )
 
 type Event struct {
@@ -85,6 +87,25 @@ type Event struct {
 	Data     json.RawMessage
 	Messages []Message
 	Err      error
+}
+
+// PermissionRequest is the operation a tool is about to perform.
+type PermissionRequest struct {
+	ToolName  string
+	Arguments json.RawMessage
+}
+
+// PermissionDecision is the runtime-authoritative answer for a request.
+type PermissionDecision struct {
+	Allowed bool
+	Reason  string
+}
+
+// Authorizer checks permissions before a tool executes. Implementations may
+// block on a human approval surface; a nil Authorizer leaves the tool
+// unrestricted for controlled tests and the isolated demo runtime.
+type Authorizer interface {
+	Authorize(context.Context, PermissionRequest) (PermissionDecision, error)
 }
 
 type ToolEvent struct {
@@ -118,6 +139,7 @@ type Control struct {
 type Runtime struct {
 	Provider     Provider
 	Registry     *Registry
+	Authorizer   Authorizer
 	Model        string
 	Effort       string
 	SystemPrompt string

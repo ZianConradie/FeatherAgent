@@ -1,0 +1,68 @@
+# FeatherAgent's stripped-down RTK fork.
+#
+# Derived from https://github.com/rtk-ai/rtk (Apache-2.0). This fork keeps only
+# the command-output filters and the stdin `pipe` entry point. The upstream
+# hook, analytics, discovery, learning, pipeline and proxy integrations are not
+# included, and the BUSL-1.1 rtk-engine is not linked.
+[workspace]
+members = [".", "text"]
+
+[package]
+name = "feather-rtk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "Apache-2.0"
+description = "Stripped-down RTK fork providing command-specific output compression for FeatherAgent"
+repository = "https://github.com/rtk-ai/rtk"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "feather-rtk"
+path = "src/main.rs"
+
+[dependencies]
+rtk-text = { path = "text" }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1.0"
+encoding_rs = "0.8"
+codepage = "0.1"
+oem_cp = "2"
+ignore = "0.4"
+walkdir = "2"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+colored = "3"
+dirs = "7"
+rusqlite = { version = "0.43", features = ["bundled"] }
+toml = "1.2"
+toml_edit = "0.25"
+chrono = "0.4"
+tempfile = "3"
+sha2 = "0.11"
+base16ct = "1"
+ureq = { version = "3", features = ["json"] }
+getrandom = "0.4"
+flate2 = "1.0"
+quick-xml = "0.42"
+which = "8"
+ratatui = "0.30"
+crossterm = "0.29"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+toml = "1.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "unwind"
+strip = true

@@ -108,6 +108,8 @@ func (r *Runtime) persist(event agent.Event) error {
 		}
 	case agent.EventSteerAdded:
 		record.Type, record.Content = "steering_message", event.Text
+	case agent.EventPermissionAsked, agent.EventPermissionDone:
+		return nil
 	case agent.EventContextSnapshot, agent.EventCompleted:
 		return nil
 	case agent.EventCancelled:

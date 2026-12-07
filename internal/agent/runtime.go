@@ -41,7 +41,7 @@ func (r *Runtime) RunWithSteering(ctx context.Context, input string, steering <-
 		}
 		select {
 		case events <- terminal:
-		default:
+		case <-ctx.Done():
 			// Cancellation must not stall on an abandoned event consumer.
 			select {
 			case <-events:
@@ -169,19 +169,51 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 				toolErr = fmt.Errorf("unknown tool %q", call.Name)
 			} else {
 				callCopy := call
-				if !emit(Event{Type: EventToolStarted, Call: &callCopy, ToolName: call.Name}) {
-					for _, remaining := range calls[i:] {
-						toolMessages = append(toolMessages, Message{Role: "tool", ToolCallID: remaining.ID, Content: "not executed: turn cancelled"})
+				allowed := true
+				if r.Authorizer != nil {
+					if !emit(Event{Type: EventPermissionAsked, Call: &callCopy, ToolName: call.Name}) {
+						for _, remaining := range calls[i:] {
+							toolMessages = append(toolMessages, Message{Role: "tool", ToolCallID: remaining.ID, Content: "not executed: turn cancelled"})
+						}
+						messages = append(messages, toolMessages...)
+						return "", ctx.Err()
 					}
-					messages = append(messages, toolMessages...)
-					return "", ctx.Err()
+					decision, authErr := r.Authorizer.Authorize(ctx, PermissionRequest{ToolName: call.Name, Arguments: call.Arguments})
+					if authErr != nil {
+						decision = PermissionDecision{Allowed: false, Reason: authErr.Error()}
+					}
+					data, _ := json.Marshal(map[string]any{"allowed": decision.Allowed, "reason": decision.Reason})
+					if !emit(Event{Type: EventPermissionDone, Call: &callCopy, ToolName: call.Name, Data: data}) {
+						for _, remaining := range calls[i:] {
+							toolMessages = append(toolMessages, Message{Role: "tool", ToolCallID: remaining.ID, Content: "not executed: turn cancelled"})
+						}
+						messages = append(messages, toolMessages...)
+						return "", ctx.Err()
+					}
+					allowed = decision.Allowed
+					if !allowed {
+						reason := decision.Reason
+						if reason == "" {
+							reason = "operation is not permitted in the current mode"
+						}
+						toolErr = fmt.Errorf("permission denied: %s", reason)
+					}
 				}
-				if eventTool, ok := tool.(EventTool); ok {
-					output, toolErr = eventTool.ExecuteWithEvents(ctx, call.Arguments, func(toolEvent ToolEvent) bool {
-						return emit(Event{Type: toolEvent.Type, Call: &callCopy, ToolName: call.Name, Output: toolEvent.Output, Stream: toolEvent.Stream, Data: toolEvent.Data})
-					})
-				} else {
-					output, toolErr = tool.Execute(ctx, call.Arguments)
+				if allowed {
+					if !emit(Event{Type: EventToolStarted, Call: &callCopy, ToolName: call.Name}) {
+						for _, remaining := range calls[i:] {
+							toolMessages = append(toolMessages, Message{Role: "tool", ToolCallID: remaining.ID, Content: "not executed: turn cancelled"})
+						}
+						messages = append(messages, toolMessages...)
+						return "", ctx.Err()
+					}
+					if eventTool, ok := tool.(EventTool); ok {
+						output, toolErr = eventTool.ExecuteWithEvents(ctx, call.Arguments, func(toolEvent ToolEvent) bool {
+							return emit(Event{Type: toolEvent.Type, Call: &callCopy, ToolName: call.Name, Output: toolEvent.Output, Stream: toolEvent.Stream, Data: toolEvent.Data})
+						})
+					} else {
+						output, toolErr = tool.Execute(ctx, call.Arguments)
+					}
 				}
 			}
 			if ctx.Err() != nil {
