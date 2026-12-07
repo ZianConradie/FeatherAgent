@@ -13,6 +13,8 @@ func Evaluate(request agent.PermissionRequest) (safe bool, reason string, known 
 	switch request.ToolName {
 	case "read_file":
 		return true, "read_file only inspects a protected text file", true
+	case "session_search":
+		return true, "session_search only reads local session history", true
 	case "edit_file", "write_file":
 		return false, request.ToolName + " changes the filesystem", true
 	case "process":

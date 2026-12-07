@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"time"
 )
 
 type Message struct {
@@ -27,10 +29,11 @@ type ToolSpec struct {
 }
 
 type Request struct {
-	Model    string
-	Effort   string
-	Messages []Message
-	Tools    []ToolSpec
+	Model           string
+	Effort          string
+	Messages        []Message
+	Tools           []ToolSpec
+	MaxOutputTokens int
 }
 
 type StreamEvent struct {
@@ -41,9 +44,18 @@ type StreamEvent struct {
 }
 
 type Usage struct {
-	InputTokens  int
-	OutputTokens int
+	InputTokens     int
+	OutputTokens    int
+	CachedTokens    int
+	ReasoningTokens int
+	CachedKnown     bool
+	ReasoningKnown  bool
+	Reported        bool
 }
+
+// TotalTokens never adds cached or reasoning tokens: providers already include
+// them in prompt and completion totals.
+func (u Usage) TotalTokens() int { return u.InputTokens + u.OutputTokens }
 
 type Provider interface {
 	Stream(context.Context, Request) (<-chan StreamEvent, <-chan error)
@@ -57,23 +69,28 @@ type Tool interface {
 type EventType string
 
 const (
-	EventStarted         EventType = "agent.started"
-	EventTextDelta       EventType = "agent.message.delta"
-	EventToolCalls       EventType = "agent.tool_calls"
-	EventToolStarted     EventType = "tool.started"
-	EventToolOutput      EventType = "tool.output.delta"
-	EventToolArtifact    EventType = "tool.artifact"
-	EventToolCompleted   EventType = "tool.completed"
-	EventToolFailed      EventType = "tool.failed"
-	EventProcessComplete EventType = "process.completed"
-	EventProcessFailed   EventType = "process.failed"
-	EventCompleted       EventType = "agent.completed"
-	EventCancelled       EventType = "agent.cancelled"
-	EventFailed          EventType = "agent.failed"
-	EventSteerAdded      EventType = "agent.steer_added"
-	EventContextSnapshot EventType = "agent.context_snapshot"
-	EventPermissionAsked EventType = "permission.requested"
-	EventPermissionDone  EventType = "permission.resolved"
+	EventStarted          EventType = "agent.started"
+	EventTextDelta        EventType = "agent.message.delta"
+	EventToolCalls        EventType = "agent.tool_calls"
+	EventToolStarted      EventType = "tool.started"
+	EventToolOutput       EventType = "tool.output.delta"
+	EventToolArtifact     EventType = "tool.artifact"
+	EventToolCompleted    EventType = "tool.completed"
+	EventToolFailed       EventType = "tool.failed"
+	EventProcessComplete  EventType = "process.completed"
+	EventProcessFailed    EventType = "process.failed"
+	EventCompleted        EventType = "agent.completed"
+	EventCancelled        EventType = "agent.cancelled"
+	EventFailed           EventType = "agent.failed"
+	EventSteerAdded       EventType = "agent.steer_added"
+	EventContextSnapshot  EventType = "agent.context_snapshot"
+	EventContextCompacted EventType = "context.compacted"
+	EventUsage            EventType = "usage.updated"
+	EventRetry            EventType = "agent.retry"
+	EventRecovery         EventType = "agent.recovery"
+	EventBudgetPaused     EventType = "budget.paused"
+	EventPermissionAsked  EventType = "permission.requested"
+	EventPermissionDone   EventType = "permission.resolved"
 )
 
 type Event struct {
@@ -86,6 +103,7 @@ type Event struct {
 	Stream   string
 	Data     json.RawMessage
 	Messages []Message
+	Usage    *Usage
 	Err      error
 }
 
@@ -136,15 +154,93 @@ type Control struct {
 	Input string
 }
 
+// TokenCounter estimates request size for context management and fallback
+// usage. Counts from this interface are always estimates.
+type TokenCounter interface {
+	CountRequest(system string, messages []Message, tools []ToolSpec) int
+}
+
+// RTKSavings records token-count-based compression savings for one command.
+type RTKSavings struct {
+	SavedTokens      int
+	OriginalTokens   int
+	CompressedTokens int
+}
+
+// UsageSink receives tool-level accounting that providers cannot report.
+type UsageSink interface {
+	RecordRTK(RTKSavings)
+}
+
+// CompactionRequest asks a compactor to summarize older context while keeping
+// recent messages and valid tool pairings intact.
+type CompactionRequest struct {
+	SystemPrompt    string
+	Messages        []Message
+	Tools           []ToolSpec
+	KeepRecent      int
+	MaxOutputTokens int
+}
+
+// CompactionResult is a complete replacement context, not a mutation of the
+// original history.
+type CompactionResult struct {
+	Summary string
+	Context []Message
+	Removed int
+}
+
+// Compactor produces a bounded replacement context. Callers must discard the
+// original only after a successful non-empty result.
+type Compactor interface {
+	Compact(context.Context, CompactionRequest) (CompactionResult, error)
+}
+
+// BudgetInfo is presented when a configured session budget is exceeded.
+type BudgetInfo struct {
+	TotalTokens int64
+	CostUSD     float64
+	CostKnown   bool
+	MaxTokens   int64
+	MaxCostUSD  float64
+}
+
+// BudgetGate pauses and asks the user before a turn continues beyond budget.
+type BudgetGate interface {
+	BeginTurn()
+	Check(context.Context) error
+}
+
+// RetryableError lets providers communicate transient failures and optional
+// retry guidance. Runtime retries honor RetryAfter when it is set.
+type RetryableError struct {
+	Err        error
+	RetryAfter time.Duration
+}
+
+func (e *RetryableError) Error() string { return e.Err.Error() }
+func (e *RetryableError) Unwrap() error { return e.Err }
+
 type Runtime struct {
-	Provider     Provider
-	Registry     *Registry
-	Authorizer   Authorizer
-	Model        string
-	Effort       string
-	SystemPrompt string
-	History      []Message
-	Close        func() error
+	Provider          Provider
+	SideProvider      Provider
+	Registry          *Registry
+	Authorizer        Authorizer
+	Model             string
+	Effort            string
+	SystemPrompt      string
+	History           []Message
+	ContextWindow     int
+	MaxOutputTokens   int
+	CompactAt         float64
+	KeepRecent        int
+	Tokens            TokenCounter
+	Compactor         Compactor
+	Usage             UsageSink
+	Budget            BudgetGate
+	InvalidateContext func()
+	RetryBase         time.Duration
+	Close             func() error
 }
 
 type Registry struct{ tools map[string]Tool }
@@ -152,19 +248,30 @@ type Registry struct{ tools map[string]Tool }
 func NewRegistry(tools ...Tool) (*Registry, error) {
 	r := &Registry{tools: make(map[string]Tool, len(tools))}
 	for _, tool := range tools {
-		if tool == nil {
-			return nil, errors.New("tool cannot be nil")
+		if err := r.Register(tool); err != nil {
+			return nil, err
 		}
-		spec := tool.Spec()
-		if spec.Name == "" || !json.Valid(spec.Parameters) {
-			return nil, errors.New("tool requires a name and valid JSON schema")
-		}
-		if _, exists := r.tools[spec.Name]; exists {
-			return nil, fmt.Errorf("duplicate tool %q", spec.Name)
-		}
-		r.tools[spec.Name] = tool
 	}
 	return r, nil
+}
+
+// Register adds one tool, rejecting duplicates and malformed specs.
+func (r *Registry) Register(tool Tool) error {
+	if tool == nil {
+		return errors.New("tool cannot be nil")
+	}
+	spec := tool.Spec()
+	if spec.Name == "" || !json.Valid(spec.Parameters) {
+		return errors.New("tool requires a name and valid JSON schema")
+	}
+	if r.tools == nil {
+		r.tools = make(map[string]Tool)
+	}
+	if _, exists := r.tools[spec.Name]; exists {
+		return fmt.Errorf("duplicate tool %q", spec.Name)
+	}
+	r.tools[spec.Name] = tool
+	return nil
 }
 
 func (r *Registry) Get(name string) (Tool, bool) {
@@ -177,5 +284,8 @@ func (r *Registry) Specs() []ToolSpec {
 	for _, tool := range r.tools {
 		out = append(out, tool.Spec())
 	}
+	// Map iteration is random; stable schema order preserves cacheable prompt
+	// prefixes across model rounds and turns.
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }

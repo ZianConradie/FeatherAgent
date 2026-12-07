@@ -65,6 +65,7 @@ func TestPlanModeAllowsReadsAndBlocksSideEffects(t *testing.T) {
 
 	allowed := []agent.PermissionRequest{
 		request("read_file", `{"path":"README.md"}`),
+		request("session_search", `{"query":"needle","scope":"current"}`),
 		request("process", `{"action":"list"}`),
 		request("process", `{"action":"log","process_id":"p-1"}`),
 	}

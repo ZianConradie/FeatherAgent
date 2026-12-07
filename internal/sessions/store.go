@@ -24,6 +24,7 @@ type Metadata struct {
 }
 
 type Record struct {
+	ID         string           `json:"id,omitempty"`
 	Type       string           `json:"type"`
 	At         time.Time        `json:"at"`
 	Content    string           `json:"content,omitempty"`
@@ -33,6 +34,9 @@ type Record struct {
 	ToolName   string           `json:"tool_name,omitempty"`
 	Output     string           `json:"output,omitempty"`
 	Error      string           `json:"error,omitempty"`
+	// Context is a compacted replacement context. The original records remain
+	// untouched; replay starts from the latest context and appends later records.
+	Context []agent.Message `json:"context,omitempty"`
 }
 
 type Session struct {
@@ -119,6 +123,13 @@ func (s *Store) Append(id string, record Record) error {
 	if record.At.IsZero() {
 		record.At = time.Now().UTC()
 	}
+	if record.ID == "" {
+		id, err := newID()
+		if err != nil {
+			return err
+		}
+		record.ID = "r-" + id
+	}
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -202,6 +213,9 @@ func (s *Store) Load(id string) (Session, error) {
 			if err := json.Unmarshal(line[:len(line)-1], &record); err != nil || record.Type == "" {
 				return Session{}, errors.New("decode session record: invalid JSONL record")
 			}
+			if record.ID == "" {
+				record.ID = fmt.Sprintf("legacy-%d", len(session.Records))
+			}
 			session.Records = append(session.Records, record)
 		}
 		if readErr != nil {
@@ -246,6 +260,10 @@ func replay(records []Record) []agent.Message {
 	pending := map[string]bool{}
 	for _, record := range records {
 		switch record.Type {
+		case "compaction":
+			if len(record.Context) > 0 {
+				messages = cloneMessages(record.Context)
+			}
 		case "user_message", "steering_message":
 			content := record.Content
 			if record.Type == "steering_message" {
@@ -292,6 +310,17 @@ func replay(records []Record) []agent.Message {
 		}
 	}
 	return messages
+}
+
+func cloneMessages(messages []agent.Message) []agent.Message {
+	out := make([]agent.Message, len(messages))
+	copy(out, messages)
+	for i := range out {
+		if out[i].ToolCalls != nil {
+			out[i].ToolCalls = append([]agent.ToolCall(nil), out[i].ToolCalls...)
+		}
+	}
+	return out
 }
 
 func newID() (string, error) {

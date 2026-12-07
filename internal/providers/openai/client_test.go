@@ -3,6 +3,7 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -113,6 +114,79 @@ func TestStreamSerializesToolHistoryAsOpenAIShape(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestStreamParsesUsageDetailsAndMaxOutput(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if body["max_tokens"] != float64(321) {
+			t.Errorf("max_tokens = %#v", body["max_tokens"])
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":50,\"prompt_tokens_details\":{\"cached_tokens\":40},\"completion_tokens_details\":{\"reasoning_tokens\":10}}}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+	client := &Client{Endpoint: server.URL, HTTP: server.Client()}
+	events, errs := client.Stream(context.Background(), agent.Request{Model: "mock", MaxOutputTokens: 321})
+	var usage *agent.Usage
+	for event := range events {
+		if event.Usage != nil {
+			usage = event.Usage
+		}
+	}
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if usage == nil || usage.InputTokens != 100 || usage.OutputTokens != 50 || usage.CachedTokens != 40 || usage.ReasoningTokens != 10 || !usage.CachedKnown || !usage.ReasoningKnown || !usage.Reported {
+		t.Fatalf("usage = %+v", usage)
+	}
+}
+
+func TestStreamRateLimitReturnsRetryGuidance(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "3")
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	client := &Client{Endpoint: server.URL, HTTP: server.Client()}
+	events, errs := client.Stream(context.Background(), agent.Request{Model: "mock"})
+	for range events {
+	}
+	var got error
+	for err := range errs {
+		got = err
+	}
+	var retryable *agent.RetryableError
+	if !errors.As(got, &retryable) || retryable.RetryAfter != 3*time.Second {
+		t.Fatalf("retry error = %#v", got)
+	}
+}
+
+func TestStreamInvalidCredentialsAreActionable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "invalid key", http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	client := &Client{Endpoint: server.URL, HTTP: server.Client()}
+	events, errs := client.Stream(context.Background(), agent.Request{Model: "mock"})
+	for range events {
+	}
+	var got error
+	for err := range errs {
+		got = err
+	}
+	if got == nil || !strings.Contains(got.Error(), "invalid provider credentials") || !strings.Contains(got.Error(), "API key") {
+		t.Fatalf("credential error = %v", got)
 	}
 }
 

@@ -4,20 +4,20 @@
 
 A token-efficient, modular AI coding agent with a Hyprland-inspired tiling terminal interface. Inspired by the lightweight experience of [Claude Code](https://github.com/anthropics/claude-code), the capabilities of [Hermes Agent](https://github.com/NousResearch/hermes-agent), and the dynamic tiling of [Hyprland](https://github.com/hyprwm/Hyprland).
 
-> **Status: Pre-alpha.** Milestones 1–5 provide the Go runtime, configuration and sessions, verified local file/process tools, the fullscreen tiling TUI, runtime permissions, RTK compression and Plan-mode read-only tools with terminal execution disabled pending sandbox hardening. Roadmap features are marked below.
+> **Status: Pre-alpha.** Milestones 1–6 provide the Go runtime, configuration and sessions, verified local file/process tools, the fullscreen tiling TUI, runtime permissions, RTK compression, context compaction, session history search, token/cost analytics, budgets and resilient provider calls. Plan-mode terminal execution remains disabled pending sandbox hardening. Roadmap features are marked below.
 
 ## At a glance
 
-- **Roadmap — token efficiency:** RTK output compression, context compaction, on-demand tools and skills, and usage analytics.
+- **Implemented token efficiency:** RTK output compression with token-based savings, reactive and `/compact` context compaction, bounded `session_search`, and `/usage` analytics.
 - **Roadmap — terminal desktop:** Fullscreen TUI, automatic tiling, live tool output, code viewers, diffs and nested subagent clients.
-- **Implemented foundation:** Go runtime, OpenAI-compatible provider, YAML configuration and JSONL sessions.
-- **Implemented safety:** Plan, Manual, Auto and Bypass permissions, opt-in RTK compression, and fail-closed Plan-mode read tools with terminal execution disabled pending sandbox hardening.
+- **Implemented foundation:** Go runtime, OpenAI-compatible provider, YAML configuration, JSONL sessions and an append-only local usage log.
+- **Implemented safety and resilience:** Plan, Manual, Auto and Bypass permissions, opt-in RTK compression, fail-closed Plan-mode read tools, cancellable retries, overflow recovery and budget approval; Plan-mode terminal execution remains disabled pending sandbox hardening.
 - **Roadmap — flexible agents:** User-defined subagents, independent contexts, bidirectional messaging and configurable internal models.
-- **Implemented state:** Local configuration and JSONL sessions; memory and skills remain planned. Model requests may use remote API providers.
+- **Implemented state:** Local configuration, JSONL sessions, context compaction and usage persistence; memory and skills remain planned. Model requests may use remote API providers.
 
 ## Development TODOs
 
-Milestone 1 provides an independently runnable Go runtime, OpenAI-compatible streaming adapter, and mock-only terminal client. Provider-neutral options outside this milestone—such as vision, reasoning controls, provider-specific parameters and prompt caching—remain unsupported.
+Milestone 1 provides an independently runnable Go runtime, OpenAI-compatible streaming adapter, and mock-only terminal client. Provider-neutral options outside this milestone—such as vision, native prompt-cache controls and provider-specific parameters—remain unsupported; stable prefixes allow automatic prefix caching where the provider offers it.
 
 ### Milestone 1 — Core runtime
 - [x] Initialize Go module and modular package structure.
@@ -38,7 +38,7 @@ Milestone 1 provides an independently runnable Go runtime, OpenAI-compatible str
 - [x] Implement `edit_file` and `write_file`, exact matching, stale-state checks, shared locks and atomic writes.
 - [x] Verify file and process behavior in controlled local tests; keep terminal execution disabled by default until permissions exist.
 
-Milestone 3 passed `go test ./...`, `go test -race ./...`, `go vet ./...` and mock CLI smoke tests. Terminal commands remain disabled by default until Milestone 5 permissions; tests explicitly enable them. Full process output is retained in a temporary disk spool, while inline/model-facing output is capped at 4 MiB. `process` supports bounded byte and line retrieval; spools are removed when the owning manager closes. Service classification uses a typed interface; model-based detection is deferred. `FileSystem.InvalidateReads` advances the deduplication generation; automatic compaction integration is deferred to Milestone 6.
+Milestone 3 passed `go test ./...`, `go test -race ./...`, `go vet ./...` and mock CLI smoke tests. Terminal commands remain disabled by default until Milestone 5 permissions; tests explicitly enable them. Full process output is retained in a temporary disk spool, while inline/model-facing output is capped at 4 MiB. `process` supports bounded byte and line retrieval; spools are removed when the owning manager closes. Service classification uses a typed interface and a configurable model-based classifier when the `service_check` role is available. `FileSystem.InvalidateReads` advances the deduplication generation; Milestone 6 now calls it after successful automatic or manual compaction.
 
 ### Milestone 4 — Fullscreen tiling TUI
 - [x] Implement chat, input, streamed Markdown, keyboard/mouse navigation and status area.
@@ -61,11 +61,13 @@ Milestone 4 passed `gofmt -l .`, `go vet ./...`, `go build ./...`, `go test ./..
 Milestone 5 passed `gofmt`, `go build ./...`, `go test ./...`, `go test -race ./...`, `go vet ./...` and `git diff --check`. Plan-mode terminal execution is disabled by default: the permission layer denies every `terminal` call before execution, including harmless inspection commands, while `read_file` and read-only `process` actions remain available. A fail-closed Bubblewrap backend is implemented and tested but is not reachable from Plan mode until the hardening item below is resolved. Manual, Auto and Bypass keep their existing approval/classification behavior. **Remaining sandbox hardening requirement:** filesystem Unix sockets outside the private `/run` (for example some sockets under `/tmp` or a home directory) are not isolated; Plan-mode terminal execution must remain disabled until that is addressed. The sandbox also intentionally exposes readable host files through a read-only mount. `bwrap` is an optional Linux-only system dependency reserved for future enablement; no Go dependency was added for sandboxing.
 
 ### Milestone 6 — Context and usage
-- [ ] Implement reactive/manual compaction, original-history preservation and cache-aware prompt assembly.
-- [ ] Implement `session_search` over JSONL history.
-- [ ] Add `/usage`, model/subagent breakdowns, token/cost budgets and RTK savings estimates.
-- [ ] Add GPT-4-compatible `cl100k_base` fallback token counting.
-- [ ] Implement retry, overflow recovery and repeated-call detection.
+- [x] Implement reactive/manual compaction, original-history preservation and stable cache-aware prompt assembly.
+- [x] Implement `session_search` over JSONL history.
+- [x] Add `/usage`, model/role breakdowns, token/cost budgets and RTK savings estimates.
+- [x] Add GPT-4-compatible `cl100k_base` fallback token counting.
+- [x] Implement retry, overflow recovery and repeated-call detection.
+
+Milestone 6 passed `gofmt -l .`, `go build ./...`, `go test -count=1 ./...`, `go test -race ./...`, `go vet ./...` and `git diff --check`. Provider-reported usage wins whenever present; the embedded `cl100k_base` tokenizer is the fallback and also supplies request breakdowns. The original JSONL history is never rewritten: compaction appends a replacement-context record and replay starts from the latest one. Unchanged prompt prefixes are preserved between rounds and turns; OpenAI-compatible automatic prefix caching benefits from that stability, but no provider cache metrics are invented. Usage is stored at `~/.config/featheragent/usage/events.jsonl` (or under `XDG_CONFIG_HOME`) for current-session, today and lifetime totals. Retries cover transient/429/5xx/network failures up to three times with cancellable backoff and `Retry-After` guidance; context overflow gets one compaction recovery; repeated identical tool calls stop before a fourth execution; side-effecting tools are never replayed automatically. **Remaining limitations:** reactive compaction needs a configured context window; session search is keyword-only and the tool currently reports project-scope errors if no working directory is available; costs stay unknown unless both input and output prices are configured; cache/reasoning fields remain unknown when the provider omits them; budget approval persists for the current turn; subagent usage data structures are prepared but subagents are not implemented; prompt-cache statistics are not reported by providers and are not fabricated.
 
 ### Milestone 7 — Web, memory, skills and interactions
 - [ ] Integrate DDGS through an isolated Python environment.
@@ -91,6 +93,8 @@ Milestone 5 passed `gofmt`, `go build ./...`, `go test ./...`, `go test -race ./
 - [ ] Run end-to-end smoke tests and real-provider coding tests.
 - [ ] Profile prompt and tool token costs; optimize based on measurements.
 - [ ] Profile and fix slow mouse/touchpad panning in the TUI (known Milestone 4 performance issue).
+- [ ] Add usage-log rotation and retention for long-lived installations.
+- [ ] Add session-runtime integration tests for automatic compaction persistence and resume, plus additional failure/cancellation compaction coverage.
 - [ ] Test personal Arch Linux deployment.
 - [ ] Prepare installation instructions, licensing and upstream attribution for public release.
 
@@ -125,7 +129,7 @@ An initial context under 20,000 tokens is a desirable target, not a hard limit. 
 - Native Go channels and typed events connect runtime and interface. UI commands are sent back through an explicit control interface.
 - Independently loadable optional capabilities; avoid unnecessary services and abstraction layers.
 - OpenAI-compatible provider implementation first, behind a unified provider interface. Native provider adapters can be added later.
-- Keep dependencies minimal: prefer the Go standard library and add a module only when it removes more complexity than it introduces. Sandboxing invokes Bubblewrap directly without an abstraction layer. `bwrap` is an optional Linux system dependency reserved for re-enabling Plan-mode terminal execution after hardening; until then Plan terminal is denied regardless of whether `bwrap` is installed.
+- Keep dependencies minimal: prefer the Go standard library and add a module only when it removes more complexity than it introduces. The only Milestone 6 addition is `github.com/tiktoken-go/tokenizer` with its embedded `cl100k_base` vocabulary (no runtime download); it brings `github.com/dlclark/regexp2/v2`. Sandboxing invokes Bubblewrap directly without an abstraction layer. `bwrap` is an optional Linux system dependency reserved for re-enabling Plan-mode terminal execution after hardening; until then Plan terminal is denied regardless of whether `bwrap` is installed.
 - Maintain RTK locally at `integrations/rtk/` as a stripped-down source tree rather than depending on a separate GitHub fork. Build the Rust companion with Cargo, keep command-specific filters, and preserve the upstream Apache-2.0 `LICENSE` and `ATTRIBUTION.md`. Do not reimplement its compression logic in Go by default.
 - DDGS as initial web-search backend, integrated through an isolated Python environment and a small Go-to-Python bridge. Keep provider interfaces interchangeable.
 - Development `setup.sh` installs/builds required components. An interactive setup wizard (`featheragent setup`) is a later release requirement; users should not need to edit environment files manually to get started.
@@ -193,15 +197,30 @@ models:
   compaction: luna-light
   permissions: luna-light
   service_check: luna-light
+context:
+  window_tokens: 128000
+  max_output_tokens: 8192
+  compact_at: 0.8
+  keep_recent: 8
+budget:
+  max_tokens: 200000
+  max_cost_usd: 2.00
 subagents:
   luna-light:
     model: gpt-6-luna
     effort: low
     description: Simple edits, renaming and codebase exploration.
+    input_per_mtok: 1.00
+    output_per_mtok: 2.00
   luna:
     model: gpt-6-luna
     effort: max
     description: General-purpose coding, implementation and debugging.
+    context_window: 128000
+    max_output_tokens: 8192
+    input_per_mtok: 1.00
+    output_per_mtok: 2.00
+    cached_per_mtok: 0.25
   sol:
     model: gpt-6-sol
     effort: medium
@@ -211,6 +230,8 @@ subagents:
     effort: medium
     description: Exceptionally difficult tasks Sol cannot solve.
 ```
+
+Prices and model identifiers above are illustrative; configure values for the providers you actually use. `context.window_tokens`/`max_output_tokens` are global fallbacks, while `context_window` and `max_output_tokens` on a subagent profile take precedence. `compact_at` is a fraction of the context window (default `0.8`) and `keep_recent` is the target number of recent messages (default `8`). A zero budget disables that limit. Pricing requires both `input_per_mtok` and `output_per_mtok`; `cached_per_mtok` is additionally required to price cached tokens.
 
 ### 4. Configuration, context and persistence
 
@@ -226,6 +247,8 @@ Use stable prompt sections to improve cache reuse: core prompt, SOUL.md, system 
 
 Reactive compaction at a configurable context threshold, with manual `/compact`. Preserve original session history. Use a configurable compaction model and make prior messages retrievable. Track when compaction invalidates cached read knowledge; do not return deduplication stubs referencing content that is no longer available. Prefer stable prompt/cache prefixes and avoid unnecessary compaction.
 
+**Implemented:** compaction triggers only when a context window and token counter are configured; manual `/compact` is available in the TUI. The compactor cuts at a user-message boundary, keeps recent turns, repairs tool-call/result pairings and asks the configured compaction role (falling back to main) for a summary. Success appends a `compaction` JSONL record with a complete replacement context; failures and cancellations leave the active context and original records untouched. `FileSystem.InvalidateReads` runs after successful compaction. The runtime avoids duplicating an already-present system prompt and appends rather than reorders unchanged message prefixes.
+
 #### Persistence and memory
 
 - Append-only JSONL session files: user/assistant messages, tool calls and results, compaction events, subagent reports and other necessary state. Support crash recovery and resuming. Keep raw output separately where needed, referenced from session events. Never confuse a compressed prompt with the original transcript.
@@ -238,7 +261,9 @@ Reactive compaction at a configurable context threshold, with manual `/compact`.
 
 Use the RTK fork for terminal compression. Shared output management limits model-visible output, stores oversized output locally, and provides references/pagination for retrieval. Full authorized output remains inspectable in the TUI. Native tools and MCP responses need their own output limiting even when RTK cannot handle them. Do not summarize source files automatically.
 
-`/usage` tracks provider-reported input, output, cached and reasoning tokens when available; per-model/subagent totals; estimated costs; context utilization; estimated breakdown of prompt/tool definitions/tool output/history; estimated RTK savings; and internal calls (compaction, permissions, service checks). Include current session, today and lifetime ranges. Use GPT-4's `cl100k_base` tokenizer (tiktoken or a compatible Go implementation) as the fallback for estimates; label estimates clearly. Pricing not available from the provider/configuration should be shown as unknown, not zero.
+`/usage` tracks provider-reported input, output, cached and reasoning tokens when available; per-model/subagent totals; estimated costs; context utilization; estimated breakdown of prompt/tool definitions/tool output/history; estimated RTK savings; and internal calls (compaction, permissions, service checks and `/btw`). Include current session, today and lifetime ranges. Use GPT-4's `cl100k_base` tokenizer (tiktoken or a compatible Go implementation) as the fallback for estimates; label estimates clearly. Pricing not available from the provider/configuration should be shown as unknown, not zero.
+
+**Implemented:** the `/usage` overlay renders current-session, today and lifetime totals, per-model rows, internal-call counts, request breakdowns and RTK token savings. Cached and reasoning tokens are subset fields and are never added again to input/output totals. The usage log is append-only and reloaded on startup; RTK savings use token-counted original/compressed output rather than byte lengths. Optional `budget.max_tokens`/`budget.max_cost_usd` limits pause the turn through the existing TUI approval broker; denial or cancellation stops the turn without discarding completed work. Unknown prices and unavailable cached/reasoning fields are labelled unknown, and unknown cost triggers budget approval instead of being treated as zero.
 
 ### 5. Permission modes
 
@@ -301,11 +326,11 @@ Feels like a normal desktop GUI inside the terminal. Mouse support, keyboard nav
 | `/usage` | Usage, cost and context analytics |
 | `/settings` | Settings overlay |
 
-Management commands open TUI overlays. Installed skills can be invoked as slash commands (e.g. `/grilling`); the exact collision policy with built-ins is open. No `/prompt` command; use the plain-text file directly.
+Management commands open TUI overlays. Implemented today: `/help`, `/permissions`, `/btw`, `/steer`, `/compact`, `/usage`, `/cancel` and `/quit`; the remaining commands above are roadmap items. Installed skills can be invoked as slash commands (e.g. `/grilling`); the exact collision policy with built-ins is open. No `/prompt` command; use the plain-text file directly.
 
 ### 7. Proposed system tool catalog
 
-This is the proposed tool catalog, not the current registry. Milestone 3 implements `terminal`, `process`, `read_file`, `edit_file` and `write_file`; live terminal execution is enabled in Manual, Auto and Bypass under Milestone 5 permissions, while each caller still controls the tool's `Enabled` field. Other tools and the interface behaviors below remain roadmap items.
+This is the proposed tool catalog, not the full current registry. Milestone 3 implements `terminal`, `process`, `read_file`, `edit_file` and `write_file`; live terminal execution is enabled in Manual, Auto and Bypass under Milestone 5 permissions, while each caller still controls the tool's `Enabled` field. Milestone 6 implements `session_search`. Other tools and the interface behaviors below remain roadmap items.
 
 #### 1. `terminal`
 
@@ -343,7 +368,7 @@ Roadmap intent: the listed actions and ownership behavior. Milestone 3 implement
 | offset | integer | 1 |
 | limit | integer | 500 lines |
 
-Absolute/relative paths, line numbers, negative offsets for tail reads, total lines and file size, truncation and next_offset. Character/token caps apply to formatted output. Deduplicate unchanged identical regions only when the content remains in active context; warn on third consecutive identical read and block the fourth if still applicable. File changes invalidate stale dedup entries. `FileSystem.InvalidateReads` provides explicit context-generation invalidation; automatic compaction integration is deferred. Reject unsupported binaries, devices, FIFOs, sockets and unsafe special paths. Protect sensitive credentials/internal files; identify unresolved Git conflict markers. Vision-supported image input where available. Document extraction deferred.
+Absolute/relative paths, line numbers, negative offsets for tail reads, total lines and file size, truncation and next_offset. Character/token caps apply to formatted output. Deduplicate unchanged identical regions only when the content remains in active context; warn on third consecutive identical read and block the fourth if still applicable. File changes invalidate stale dedup entries. `FileSystem.InvalidateReads` provides explicit context-generation invalidation and is called after successful automatic or manual compaction. Reject unsupported binaries, devices, FIFOs, sockets and unsafe special paths. Protect sensitive credentials/internal files; identify unresolved Git conflict markers. Vision-supported image input where available. Document extraction deferred.
 
 **Pane:** Read-only code editor, language highlighting, line numbers, horizontal/vertical scrolling, requested section; image preview where terminal supports it.
 
@@ -432,9 +457,11 @@ Project memory only, `.featheragent/MEMORY.md`. Missing file reads as empty. Res
 | limit | integer | 5 |
 | session_id | string | optional |
 | around_message_id | message identifier | optional |
-| window | integer | proposed 5 surrounding messages |
+| window | integer | 5 surrounding messages |
 
 Keyword search JSONL session history, return excerpts, IDs, timestamps and message references. Support retrieving surrounding messages by reference without requiring a keyword. Bound outputs, include compacted history in current-session search, keep session access scoped to user-authorized records.
+
+**Implemented:** `session_search` uses case-insensitive substring matching over local JSONL records, supports `current`, `project` and `global` scopes, clamps results to 20 and output to roughly 12,000 characters, and returns stable record IDs for `around_message_id` retrieval. Compacted replacement contexts are searched too. It is classified as a deterministic read-only tool in Plan/Auto and has no dedicated TUI pane. No embeddings, vector database or extra service is used.
 
 **Pane:** None; subtle conversation indication sufficient.
 
@@ -494,7 +521,7 @@ Parent sends to running subagents; subagents send to parent only. Queue message 
 | 3 | Terminal and file tools | Correct output, read/write/edit, pagination, staleness, locking and cancellation tests. |
 | 4 | Fullscreen TUI + recursive layout | Dynamic pane creation, resizing, FIFO/timeouts, queueing, renderer reuse and simulated nested panes. |
 | 5 | Permissions + RTK fork | Mode enforcement; authorized raw/compressed output separation; compression tests and safe failure paths. |
-| 6 | Context management + usage | Reactive/manual compaction, history retrieval, token fallback, cache-aware behavior and usage totals. |
+| 6 | Context management + usage (complete) | Reactive/manual compaction, history retrieval, token fallback, cache-aware behavior, usage totals, budgets and recovery. |
 | 7 | Web, memory, skills + remaining local interactions | DDGS bridge, reader extraction, memory/skill persistence, todo and clarification workflows. |
 | 8 | Subagents + messaging | Profile selection, parallel workers, nested clients, steering, disposal, service ownership and final reports. |
 | 9 | MCP + lazy loading | Integrations discoverable, schemas loaded once per turn, permissions preserved, generic panes. |

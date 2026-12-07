@@ -16,6 +16,7 @@ import (
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tui/layout"
+	"github.com/featheragent/featheragent/internal/usage"
 )
 
 type eventMsg struct{ event agent.Event }
@@ -24,6 +25,10 @@ type resultMsg struct{ result agent.Result }
 type btwMsg struct {
 	text string
 	err  error
+}
+type compactMsg struct {
+	result agent.CompactionResult
+	err    error
 }
 type approvalRequestMsg struct{ approval *permissions.Approval }
 type approvalClosedMsg struct{}
@@ -199,6 +204,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.overlay = "Side question failed: " + msg.err.Error()
 		} else {
 			m.overlay = "Side question (not added to main context)\n\n" + msg.text
+		}
+		return m, nil
+	case compactMsg:
+		if msg.err != nil {
+			m.overlay = "Compaction failed; context was preserved: " + msg.err.Error()
+		} else if msg.result.Removed == 0 {
+			m.overlay = "Compaction skipped: no older context to summarize."
+		} else {
+			m.snapshot = append([]agent.Message(nil), msg.result.Context...)
+			m.overlay = "Context compacted\n\n" + msg.result.Summary
 		}
 		return m, nil
 	case approvalRequestMsg:
@@ -423,7 +438,7 @@ func (m *Model) handleInput(text string) tea.Cmd {
 	m.historyAt = -1
 	switch {
 	case text == "/help":
-		m.overlay = "Commands: /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes pane focus or completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line."
+		m.overlay = "Commands: /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes pane focus or completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line."
 	case strings.HasPrefix(text, "/permissions"):
 		m.handlePermissions(strings.TrimSpace(strings.TrimPrefix(text, "/permissions")))
 	case text == "/quit":
@@ -432,6 +447,16 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		if m.turnCancel != nil {
 			m.turnCancel()
 		}
+	case text == "/compact":
+		if m.turnActive {
+			m.status = "wait for the active turn before compacting"
+		} else if m.runtime == nil || m.runtime.Agent.Compactor == nil {
+			m.status = "compaction is not configured for this runtime"
+		} else {
+			return m.compactContext()
+		}
+	case text == "/usage":
+		m.overlay = usageOverlay(m.runtimeUsage(), m.sessionID(), m.contextTokenCount(), m.contextWindow())
 	case strings.HasPrefix(text, "/btw "):
 		question := strings.TrimSpace(strings.TrimPrefix(text, "/btw "))
 		if question == "" {
@@ -477,6 +502,48 @@ func (m *Model) startTurn(text string) tea.Cmd {
 	m.status = "working"
 	m.appendChat("\n> " + text + "\n\n")
 	return waitEvent(m.turnEvents)
+}
+
+func (m *Model) compactContext() tea.Cmd {
+	runtime := m.runtime
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		result, err := runtime.Compact(ctx)
+		return compactMsg{result: result, err: err}
+	}
+}
+
+func (m *Model) runtimeUsage() *usage.Tracker {
+	if m.runtime == nil {
+		return nil
+	}
+	return m.runtime.Usage
+}
+
+func (m *Model) sessionID() string {
+	if m.runtime == nil {
+		return ""
+	}
+	return m.runtime.Session.ID
+}
+
+func (m *Model) contextWindow() int {
+	if m.runtime == nil {
+		return 0
+	}
+	return m.runtime.Agent.ContextWindow
+}
+
+func (m *Model) contextTokenCount() int {
+	if m.runtime == nil || m.runtime.Agent.Tokens == nil {
+		return 0
+	}
+	var tools []agent.ToolSpec
+	if m.runtime.Agent.Registry != nil {
+		tools = m.runtime.Agent.Registry.Specs()
+	}
+	return m.runtime.Agent.Tokens.CountRequest("", m.snapshot, tools)
 }
 
 func (m *Model) askSideQuestion(question string) tea.Cmd {
@@ -564,6 +631,17 @@ func (m *Model) handleEvent(event agent.Event) {
 		m.appendChat(event.Text)
 	case agent.EventContextSnapshot:
 		m.snapshot = append([]agent.Message(nil), event.Messages...)
+	case agent.EventUsage:
+		// Usage is persisted by the tracker; /usage renders the aggregate.
+	case agent.EventContextCompacted:
+		m.snapshot = append([]agent.Message(nil), event.Messages...)
+		m.appendChat("\n[context compacted]\n")
+	case agent.EventRetry:
+		m.status = event.Text
+	case agent.EventRecovery:
+		m.status = event.Text
+	case agent.EventBudgetPaused:
+		m.status = event.Text
 	case agent.EventToolStarted:
 		if event.Call == nil || event.ToolName == "process" {
 			return
@@ -748,7 +826,14 @@ func (m *Model) View() string {
 	for _, message := range m.snapshot {
 		contextChars += len(message.Content)
 	}
-	status := statusStyle.Render(fmt.Sprintf(" %s · mode %s · permissions %s · context %d chars · cost unknown · %s · panes %d/%d (%d tools) · queued %d ", modelName, mode, permissionMode, contextChars, m.status, len(m.panes.Panes), m.panes.Max, m.panes.toolCount(), len(m.queued)))
+	cost := "cost unknown"
+	if tracker := m.runtimeUsage(); tracker != nil {
+		totals := tracker.Snapshot(time.Now()).Session
+		if totals.Calls > 0 && totals.CostKnown {
+			cost = fmt.Sprintf("cost $%.4f", totals.CostUSD)
+		}
+	}
+	status := statusStyle.Render(fmt.Sprintf(" %s · mode %s · permissions %s · context %d chars · %s · %s · panes %d/%d (%d tools) · queued %d ", modelName, mode, permissionMode, contextChars, cost, m.status, len(m.panes.Panes), m.panes.Max, m.panes.toolCount(), len(m.queued)))
 	if value := m.input.Value(); strings.HasPrefix(value, "/") {
 		if matches := commandMatches(value); len(matches) > 0 {
 			status += "\n" + dimStyle.Render(strings.Join(matches, "  "))

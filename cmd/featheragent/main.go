@@ -14,14 +14,17 @@ import (
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/compaction"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/demo"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/providers/openai"
 	"github.com/featheragent/featheragent/internal/service"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/tokens"
 	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/tui"
+	"github.com/featheragent/featheragent/internal/usage"
 )
 
 var launchTUI = tui.Run
@@ -130,6 +133,15 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		return nil
 	}
+	usageStore, err := usage.DefaultStore()
+	if err != nil {
+		return err
+	}
+	tracker, err := usage.NewTracker(usageStore)
+	if err != nil {
+		return err
+	}
+	counter := tokens.New()
 	input := strings.TrimSpace(strings.Join(flags.Args(), " "))
 	if *resumeID != "" {
 		session, err := store.Load(*resumeID)
@@ -147,12 +159,18 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("restore session working directory: %w", err)
 		}
 		defer os.Chdir(previousDir)
-		runtime, err := loadRuntime(session.Metadata.WorkingDir, *live, *tuiMode)
+		tracker.SetSession(*resumeID)
+		runtime, err := loadRuntime(session.Metadata.WorkingDir, *live, *tuiMode, tracker, counter)
 		if err != nil {
 			return err
 		}
 		resumed, err := sessions.Resume(store, *resumeID, runtime)
 		if err != nil {
+			return err
+		}
+		resumed.Usage = tracker
+		resumed.SideProvider = runtime.SideProvider
+		if err := attachSessionTools(resumed); err != nil {
 			return err
 		}
 		if *tuiMode {
@@ -171,7 +189,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if *live && input == "" {
 		return errors.New("provide a prompt for live mode")
 	}
-	runtime, err := loadRuntime(workingDir, *live, *tuiMode)
+	runtime, err := loadRuntime(workingDir, *live, *tuiMode, tracker, counter)
 	if err != nil {
 		return err
 	}
@@ -179,7 +197,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	runtimeSession := &sessions.Runtime{Agent: runtime, Store: store, Session: metadata}
+	tracker.SetSession(metadata.ID)
+	runtimeSession := &sessions.Runtime{Agent: runtime, Store: store, Session: metadata, Usage: tracker, SideProvider: runtime.SideProvider}
+	if err := attachSessionTools(runtimeSession); err != nil {
+		return err
+	}
 	if *tuiMode {
 		return launchTUI(runtimeSession)
 	}
@@ -227,7 +249,7 @@ func resolveArgs(args []string) (workingDir, input string) {
 	return "", strings.TrimSpace(strings.Join(args, " "))
 }
 
-func mockRuntime(workingDir string) (agent.Runtime, error) {
+func mockRuntime(workingDir string, tracker *usage.Tracker, counter *tokens.Counter) (agent.Runtime, error) {
 	registry, _, manager, err := tools.NewSystemRegistry(workingDir)
 	if err != nil {
 		return agent.Runtime{}, err
@@ -248,13 +270,15 @@ func mockRuntime(workingDir string) (agent.Runtime, error) {
 	if err != nil {
 		return agent.Runtime{}, err
 	}
-	provider := &mockProvider{tools: demoRegistry.Specs()}
+	base := &mockProvider{tools: demoRegistry.Specs()}
+	provider := &usage.Provider{Inner: base, Tracker: tracker, Counter: counter, Category: "main"}
+	side := &usage.Provider{Inner: base, Tracker: tracker, Counter: counter, Category: "btw"}
 	// The mock provider runs a fixed, harmless script; bypass mode keeps the
 	// deterministic CLI demo working without an approval surface.
-	return agent.Runtime{Provider: provider, Registry: registry, Model: "mock", Authorizer: permissions.New(permissions.ModeBypass), Close: manager.Close}, nil
+	return agent.Runtime{Provider: provider, SideProvider: side, Registry: registry, Model: "mock", Authorizer: permissions.New(permissions.ModeBypass), Tokens: counter, Usage: tracker, Close: manager.Close}, nil
 }
 
-func loadRuntime(workingDir string, live, interactive bool) (agent.Runtime, error) {
+func loadRuntime(workingDir string, live, interactive bool, tracker *usage.Tracker, counter *tokens.Counter) (agent.Runtime, error) {
 	var runtime agent.Runtime
 	var err error
 	if live {
@@ -266,16 +290,36 @@ func loadRuntime(workingDir string, live, interactive bool) (agent.Runtime, erro
 		if err != nil {
 			return agent.Runtime{}, err
 		}
-		registry, _, manager, err := tools.NewSystemRegistry(workingDir, cfg.RTK.Path)
+		tracker.SetPricing(pricingFromConfig(cfg))
+		runtime.Provider = &usage.Provider{Inner: runtime.Provider, Tracker: tracker, Counter: counter, Category: "main"}
+		if side, _, _, sideErr := roleClient(cfg, "main"); sideErr == nil {
+			runtime.SideProvider = &usage.Provider{Inner: side, Tracker: tracker, Counter: counter, Category: "btw"}
+		}
+		registry, filesystem, manager, err := tools.NewSystemRegistry(workingDir, cfg.RTK.Path)
 		if err != nil {
 			return agent.Runtime{}, err
 		}
+		runtime.InvalidateContext = func() { filesystem.InvalidateReads() }
 		configureTerminal(regTool(registry, "terminal"), cfg)
 		if provider, model, effort, err := roleClient(cfg, "service_check"); err == nil {
-			manager.Classifier = &service.ModelClassifier{Provider: provider, Model: model, Effort: effort}
+			manager.Classifier = &service.ModelClassifier{Provider: &usage.Provider{Inner: provider, Tracker: tracker, Counter: counter, Category: "service"}, Model: model, Effort: effort}
+		}
+		if provider, model, effort, err := roleClient(cfg, "compaction"); err == nil {
+			_, compactionProfile, _ := cfg.ProfileForRole("compaction")
+			runtime.Compactor = &compaction.Compactor{
+				Provider:        &usage.Provider{Inner: provider, Tracker: tracker, Counter: counter, Category: "compaction"},
+				Model:           model,
+				Effort:          effort,
+				KeepRecent:      cfg.KeepRecentMessages(),
+				MaxOutputTokens: cfg.MaxOutputFor(compactionProfile),
+			}
 		}
 		runtime.Registry = registry
 		runtime.Close = manager.Close
+		runtime.Tokens = counter
+		runtime.Usage = tracker
+		runtime.CompactAt = cfg.CompactThreshold()
+		runtime.KeepRecent = cfg.KeepRecentMessages()
 
 		mode, err := permissions.ParseMode(cfg.PermissionMode())
 		if err != nil {
@@ -284,7 +328,7 @@ func loadRuntime(workingDir string, live, interactive bool) (agent.Runtime, erro
 		permissionsManager := permissions.New(mode)
 		if mode == permissions.ModeAuto {
 			if provider, model, effort, err := roleClient(cfg, "permissions"); err == nil {
-				permissionsManager.SetClassifier(&permissions.ModelClassifier{Provider: provider, Model: model, Effort: effort})
+				permissionsManager.SetClassifier(&permissions.ModelClassifier{Provider: &usage.Provider{Inner: provider, Tracker: tracker, Counter: counter, Category: "permission"}, Model: model, Effort: effort})
 			}
 		}
 		if interactive {
@@ -292,10 +336,24 @@ func loadRuntime(workingDir string, live, interactive bool) (agent.Runtime, erro
 		}
 		if terminal, ok := regTool(registry, "terminal").(*tools.TerminalTool); ok {
 			terminal.PlanMode = func() bool { return permissionsManager.Mode() == permissions.ModePlan }
+			terminal.TokenCount = counter.CountText
 		}
 		runtime.Authorizer = permissionsManager
+		if cfg.Budget.MaxTokens > 0 || cfg.Budget.MaxCostUSD > 0 {
+			budget := &usage.Budget{Tracker: tracker, MaxTokens: cfg.Budget.MaxTokens, MaxCostUSD: cfg.Budget.MaxCostUSD}
+			if interactive {
+				budget.Approve = func(ctx context.Context, info agent.BudgetInfo) (bool, error) {
+					return permissionsManager.Broker().Approve(ctx, permissions.ApprovalInfo{
+						ToolName:  "budget",
+						Arguments: budgetDetails(info),
+						Reason:    "session budget exceeded",
+					})
+				}
+			}
+			runtime.Budget = budget
+		}
 	} else {
-		runtime, err = mockRuntime(workingDir)
+		runtime, err = mockRuntime(workingDir, tracker, counter)
 		if err != nil {
 			return agent.Runtime{}, err
 		}
@@ -307,6 +365,58 @@ func loadRuntime(workingDir string, live, interactive bool) (agent.Runtime, erro
 	}
 	runtime.SystemPrompt = prompt
 	return runtime, nil
+}
+
+func pricingFromConfig(cfg config.Config) map[string]usage.Pricing {
+	pricing := map[string]usage.Pricing{}
+	for _, profile := range cfg.Subagents {
+		if profile.Model == "" {
+			continue
+		}
+		price := cfg.PriceFor(profile.Model)
+		pricing[profile.Model] = usage.Pricing{
+			InputPerMillion:  price.InputPerMillion,
+			OutputPerMillion: price.OutputPerMillion,
+			CachedPerMillion: price.CachedPerMillion,
+			Known:            price.Known,
+			HasCachedPrice:   price.HasCached,
+		}
+	}
+	return pricing
+}
+
+func budgetDetails(info agent.BudgetInfo) string {
+	cost := "unknown"
+	if info.CostKnown {
+		cost = fmt.Sprintf("$%.4f", info.CostUSD)
+	}
+	return fmt.Sprintf("session tokens: %d / %d\nsession cost: %s / $%.4f", info.TotalTokens, info.MaxTokens, cost, info.MaxCostUSD)
+}
+
+func attachSessionTools(runtime *sessions.Runtime) error {
+	if runtime == nil || runtime.Agent.Registry == nil {
+		return nil
+	}
+	return runtime.Agent.Registry.Register(&tools.SessionSearchTool{
+		Store:          runtime.Store,
+		CurrentSession: runtime.Session.ID,
+		ProjectDir:     runtime.Session.WorkingDir,
+	})
+}
+
+func configuredRuntime(cfg config.Config) (agent.Runtime, error) {
+	provider, model, effort, err := roleClient(cfg, "main")
+	if err != nil {
+		return agent.Runtime{}, err
+	}
+	_, profile, _ := cfg.ProfileForRole("main")
+	return agent.Runtime{
+		Provider:        provider,
+		Model:           model,
+		Effort:          effort,
+		ContextWindow:   cfg.ContextWindowFor(profile),
+		MaxOutputTokens: cfg.MaxOutputFor(profile),
+	}, nil
 }
 
 func regTool(registry *agent.Registry, name string) agent.Tool {
@@ -327,14 +437,6 @@ func configureTerminal(tool agent.Tool, cfg config.Config) {
 	if cfg.RTK.TimeoutSeconds > 0 {
 		terminal.RTK.Timeout = time.Duration(cfg.RTK.TimeoutSeconds) * time.Second
 	}
-}
-
-func configuredRuntime(cfg config.Config) (agent.Runtime, error) {
-	provider, model, effort, err := roleClient(cfg, "main")
-	if err != nil {
-		return agent.Runtime{}, err
-	}
-	return agent.Runtime{Provider: provider, Model: model, Effort: effort}, nil
 }
 
 // roleClient builds a provider for a configured role, falling back to main.

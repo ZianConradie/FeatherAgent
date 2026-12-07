@@ -1,0 +1,238 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// complete performs one provider round with reactive compaction, budget
+// checks, transient retries and a single context-overflow recovery. It returns
+// the possibly compacted message slice to keep the turn and session state in
+// sync.
+func (r *Runtime) complete(ctx context.Context, messages []Message, tools []ToolSpec, emit func(Event) bool) ([]Message, string, []ToolCall, error) {
+	if r.shouldCompact(messages, tools) {
+		if compacted, ok := r.compact(ctx, messages, tools, "context threshold", emit); ok {
+			messages = compacted
+		}
+	}
+	overflowRecovered := false
+	retries := 0
+	for {
+		if r.Budget != nil {
+			if err := r.Budget.Check(ctx); err != nil {
+				return messages, "", nil, err
+			}
+		}
+		response, calls, err := r.streamOnce(ctx, messages, tools, emit)
+		if err == nil {
+			return messages, response, calls, nil
+		}
+		if isContextOverflow(err) && !overflowRecovered && r.Compactor != nil {
+			if compacted, ok := r.compact(ctx, messages, tools, "context overflow", emit); ok {
+				messages = compacted
+				overflowRecovered = true
+				data, _ := json.Marshal(map[string]any{"reason": "context overflow", "attempt": retries})
+				if !emit(Event{Type: EventRecovery, Text: "context overflow recovered by compaction; retrying once", Data: data}) {
+					return messages, "", nil, ctx.Err()
+				}
+				continue
+			}
+		}
+		if isTransient(err) && retries < 3 {
+			retries++
+			delay := r.retryDelay(retries)
+			var retryable *RetryableError
+			if errors.As(err, &retryable) && retryable.RetryAfter > 0 {
+				delay = retryable.RetryAfter
+			}
+			data, _ := json.Marshal(map[string]any{"attempt": retries, "reason": err.Error()})
+			if !emit(Event{Type: EventRetry, Text: fmt.Sprintf("retrying transient provider failure in %s", delay), Data: data}) {
+				return messages, "", nil, ctx.Err()
+			}
+			timer := time.NewTimer(delay)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return messages, "", nil, ctx.Err()
+			}
+			continue
+		}
+		return messages, "", nil, err
+	}
+}
+
+func (r *Runtime) streamOnce(ctx context.Context, messages []Message, tools []ToolSpec, emit func(Event) bool) (string, []ToolCall, error) {
+	stream, errorsOut := r.Provider.Stream(ctx, Request{
+		Model:           r.Model,
+		Effort:          r.Effort,
+		Messages:        messages,
+		Tools:           tools,
+		MaxOutputTokens: r.MaxOutputTokens,
+	})
+	var response string
+	var calls []ToolCall
+	finishSeen := false
+	for stream != nil || errorsOut != nil {
+		select {
+		case <-ctx.Done():
+			return "", nil, ctx.Err()
+		case event, ok := <-stream:
+			if !ok {
+				stream = nil
+				continue
+			}
+			if event.Usage != nil {
+				usage := *event.Usage
+				if !emit(Event{Type: EventUsage, Usage: &usage}) {
+					return "", nil, ctx.Err()
+				}
+			}
+			if event.TextDelta != "" {
+				response += event.TextDelta
+				if !emit(Event{Type: EventTextDelta, Text: event.TextDelta}) {
+					return "", nil, ctx.Err()
+				}
+			}
+			if event.ToolCall != nil {
+				calls = append(calls, *event.ToolCall)
+			}
+			finishSeen = finishSeen || event.Finish
+		case err, ok := <-errorsOut:
+			if !ok {
+				errorsOut = nil
+			} else if err != nil {
+				return "", nil, err
+			}
+		}
+	}
+	if !finishSeen {
+		return "", nil, errors.New("provider stream ended without a completed response")
+	}
+	return response, calls, nil
+}
+
+func (r *Runtime) shouldCompact(messages []Message, tools []ToolSpec) bool {
+	if r.Compactor == nil || r.Tokens == nil || r.ContextWindow <= 0 {
+		return false
+	}
+	threshold := r.CompactAt
+	if threshold <= 0 || threshold > 1 {
+		threshold = 0.8
+	}
+	used := r.Tokens.CountRequest("", messages, tools)
+	return used > int(float64(r.ContextWindow)*threshold)
+}
+
+func (r *Runtime) compact(ctx context.Context, messages []Message, tools []ToolSpec, reason string, emit func(Event) bool) ([]Message, bool) {
+	if r.Compactor == nil {
+		return messages, false
+	}
+	result, err := r.Compactor.Compact(ctx, CompactionRequest{
+		SystemPrompt:    r.SystemPrompt,
+		Messages:        messages,
+		Tools:           tools,
+		KeepRecent:      r.KeepRecent,
+		MaxOutputTokens: r.MaxOutputTokens,
+	})
+	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			data, _ := json.Marshal(map[string]any{"reason": reason, "error": err.Error()})
+			emit(Event{Type: EventRecovery, Text: "compaction failed; keeping original context: " + err.Error(), Data: data})
+		}
+		return messages, false
+	}
+	if result.Removed == 0 || len(result.Context) == 0 {
+		return messages, false
+	}
+	data, _ := json.Marshal(map[string]any{
+		"summary": result.Summary,
+		"context": result.Context,
+		"removed": result.Removed,
+		"reason":  reason,
+	})
+	if !emit(Event{Type: EventContextCompacted, Text: result.Summary, Messages: result.Context, Data: data}) {
+		return messages, false
+	}
+	if r.InvalidateContext != nil {
+		r.InvalidateContext()
+	}
+	return result.Context, true
+}
+
+func (r *Runtime) recordToolUsage(event ToolEvent) {
+	if r.Usage == nil || (event.Type != EventProcessComplete && event.Type != EventProcessFailed) {
+		return
+	}
+	var data struct {
+		SavedTokens      int `json:"rtk_saved_tokens"`
+		OriginalTokens   int `json:"rtk_original_tokens"`
+		CompressedTokens int `json:"rtk_compressed_tokens"`
+	}
+	if json.Unmarshal(event.Data, &data) != nil || data.SavedTokens <= 0 {
+		return
+	}
+	r.Usage.RecordRTK(RTKSavings{SavedTokens: data.SavedTokens, OriginalTokens: data.OriginalTokens, CompressedTokens: data.CompressedTokens})
+}
+
+func (r *Runtime) retryDelay(attempt int) time.Duration {
+	base := r.RetryBase
+	if base <= 0 {
+		base = 200 * time.Millisecond
+	}
+	delay := base
+	for i := 1; i < attempt; i++ {
+		delay *= 2
+	}
+	if delay > 5*time.Second {
+		delay = 5 * time.Second
+	}
+	return delay
+}
+
+func isTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	var retryable *RetryableError
+	if errors.As(err, &retryable) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && (netErr.Timeout() || netErr.Temporary()) {
+		return true
+	}
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ETIMEDOUT) {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	for _, marker := range []string{"connection reset", "connection refused", "temporarily unavailable", "timeout", "http 429", "http 500", "http 502", "http 503", "http 504"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isContextOverflow(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"context_length_exceeded", "maximum context length", "context window",
+		"too many tokens", "prompt is too long", "request too large",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}

@@ -14,8 +14,13 @@ func approvalOverlay(approval *permissions.Approval) string {
 		return ""
 	}
 	var text strings.Builder
-	text.WriteString("Permission required\n\n")
-	text.WriteString("Tool: " + approval.Info.ToolName + "\n")
+	if approval.Info.ToolName == "budget" {
+		text.WriteString("Budget approval required\n\n")
+		text.WriteString("Session budget reached\n")
+	} else {
+		text.WriteString("Permission required\n\n")
+		text.WriteString("Tool: " + approval.Info.ToolName + "\n")
+	}
 	if approval.Info.Reason != "" {
 		text.WriteString("Reason: " + approval.Info.Reason + "\n")
 	}
@@ -75,10 +80,10 @@ func (m *Model) handleApprovalKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	}
 	if approve {
 		m.approval.Respond(true)
-		m.status = "permission approved"
+		m.status = "approved"
 	} else if deny {
 		m.approval.Respond(false)
-		m.status = "permission denied"
+		m.status = "denied"
 	}
 	m.approval = nil
 	m.overlay = ""

@@ -17,6 +17,23 @@ type Config struct {
 	Subagents   map[string]Subagent `yaml:"subagents" json:"subagents"`
 	Permissions Permissions         `yaml:"permissions" json:"permissions"`
 	RTK         RTK                 `yaml:"rtk" json:"rtk"`
+	Context     Context             `yaml:"context" json:"context"`
+	Budget      Budget              `yaml:"budget" json:"budget"`
+}
+
+// Context configures reactive compaction and global fallbacks for model
+// context windows. Per-profile values take precedence.
+type Context struct {
+	WindowTokens    int     `yaml:"window_tokens,omitempty" json:"window_tokens,omitempty"`
+	MaxOutputTokens int     `yaml:"max_output_tokens,omitempty" json:"max_output_tokens,omitempty"`
+	CompactAt       float64 `yaml:"compact_at,omitempty" json:"compact_at,omitempty"`
+	KeepRecent      int     `yaml:"keep_recent,omitempty" json:"keep_recent,omitempty"`
+}
+
+// Budget configures optional session limits. Zero means unlimited.
+type Budget struct {
+	MaxTokens  int64   `yaml:"max_tokens,omitempty" json:"max_tokens,omitempty"`
+	MaxCostUSD float64 `yaml:"max_cost_usd,omitempty" json:"max_cost_usd,omitempty"`
 }
 
 // Permissions configures the runtime permission mode.
@@ -39,10 +56,15 @@ type Provider struct {
 }
 
 type Subagent struct {
-	Provider    string `yaml:"provider,omitempty" json:"provider,omitempty"`
-	Model       string `yaml:"model" json:"model"`
-	Effort      string `yaml:"effort,omitempty" json:"effort,omitempty"`
-	Description string `yaml:"description" json:"description"`
+	Provider        string   `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Model           string   `yaml:"model" json:"model"`
+	Effort          string   `yaml:"effort,omitempty" json:"effort,omitempty"`
+	Description     string   `yaml:"description" json:"description"`
+	ContextWindow   int      `yaml:"context_window,omitempty" json:"context_window,omitempty"`
+	MaxOutputTokens int      `yaml:"max_output_tokens,omitempty" json:"max_output_tokens,omitempty"`
+	InputPerMTok    *float64 `yaml:"input_per_mtok,omitempty" json:"input_per_mtok,omitempty"`
+	OutputPerMTok   *float64 `yaml:"output_per_mtok,omitempty" json:"output_per_mtok,omitempty"`
+	CachedPerMTok   *float64 `yaml:"cached_per_mtok,omitempty" json:"cached_per_mtok,omitempty"`
 }
 
 func Load(workDir string) (Config, error) {
@@ -166,7 +188,84 @@ func (c Config) Validate() error {
 	if c.RTK.TimeoutSeconds < 0 || c.RTK.TimeoutSeconds > 60 {
 		return errors.New("rtk.timeout_seconds must be 0 (default) or between 1 and 60")
 	}
+	if c.Context.WindowTokens < 0 || c.Context.MaxOutputTokens < 0 || c.Context.KeepRecent < 0 {
+		return errors.New("context window, max output tokens and keep_recent must not be negative")
+	}
+	if c.Context.CompactAt < 0 || c.Context.CompactAt > 1 {
+		return errors.New("context.compact_at must be between 0 and 1")
+	}
+	if c.Budget.MaxTokens < 0 || c.Budget.MaxCostUSD < 0 {
+		return errors.New("budget limits must not be negative")
+	}
+	for name, profile := range c.Subagents {
+		if profile.ContextWindow < 0 || profile.MaxOutputTokens < 0 {
+			return fmt.Errorf("subagent %q context limits must not be negative", name)
+		}
+		for _, price := range []*float64{profile.InputPerMTok, profile.OutputPerMTok, profile.CachedPerMTok} {
+			if price != nil && *price < 0 {
+				return fmt.Errorf("subagent %q prices must not be negative", name)
+			}
+		}
+	}
 	return nil
+}
+
+// ContextWindowFor returns the profile context window with a global fallback.
+func (c Config) ContextWindowFor(profile Subagent) int {
+	if profile.ContextWindow > 0 {
+		return profile.ContextWindow
+	}
+	return c.Context.WindowTokens
+}
+
+func (c Config) MaxOutputFor(profile Subagent) int {
+	if profile.MaxOutputTokens > 0 {
+		return profile.MaxOutputTokens
+	}
+	return c.Context.MaxOutputTokens
+}
+
+func (c Config) CompactThreshold() float64 {
+	if c.Context.CompactAt <= 0 || c.Context.CompactAt > 1 {
+		return 0.8
+	}
+	return c.Context.CompactAt
+}
+
+func (c Config) KeepRecentMessages() int {
+	if c.Context.KeepRecent > 0 {
+		return c.Context.KeepRecent
+	}
+	return 8
+}
+
+// Price describes optional per-million-token pricing from a profile.
+type Price struct {
+	InputPerMillion  float64
+	OutputPerMillion float64
+	CachedPerMillion float64
+	Known            bool
+	HasCached        bool
+}
+
+func (c Config) PriceFor(model string) Price {
+	for _, profile := range c.Subagents {
+		if profile.Model != model {
+			continue
+		}
+		price := Price{}
+		if profile.InputPerMTok != nil && profile.OutputPerMTok != nil {
+			price.InputPerMillion = *profile.InputPerMTok
+			price.OutputPerMillion = *profile.OutputPerMTok
+			price.Known = true
+		}
+		if profile.CachedPerMTok != nil {
+			price.CachedPerMillion = *profile.CachedPerMTok
+			price.HasCached = true
+		}
+		return price
+	}
+	return Price{}
 }
 
 // PermissionMode returns the configured mode, defaulting to manual.

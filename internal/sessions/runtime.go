@@ -5,12 +5,15 @@ import (
 	"fmt"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/usage"
 )
 
 type Runtime struct {
-	Agent   agent.Runtime
-	Store   *Store
-	Session Metadata
+	Agent        agent.Runtime
+	Store        *Store
+	Session      Metadata
+	Usage        *usage.Tracker
+	SideProvider agent.Provider
 }
 
 func Resume(store *Store, id string, runtime agent.Runtime) (*Runtime, error) {
@@ -24,6 +27,39 @@ func Resume(store *Store, id string, runtime agent.Runtime) (*Runtime, error) {
 
 func (r *Runtime) Run(ctx context.Context, input string) (<-chan agent.Event, <-chan agent.Result) {
 	return r.RunWithSteering(ctx, input, nil)
+}
+
+// Compact manually summarizes the current context into a new replacement
+// context record. The original JSONL records are never removed.
+func (r *Runtime) Compact(ctx context.Context) (agent.CompactionResult, error) {
+	if r.Store == nil {
+		return agent.CompactionResult{}, fmt.Errorf("session store is required")
+	}
+	if r.Agent.Compactor == nil {
+		return agent.CompactionResult{}, fmt.Errorf("compaction is not configured")
+	}
+	session, err := r.Store.Load(r.Session.ID)
+	if err != nil {
+		return agent.CompactionResult{}, err
+	}
+	result, err := r.Agent.Compactor.Compact(ctx, agent.CompactionRequest{
+		SystemPrompt:    r.Agent.SystemPrompt,
+		Messages:        session.Messages,
+		KeepRecent:      r.Agent.KeepRecent,
+		MaxOutputTokens: r.Agent.MaxOutputTokens,
+	})
+	if err != nil {
+		return agent.CompactionResult{}, err
+	}
+	if result.Removed > 0 {
+		if err := r.Store.Append(r.Session.ID, Record{Type: "compaction", Content: result.Summary, Context: result.Context}); err != nil {
+			return agent.CompactionResult{}, err
+		}
+		if r.Agent.InvalidateContext != nil {
+			r.Agent.InvalidateContext()
+		}
+	}
+	return result, nil
 }
 
 func (r *Runtime) RunWithSteering(ctx context.Context, input string, steering <-chan string) (<-chan agent.Event, <-chan agent.Result) {
@@ -84,7 +120,14 @@ func (r *Runtime) RunWithSteering(ctx context.Context, input string, steering <-
 func (r *Runtime) AskSideQuestion(ctx context.Context, snapshot []agent.Message, question string) (<-chan agent.StreamEvent, <-chan error) {
 	messages := append([]agent.Message(nil), snapshot...)
 	messages = append(messages, agent.Message{Role: "user", Content: question})
-	return r.Agent.Provider.Stream(ctx, agent.Request{Model: r.Agent.Model, Effort: r.Agent.Effort, Messages: messages})
+	provider := r.SideProvider
+	if provider == nil {
+		provider = r.Agent.SideProvider
+	}
+	if provider == nil {
+		provider = r.Agent.Provider
+	}
+	return provider.Stream(ctx, agent.Request{Model: r.Agent.Model, Effort: r.Agent.Effort, Messages: messages, MaxOutputTokens: r.Agent.MaxOutputTokens})
 }
 
 func (r *Runtime) persist(event agent.Event) error {
@@ -108,7 +151,10 @@ func (r *Runtime) persist(event agent.Event) error {
 		}
 	case agent.EventSteerAdded:
 		record.Type, record.Content = "steering_message", event.Text
-	case agent.EventPermissionAsked, agent.EventPermissionDone:
+	case agent.EventContextCompacted:
+		record.Type, record.Content, record.Context = "compaction", event.Text, event.Messages
+	case agent.EventPermissionAsked, agent.EventPermissionDone, agent.EventUsage,
+		agent.EventRetry, agent.EventRecovery, agent.EventBudgetPaused:
 		return nil
 	case agent.EventContextSnapshot, agent.EventCompleted:
 		return nil

@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
 )
@@ -34,6 +36,7 @@ type request struct {
 	Tools           []tool        `json:"tools,omitempty"`
 	Stream          bool          `json:"stream"`
 	Usage           usage         `json:"stream_options"`
+	MaxTokens       int           `json:"max_tokens,omitempty"`
 }
 
 type wireMessage struct {
@@ -99,6 +102,12 @@ type chunk struct {
 	Usage *struct {
 		PromptTokens     int `json:"prompt_tokens"`
 		CompletionTokens int `json:"completion_tokens"`
+		PromptDetails    *struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+		CompletionDetails *struct {
+			ReasoningTokens int `json:"reasoning_tokens"`
+		} `json:"completion_tokens_details"`
 	} `json:"usage"`
 }
 
@@ -135,7 +144,7 @@ func (c *Client) stream(ctx context.Context, in agent.Request, emit func(agent.S
 		t.Function.Name, t.Function.Description, t.Function.Parameters = spec.Name, spec.Description, spec.Parameters
 		tools = append(tools, t)
 	}
-	body, err := json.Marshal(request{Model: in.Model, ReasoningEffort: in.Effort, Messages: wireMessages(in.Messages), Tools: tools, Stream: true, Usage: usage{Include: true}})
+	body, err := json.Marshal(request{Model: in.Model, ReasoningEffort: in.Effort, Messages: wireMessages(in.Messages), Tools: tools, Stream: true, Usage: usage{Include: true}, MaxTokens: in.MaxOutputTokens})
 	if err != nil {
 		return err
 	}
@@ -159,7 +168,14 @@ func (c *Client) stream(ctx context.Context, in agent.Request, emit func(agent.S
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		message, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(message)))
+		detail := strings.TrimSpace(string(message))
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("invalid provider credentials (HTTP %d): %s; check the configured API key environment variable", resp.StatusCode, detail)
+		}
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {
+			return &agent.RetryableError{Err: fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, detail), RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
+		}
+		return fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, detail)
 	}
 	limitedBody := &io.LimitedReader{R: resp.Body, N: maxResponse + 1}
 	reader := bufio.NewReaderSize(limitedBody, 32*1024)
@@ -187,7 +203,15 @@ func (c *Client) stream(ctx context.Context, in agent.Request, emit func(agent.S
 			return fmt.Errorf("decode provider stream: %w", err)
 		}
 		if ch.Usage != nil {
-			usageEvent = &agent.Usage{InputTokens: ch.Usage.PromptTokens, OutputTokens: ch.Usage.CompletionTokens}
+			usageEvent = &agent.Usage{InputTokens: ch.Usage.PromptTokens, OutputTokens: ch.Usage.CompletionTokens, Reported: true}
+			if ch.Usage.PromptDetails != nil {
+				usageEvent.CachedTokens = ch.Usage.PromptDetails.CachedTokens
+				usageEvent.CachedKnown = true
+			}
+			if ch.Usage.CompletionDetails != nil {
+				usageEvent.ReasoningTokens = ch.Usage.CompletionDetails.ReasoningTokens
+				usageEvent.ReasoningKnown = true
+			}
 		}
 		if len(ch.Choices) > 1 {
 			return errors.New("provider returned multiple choices; only one is supported")
@@ -310,6 +334,22 @@ func (c *Client) stream(ctx context.Context, in agent.Request, emit func(agent.S
 		}
 	}
 	return emit(agent.StreamEvent{Finish: true})
+}
+
+func retryAfter(value string) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.Atoi(value); err == nil && seconds >= 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		if delay := time.Until(at); delay > 0 {
+			return delay
+		}
+	}
+	return 0
 }
 
 func readLineLimit(reader *bufio.Reader, limit int) (string, error) {

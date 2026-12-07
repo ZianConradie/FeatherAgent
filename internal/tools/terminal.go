@@ -25,12 +25,13 @@ const maxProcessOutput = 4 << 20
 // PlanMode, when set, reports whether commands must run in the read-only
 // Bubblewrap sandbox. BwrapPath is an optional override for tests.
 type TerminalTool struct {
-	WorkDir   string
-	Manager   *ProcessManager
-	Enabled   bool
-	RTK       *rtk.Compressor
-	PlanMode  func() bool
-	BwrapPath string
+	WorkDir    string
+	Manager    *ProcessManager
+	Enabled    bool
+	RTK        *rtk.Compressor
+	PlanMode   func() bool
+	BwrapPath  string
+	TokenCount func(string) int
 }
 
 func (t *TerminalTool) Spec() agent.ToolSpec {
@@ -189,6 +190,14 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 			modelOutput = compression.Output
 		}
 	}
+	rtkOriginalTokens, rtkCompressedTokens, rtkSavedTokens := 0, 0, 0
+	if compression.Applied && t.TokenCount != nil {
+		rtkOriginalTokens = t.TokenCount(output)
+		rtkCompressedTokens = t.TokenCount(modelOutput)
+		if rtkOriginalTokens > rtkCompressedTokens {
+			rtkSavedTokens = rtkOriginalTokens - rtkCompressedTokens
+		}
+	}
 	code := 0
 	if waitErr != nil {
 		var exit *exec.ExitError
@@ -213,6 +222,11 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 		"rtk_compressed_bytes": compression.CompressedBytes,
 		"rtk_error":            compression.Err,
 	}
+	if compression.Applied && t.TokenCount != nil {
+		payloadFields["rtk_original_tokens"] = rtkOriginalTokens
+		payloadFields["rtk_compressed_tokens"] = rtkCompressedTokens
+		payloadFields["rtk_saved_tokens"] = rtkSavedTokens
+	}
 	if plan {
 		payloadFields["sandbox"] = "bwrap"
 	}
@@ -230,6 +244,9 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 	}
 	if t.RTK != nil {
 		result += fmt.Sprintf("rtk_applied: %t\nrtk_filter: %s\nrtk_original_bytes: %d\nrtk_compressed_bytes: %d\n", compression.Applied, compression.Filter, compression.OriginalBytes, compression.CompressedBytes)
+		if compression.Applied && t.TokenCount != nil {
+			result += fmt.Sprintf("rtk_original_tokens: %d\nrtk_compressed_tokens: %d\nrtk_saved_tokens: %d\n", rtkOriginalTokens, rtkCompressedTokens, rtkSavedTokens)
+		}
 	}
 	if truncated {
 		result += "output (first 4 MiB; use process log for complete output):\n"

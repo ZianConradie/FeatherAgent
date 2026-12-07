@@ -64,6 +64,48 @@ func TestCredentialUsesEnvironmentAndRejectsInlineSecretFields(t *testing.T) {
 	}
 }
 
+func TestContextBudgetAndPricingConfiguration(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	dir := filepath.Join(root, "config", "featheragent")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(root, "project")
+	if err := os.MkdirAll(filepath.Join(project, ".featheragent"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	contextConfig := "context:\n  window_tokens: 128000\n  max_output_tokens: 4096\n  compact_at: 0.7\n  keep_recent: 12\nbudget:\n  max_tokens: 50000\n  max_cost_usd: 1.5\nmodels:\n  main: main\nsubagents:\n  main:\n    model: main-model\n    description: Main model\n    context_window: 64000\n    max_output_tokens: 2048\n    input_per_mtok: 1\n    output_per_mtok: 2\n    cached_per_mtok: 0.25\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(contextConfig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ContextWindowFor(cfg.Subagents["main"]) != 64000 || cfg.MaxOutputFor(cfg.Subagents["main"]) != 2048 {
+		t.Fatalf("profile context limits = %+v", cfg.Subagents["main"])
+	}
+	if cfg.ContextWindowFor(Subagent{}) != 128000 || cfg.MaxOutputFor(Subagent{}) != 4096 || cfg.CompactThreshold() != 0.7 || cfg.KeepRecentMessages() != 12 {
+		t.Fatalf("context fallbacks = %+v", cfg.Context)
+	}
+	if cfg.Budget.MaxTokens != 50000 || cfg.Budget.MaxCostUSD != 1.5 {
+		t.Fatalf("budget = %+v", cfg.Budget)
+	}
+	price := cfg.PriceFor("main-model")
+	if !price.Known || !price.HasCached || price.CachedPerMillion != 0.25 {
+		t.Fatalf("price = %+v", price)
+	}
+
+	bad := "context:\n  compact_at: 1.5\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(bad), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(project); err == nil {
+		t.Fatal("invalid compact_at was accepted")
+	}
+}
+
 func TestLoadPromptCombinesOptionalGlobalFiles(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", root)

@@ -2,7 +2,7 @@ package tui
 
 import "strings"
 
-var slashCommands = []string{"/btw ", "/cancel", "/help", "/permissions ", "/quit", "/steer "}
+var slashCommands = []string{"/btw ", "/cancel", "/compact", "/help", "/permissions ", "/quit", "/steer ", "/usage"}
 
 func commandMatches(prefix string) []string {
 	var matches []string

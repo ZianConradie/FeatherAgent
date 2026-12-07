@@ -74,6 +74,30 @@ func TestTerminalRTKCompressionKeepsFullOutput(t *testing.T) {
 	}
 }
 
+// TestTerminalRTKReportsTokenSavings verifies savings use token counts rather
+// than byte lengths.
+func TestTerminalRTKReportsTokenSavings(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHELL", "/bin/sh")
+	manager := NewProcessManager()
+	t.Cleanup(func() { _ = manager.Close() })
+	raw := strings.Repeat("raw-output-", 20)
+	command := "printf '" + raw + "\\n'"
+	arguments, _ := json.Marshal(map[string]any{"command": command})
+	tool := &TerminalTool{
+		WorkDir: root, Manager: manager, Enabled: true,
+		RTK:        &rtk.Compressor{Path: fakeRTK(t, `printf 'COMPRESSED'`), Timeout: time.Second},
+		TokenCount: func(value string) int { return len(value) },
+	}
+	out, err := tool.Execute(context.Background(), arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "rtk_original_tokens: "+strconv.Itoa(len(raw)+1)) || !strings.Contains(out, "rtk_saved_tokens: "+strconv.Itoa(len(raw)+1-len("COMPRESSED"))) {
+		t.Fatalf("token savings missing from %q", out)
+	}
+}
+
 // TestTerminalRTKFallbackKeepsRawOutput verifies graceful fallback when the
 // companion is unavailable or fails.
 func TestTerminalRTKFallbackKeepsRawOutput(t *testing.T) {

@@ -69,12 +69,18 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 	if !emit(Event{Type: EventStarted}) {
 		return "", ctx.Err()
 	}
+	if r.Budget != nil {
+		r.Budget.BeginTurn()
+	}
 	messages := append([]Message(nil), r.History...)
-	if r.SystemPrompt != "" {
+	// A compacted context can already begin with the system prompt. Avoid
+	// duplicating it when the same prompt is assembled again.
+	if r.SystemPrompt != "" && (len(messages) == 0 || messages[0].Role != "system" || messages[0].Content != r.SystemPrompt) {
 		messages = append([]Message{{Role: "system", Content: r.SystemPrompt}}, messages...)
 	}
 	messages = append(messages, Message{Role: "user", Content: input})
 	steer := steering
+	loopCounts := map[string]int{}
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -101,39 +107,12 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 		if !emit(Event{Type: EventContextSnapshot, Messages: snapshot}) {
 			return "", ctx.Err()
 		}
-		stream, errorsOut := r.Provider.Stream(ctx, Request{Model: r.Model, Effort: r.Effort, Messages: messages, Tools: registry.Specs()})
 		var response string
 		var calls []ToolCall
-		finishSeen := false
-		for stream != nil || errorsOut != nil {
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case event, ok := <-stream:
-				if !ok {
-					stream = nil
-					continue
-				}
-				if event.TextDelta != "" {
-					response += event.TextDelta
-					if !emit(Event{Type: EventTextDelta, Text: event.TextDelta}) {
-						return "", ctx.Err()
-					}
-				}
-				if event.ToolCall != nil {
-					calls = append(calls, *event.ToolCall)
-				}
-				finishSeen = finishSeen || event.Finish
-			case err, ok := <-errorsOut:
-				if !ok {
-					errorsOut = nil
-				} else if err != nil {
-					return "", err
-				}
-			}
-		}
-		if !finishSeen {
-			return "", errors.New("provider stream ended without a completed response")
+		var err error
+		messages, response, calls, err = r.complete(ctx, messages, registry.Specs(), emit)
+		if err != nil {
+			return "", err
 		}
 		if len(calls) == 0 {
 			messages = append(messages, Message{Role: "assistant", Content: response})
@@ -153,6 +132,17 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 			return "", ctx.Err()
 		}
 		messages = append(messages, Message{Role: "assistant", Content: response, ToolCalls: calls})
+		for _, call := range calls {
+			signature := call.Name + "\x00" + string(call.Arguments)
+			loopCounts[signature]++
+		}
+		for signature, count := range loopCounts {
+			if count > 3 {
+				data, _ := json.Marshal(map[string]any{"signature": signature, "count": count})
+				emit(Event{Type: EventRecovery, Text: "repeated identical tool calls detected; stopping before executing another", Data: data})
+				return "", fmt.Errorf("repeated identical tool call %q more than three times", signature)
+			}
+		}
 		toolMessages := make([]Message, 0, len(calls))
 		for i, call := range calls {
 			if err := ctx.Err(); err != nil {
@@ -209,6 +199,7 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 					}
 					if eventTool, ok := tool.(EventTool); ok {
 						output, toolErr = eventTool.ExecuteWithEvents(ctx, call.Arguments, func(toolEvent ToolEvent) bool {
+							r.recordToolUsage(toolEvent)
 							return emit(Event{Type: toolEvent.Type, Call: &callCopy, ToolName: call.Name, Output: toolEvent.Output, Stream: toolEvent.Stream, Data: toolEvent.Data})
 						})
 					} else {
