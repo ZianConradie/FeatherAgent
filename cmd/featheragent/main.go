@@ -16,6 +16,7 @@ import (
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/providers/openai"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/tools"
 )
 
 type demoTool struct{}
@@ -33,24 +34,40 @@ func (demoTool) Execute(_ context.Context, args json.RawMessage) (string, error)
 	return input.Message, nil
 }
 
-type mockProvider struct{}
+type mockProvider struct{ tools []agent.ToolSpec }
 
 func (m *mockProvider) Stream(_ context.Context, request agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	if len(m.tools) != 0 {
+		request.Tools = m.tools
+	}
 	out := make(chan agent.StreamEvent, 2)
 	errs := make(chan error)
-	toolWasCalled := false
 	lastUser := ""
+	toolWasCalled := false
 	for _, message := range request.Messages {
 		if message.Role == "user" {
 			lastUser = message.Content
 		}
-		for _, call := range message.ToolCalls {
-			toolWasCalled = toolWasCalled || call.ID == "demo-1"
+		if len(message.ToolCalls) > 0 {
+			toolWasCalled = true
+		}
+		if message.Role == "tool" {
+			toolWasCalled = true
 		}
 	}
-	if len(request.Messages) == 1 && lastUser == "Run the harmless demo tool" {
-		call := agent.ToolCall{ID: "demo-1", Name: "echo", Arguments: json.RawMessage(`{"message":"hello from mock tool"}`)}
-		out <- agent.StreamEvent{ToolCall: &call}
+	if lastUser == "Run the harmless demo tool" && !toolWasCalled {
+		found := false
+		for _, spec := range request.Tools {
+			if spec.Name == "echo" {
+				found = true
+			}
+		}
+		if found {
+			call := agent.ToolCall{ID: "demo-1", Name: "echo", Arguments: json.RawMessage(`{"message":"hello from mock tool"}`)}
+			out <- agent.StreamEvent{ToolCall: &call}
+		} else {
+			out <- agent.StreamEvent{TextDelta: "FeatherAgent mock runtime ready."}
+		}
 	} else {
 		out <- agent.StreamEvent{TextDelta: "FeatherAgent mock run complete."}
 	}
@@ -159,20 +176,52 @@ func resolveArgs(args []string) (workingDir, input string) {
 	return "", strings.TrimSpace(strings.Join(args, " "))
 }
 
-func mockRuntime() agent.Runtime {
-	registry, _ := agent.NewRegistry(demoTool{})
-	return agent.Runtime{Provider: &mockProvider{}, Registry: registry, Model: "mock"}
+func mockRuntime(workingDir string) (agent.Runtime, error) {
+	registry, _, manager, err := tools.NewSystemRegistry(workingDir)
+	if err != nil {
+		return agent.Runtime{}, err
+	}
+	all := []agent.Tool{demoTool{}}
+	for _, name := range []string{"terminal", "process", "read_file", "edit_file", "write_file"} {
+		tool, ok := registry.Get(name)
+		if !ok {
+			return agent.Runtime{}, fmt.Errorf("missing system tool %q", name)
+		}
+		all = append(all, tool)
+	}
+	registry, err = agent.NewRegistry(all...)
+	if err != nil {
+		return agent.Runtime{}, err
+	}
+	demoRegistry, err := agent.NewRegistry(demoTool{})
+	if err != nil {
+		return agent.Runtime{}, err
+	}
+	provider := &mockProvider{tools: demoRegistry.Specs()}
+	return agent.Runtime{Provider: provider, Registry: registry, Model: "mock", Close: manager.Close}, nil
 }
 
 func loadRuntime(workingDir string, live bool) (agent.Runtime, error) {
-	runtime := mockRuntime()
+	var runtime agent.Runtime
+	var err error
 	if live {
-		var err error
 		runtime, err = configuredRuntime(workingDir)
 		if err != nil {
 			return agent.Runtime{}, err
 		}
+		registry, _, manager, err := tools.NewSystemRegistry(workingDir)
+		if err != nil {
+			return agent.Runtime{}, err
+		}
+		runtime.Registry = registry
+		runtime.Close = manager.Close
+	} else {
+		runtime, err = mockRuntime(workingDir)
+		if err != nil {
+			return agent.Runtime{}, err
+		}
 	}
+
 	prompt, err := config.LoadPrompt()
 	if err != nil {
 		return agent.Runtime{}, err
@@ -206,6 +255,9 @@ func configuredRuntime(workingDir string) (agent.Runtime, error) {
 }
 
 func execute(stdout, stderr io.Writer, runtime *sessions.Runtime, input string) error {
+	if runtime.Agent.Close != nil {
+		defer runtime.Agent.Close()
+	}
 	events, results := runtime.Run(context.Background(), input)
 	for event := range events {
 		switch event.Type {

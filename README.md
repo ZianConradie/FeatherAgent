@@ -4,15 +4,15 @@
 
 A token-efficient, modular AI coding agent with a Hyprland-inspired tiling terminal interface. Inspired by the lightweight experience of [Claude Code](https://github.com/anthropics/claude-code), the capabilities of [Hermes Agent](https://github.com/NousResearch/hermes-agent), and the dynamic tiling of [Hyprland](https://github.com/hyprwm/Hyprland).
 
-> **Status: Planning / pre-alpha.** Milestone 1 provides a small Go runtime, an OpenAI-compatible streaming provider, and a mock-only terminal client. Arch Linux remains the initial target.
+> **Status: Pre-alpha.** Milestones 1–3 provide the Go runtime, configuration and sessions, and verified local file/process tools. Terminal execution remains disabled by default until Milestone 5 permissions; roadmap features are marked below.
 
 ## At a glance
 
-- **Token efficiency first:** RTK-based output compression, reactive context compaction, on-demand tools and skills, detailed usage analytics.
-- **A terminal that feels like a desktop:** Fullscreen TUI, automatic tiling, live tool output, code viewers, diffs and nested subagent clients.
-- **Modular by design:** Go runtime independent of the interface, interchangeable model providers and lazy-loaded MCP integrations.
-- **Flexible agents:** User-defined subagent profiles, independent contexts, bidirectional messaging and configurable internal models.
-- **Local-first application state:** YAML settings, JSONL sessions, Markdown memory and skills. Model requests may use remote API providers.
+- **Roadmap — token efficiency:** RTK output compression, context compaction, on-demand tools and skills, and usage analytics.
+- **Roadmap — terminal desktop:** Fullscreen TUI, automatic tiling, live tool output, code viewers, diffs and nested subagent clients.
+- **Implemented foundation:** Go runtime, OpenAI-compatible provider, YAML configuration and JSONL sessions.
+- **Roadmap — flexible agents:** User-defined subagents, independent contexts, bidirectional messaging and configurable internal models.
+- **Implemented state:** Local configuration and JSONL sessions; memory and skills remain planned. Model requests may use remote API providers.
 
 ## Development TODOs
 
@@ -32,10 +32,12 @@ Milestone 1 provides an independently runnable Go runtime, OpenAI-compatible str
 - [x] Add plain-text core prompt and global `SOUL.md` loading.
 
 ### Milestone 3 — Terminal and file tools
-- [ ] Implement `terminal` and `process`, including cancellation, service detection and process ownership.
-- [ ] Implement `read_file`, pagination, output budgets and context-aware deduplication.
-- [ ] Implement `edit_file` and `write_file`, exact matching, stale-state checks, shared locks and atomic writes.
-- [ ] Verify file and process behavior in controlled local tests; enforce appropriate execution protections before general use.
+- [x] Implement `terminal` and `process`, including cancellation, a service-classification interface and process ownership.
+- [x] Implement `read_file`, pagination, output budgets and context-generation invalidation for deduplication.
+- [x] Implement `edit_file` and `write_file`, exact matching, stale-state checks, shared locks and atomic writes.
+- [x] Verify file and process behavior in controlled local tests; keep terminal execution disabled by default until permissions exist.
+
+Milestone 3 passed `go test ./...`, `go test -race ./...`, `go vet ./...` and mock CLI smoke tests. Terminal commands remain disabled by default until Milestone 5 permissions; tests explicitly enable them. Full process output is retained in a temporary disk spool, while inline/model-facing output is capped at 4 MiB. `process` supports bounded byte and line retrieval; spools are removed when the owning manager closes. Service classification uses a typed interface; model-based detection is deferred. `FileSystem.InvalidateReads` advances the deduplication generation; automatic compaction integration is deferred to Milestone 6.
 
 ### Milestone 4 — Fullscreen tiling TUI
 - [ ] Implement chat, input, streamed Markdown, keyboard/mouse navigation and status area.
@@ -93,7 +95,7 @@ Milestone 1 provides an independently runnable Go runtime, OpenAI-compatible str
 
 ## Technical design
 
-The following sections preserve the detailed implementation plan, including tool schemas, UI rules and open decisions. They are the reference for future development.
+The following sections preserve roadmap designs and open decisions. They describe intended behavior, not shipped functionality unless the Milestone status above says otherwise.
 
 ### 1. Vision and priorities
 
@@ -290,9 +292,9 @@ Feels like a normal desktop GUI inside the terminal. Mouse support, keyboard nav
 
 Management commands open TUI overlays. Installed skills can be invoked as slash commands (e.g. `/grilling`); the exact collision policy with built-ins is open. No `/prompt` command; use the plain-text file directly.
 
-### 7. System tools (15)
+### 7. Proposed system tool catalog
 
-System tool names, descriptions and usage guidance are available on every request. User-level integrations appear in a lightweight directory and are expanded on demand. No dedicated `search` tool: use terminal commands such as grep, rg and find. No dedicated Git, package-manager, Python or build tool. The following contracts describe model-visible parameters, not internal ownership/session/authorization fields.
+This is the proposed tool catalog, not the current registry. Milestone 3 implements `terminal`, `process`, `read_file`, `edit_file` and `write_file`; terminal execution is disabled by default. Other tools and the interface behaviors below remain roadmap items.
 
 #### 1. `terminal`
 
@@ -303,7 +305,7 @@ System tool names, descriptions and usage guidance are available on every reques
 | workdir | string | session working directory |
 | pty | boolean | false |
 
-Stateless per-invocation working directory, configured shell, cancellation and permission checks. No model-supplied description, pane_timeout or background flag. If timeout exceeds 600 seconds, use the service-check model to classify whether the command is a service; background detected services, otherwise execute normally in foreground. Capture output, compress through RTK and apply output budget. Return output, exit code, duration, truncation/reference information; background execution returns running status and process ID. Full authorized output remains available to UI and retrieval.
+Current Milestone 3 behavior uses the configured shell, supports cancellation/timeouts, and returns output metadata. Calls require explicit `Enabled: true`; a positive `ServiceClassifier` result backgrounds commands over 600 seconds. Full output stays in a disk spool until manager cleanup; model-facing output is capped at 4 MiB. Model-based service detection, RTK compression, permission checks and the TUI pane below remain planned.
 
 **Pane:** Read-only terminal emulator, ANSI colors, live scrollable output, command and cwd, running/completed/failed status, duration/exit code, visibility expiration. No interactive typing into ordinary terminal pane; process input is handled separately.
 
@@ -318,7 +320,7 @@ Stateless per-invocation working directory, configured shell, cancellation and p
 | offset | integer | optional |
 | limit | integer | 200 log lines |
 
-Actions: `list` (background processes), `poll` (status and new output), `log` (paged output), `wait` (until exit or timeout, with partial output), `write` (raw stdin), `submit` (stdin plus Enter), `close` (EOF), `kill` (terminate), `handoff` (transfer subagent-owned process to parent; data describes purpose). Support unique ID prefixes. Ownership, output limits, completion/error notification and duplicate-notification suppression are internal. Retain completed results for inspection at least within the owning session. Clean up subagent-owned processes unless handed off.
+Roadmap intent: the listed actions and ownership behavior. Milestone 3 implements all listed actions, unique ID prefixes, process-manager ownership, parent handoff and cleanup. Completed output remains available until the owning manager closes; cleanup removes its spool.
 
 **Pane:** None.
 
@@ -330,7 +332,7 @@ Actions: `list` (background processes), `poll` (status and new output), `log` (p
 | offset | integer | 1 |
 | limit | integer | 500 lines |
 
-Absolute/relative paths, line numbers, negative offsets for tail reads, total lines and file size, truncation and next_offset. Character/token caps apply to formatted output. Deduplicate unchanged identical regions only when the content remains in active context; warn on third consecutive identical read and block the fourth if still applicable. Compaction or file changes invalidate stale dedup entries. Reject unsupported binaries, devices, FIFOs, sockets and unsafe special paths. Protect sensitive credentials/internal files; identify unresolved Git conflict markers. Vision-supported image input where available. Document extraction deferred.
+Absolute/relative paths, line numbers, negative offsets for tail reads, total lines and file size, truncation and next_offset. Character/token caps apply to formatted output. Deduplicate unchanged identical regions only when the content remains in active context; warn on third consecutive identical read and block the fourth if still applicable. File changes invalidate stale dedup entries. `FileSystem.InvalidateReads` provides explicit context-generation invalidation; automatic compaction integration is deferred. Reject unsupported binaries, devices, FIFOs, sockets and unsafe special paths. Protect sensitive credentials/internal files; identify unresolved Git conflict markers. Vision-supported image input where available. Document extraction deferred.
 
 **Pane:** Read-only code editor, language highlighting, line numbers, horizontal/vertical scrolling, requested section; image preview where terminal supports it.
 

@@ -1,0 +1,142 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/featheragent/featheragent/internal/agent"
+)
+
+type fixedServiceDetector bool
+
+func (d fixedServiceDetector) ClassifyService(context.Context, string, string) (bool, error) {
+	return bool(d), nil
+}
+
+func TestTerminalRunsAndStreamsHarmlessCommand(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHELL", "/bin/sh")
+	manager := NewProcessManager()
+	t.Cleanup(func() { _ = manager.Close() })
+	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
+	var events []string
+	out, err := tool.ExecuteWithEvents(context.Background(), json.RawMessage(`{"command":"printf 'hello\\n'; printf 'bad' >&2"}`), func(e agent.ToolEvent) bool { events = append(events, string(e.Type)+":"+e.Stream); return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "exit_code: 0") || !strings.Contains(out, "hello") || !strings.Contains(out, "bad") {
+		t.Fatalf("terminal output = %q", out)
+	}
+	if !strings.Contains(out, "output_file:") {
+		t.Fatalf("output spool path missing: %q", out)
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) < 2 {
+		t.Fatalf("events = %v", events)
+	}
+}
+
+func TestTerminalCancellationAndBackgroundProcessActions(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHELL", "/bin/sh")
+	manager := NewProcessManager()
+	t.Cleanup(func() { _ = manager.Close() })
+	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	_, err := tool.Execute(ctx, json.RawMessage(`{"command":"sleep 5","timeout":10}`))
+	if err == nil {
+		t.Fatal("cancelled command succeeded")
+	}
+	tool.Enabled = true
+	id, err := tool.startBackground(context.Background(), "printf 'first\\n'; sleep 0.05; printf 'last\\n'", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	process := &ProcessTool{Manager: tool.Manager}
+	t.Cleanup(func() {
+		killArgs, _ := json.Marshal(map[string]any{"action": "kill", "process_id": id})
+		_, _ = process.Execute(context.Background(), killArgs)
+	})
+	waitArgs, _ := json.Marshal(map[string]any{"action": "wait", "process_id": id, "timeout": 2})
+	out, err := process.Execute(context.Background(), waitArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "completed") {
+		t.Fatalf("wait result = %q", out)
+	}
+	logArgs, _ := json.Marshal(map[string]any{"action": "log", "process_id": id, "offset": 0, "limit": 1})
+	out, err = process.Execute(context.Background(), logArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "first") || !strings.Contains(out, "truncated: true") {
+		t.Fatalf("first log page = %q", out)
+	}
+	args, _ := json.Marshal(map[string]any{"action": "write", "process_id": id, "data": "x"})
+	if _, err := process.Execute(context.Background(), args); err == nil {
+		t.Fatal("write to closed process stdin succeeded")
+	}
+}
+
+func TestConcurrentProcessStdinWriteAndClose(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHELL", "/bin/sh")
+	manager := NewProcessManager()
+	t.Cleanup(func() { _ = manager.Close() })
+	terminal := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
+	id, err := terminal.startBackground(context.Background(), "cat >/dev/null", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := &ProcessTool{Manager: manager}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, action := range []string{"write", "close"} {
+		action := action
+		go func() {
+			<-start
+			args, _ := json.Marshal(map[string]any{"action": action, "process_id": id, "data": "safe"})
+			_, err := tool.Execute(context.Background(), args)
+			results <- err
+		}()
+	}
+	close(start)
+	for i := 0; i < 2; i++ {
+		<-results
+	}
+	waitArgs, _ := json.Marshal(map[string]any{"action": "wait", "process_id": id, "timeout": 2})
+	if _, err := tool.Execute(context.Background(), waitArgs); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLongTerminalServiceDetection(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHELL", "/bin/sh")
+	manager := NewProcessManager()
+	t.Cleanup(func() { _ = manager.Close() })
+	manager.Classifier = fixedServiceDetector(true)
+	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
+	out, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"sleep 5","timeout":601}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "process_id:") {
+		t.Fatalf("background result = %q", out)
+	}
+	id := strings.TrimSpace(strings.TrimPrefix(out, "status: running\nprocess_id: "))
+	process := &ProcessTool{Manager: manager}
+	t.Cleanup(func() {
+		killArgs, _ := json.Marshal(map[string]any{"action": "kill", "process_id": id})
+		_, _ = process.Execute(context.Background(), killArgs)
+		waitArgs, _ := json.Marshal(map[string]any{"action": "wait", "process_id": id, "timeout": 2})
+		_, _ = process.Execute(context.Background(), waitArgs)
+	})
+}

@@ -67,7 +67,14 @@ func TestMockCLIListAndResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Messages[len(loaded.Messages)-1].Content != "continue" {
+	found := false
+	for _, message := range loaded.Messages {
+		if message.Role == "user" && message.Content == "continue" {
+			found = true
+			break
+		}
+	}
+	if !found {
 		t.Fatalf("resumed message was not persisted: %+v", loaded.Messages)
 	}
 }

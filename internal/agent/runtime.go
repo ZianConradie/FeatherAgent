@@ -143,7 +143,13 @@ func (r *Runtime) run(ctx context.Context, input string, emit func(Event) bool) 
 					messages = append(messages, toolMessages...)
 					return "", ctx.Err()
 				}
-				output, toolErr = tool.Execute(ctx, call.Arguments)
+				if eventTool, ok := tool.(EventTool); ok {
+					output, toolErr = eventTool.ExecuteWithEvents(ctx, call.Arguments, func(toolEvent ToolEvent) bool {
+						return emit(Event{Type: toolEvent.Type, Call: &callCopy, ToolName: call.Name, Output: toolEvent.Output, Stream: toolEvent.Stream, Data: toolEvent.Data})
+					})
+				} else {
+					output, toolErr = tool.Execute(ctx, call.Arguments)
+				}
 			}
 			if ctx.Err() != nil {
 				for _, remaining := range calls[i:] {

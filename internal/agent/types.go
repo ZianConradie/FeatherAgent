@@ -57,15 +57,19 @@ type Tool interface {
 type EventType string
 
 const (
-	EventStarted       EventType = "agent.started"
-	EventTextDelta     EventType = "agent.message.delta"
-	EventToolCalls     EventType = "agent.tool_calls"
-	EventToolStarted   EventType = "tool.started"
-	EventToolCompleted EventType = "tool.completed"
-	EventToolFailed    EventType = "tool.failed"
-	EventCompleted     EventType = "agent.completed"
-	EventCancelled     EventType = "agent.cancelled"
-	EventFailed        EventType = "agent.failed"
+	EventStarted         EventType = "agent.started"
+	EventTextDelta       EventType = "agent.message.delta"
+	EventToolCalls       EventType = "agent.tool_calls"
+	EventToolStarted     EventType = "tool.started"
+	EventToolOutput      EventType = "tool.output.delta"
+	EventToolArtifact    EventType = "tool.artifact"
+	EventToolCompleted   EventType = "tool.completed"
+	EventToolFailed      EventType = "tool.failed"
+	EventProcessComplete EventType = "process.completed"
+	EventProcessFailed   EventType = "process.failed"
+	EventCompleted       EventType = "agent.completed"
+	EventCancelled       EventType = "agent.cancelled"
+	EventFailed          EventType = "agent.failed"
 )
 
 type Event struct {
@@ -75,7 +79,20 @@ type Event struct {
 	Calls    []ToolCall
 	ToolName string
 	Output   string
+	Stream   string
+	Data     json.RawMessage
 	Err      error
+}
+
+type ToolEvent struct {
+	Type   EventType
+	Output string
+	Stream string
+	Data   json.RawMessage
+}
+
+type EventTool interface {
+	ExecuteWithEvents(context.Context, json.RawMessage, func(ToolEvent) bool) (string, error)
 }
 
 type Result struct {
@@ -102,6 +119,7 @@ type Runtime struct {
 	Effort       string
 	SystemPrompt string
 	History      []Message
+	Close        func() error
 }
 
 type Registry struct{ tools map[string]Tool }

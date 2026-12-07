@@ -1,0 +1,146 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestFileToolsReadEditWriteBaselines(t *testing.T) {
+	root := t.TempDir()
+	fs, err := NewFileSystem(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, edit, write := &ReadFileTool{FS: fs}, &EditFileTool{FS: fs}, &WriteFileTool{FS: fs}
+	path := filepath.Join(root, "note.txt")
+	if err := os.WriteFile(path, []byte("alpha\nbeta\nalpha\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read.Execute(context.Background(), json.RawMessage(`{"path":"note.txt","offset":2,"limit":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := edit.Execute(context.Background(), json.RawMessage(`{"path":"note.txt","old_string":"beta","new_string":"BETA"}`)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "alpha\nBETA\nalpha\n" {
+		t.Fatalf("edited content = %q", data)
+	}
+	if _, err := read.Execute(context.Background(), json.RawMessage(`{"path":"note.txt"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := write.Execute(context.Background(), json.RawMessage(`{"path":"note.txt","content":"replacement\n"}`)); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "replacement\n" {
+		t.Fatalf("written content = %q", data)
+	}
+}
+
+func TestFileToolsRejectUnsafeAndStaleWrites(t *testing.T) {
+	root := t.TempDir()
+	fs, err := NewFileSystem(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, edit, write := &ReadFileTool{FS: fs}, &EditFileTool{FS: fs}, &WriteFileTool{FS: fs}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("TOKEN=secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read.Execute(context.Background(), json.RawMessage(`{"path":".env"}`)); err == nil {
+		t.Fatal("read_file exposed .env")
+	}
+	path := filepath.Join(root, "stale.txt")
+	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read.Execute(context.Background(), json.RawMessage(`{"path":"stale.txt"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("external change"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := write.Execute(context.Background(), json.RawMessage(`{"path":"stale.txt","content":"overwrite"}`)); err == nil {
+		t.Fatal("stale overwrite succeeded")
+	}
+	if _, err := edit.Execute(context.Background(), json.RawMessage(`{"path":"stale.txt","old_string":"old","new_string":"new"}`)); err == nil {
+		t.Fatal("stale edit succeeded")
+	}
+	if _, err := write.Execute(context.Background(), json.RawMessage(`{"path":"new.txt","content":"1 | looks numbered"}`)); err == nil {
+		t.Fatal("line-numbered input accepted")
+	}
+}
+
+func TestReadFileTailDedupAndOutputLimit(t *testing.T) {
+	root := t.TempDir()
+	fs, err := NewFileSystem(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs.MaxOutputBytes = 48
+	path := filepath.Join(root, "many.txt")
+	if err := os.WriteFile(path, []byte("one\ntwo\nthree\nfour\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tool := &ReadFileTool{FS: fs}
+	args := json.RawMessage(`{"path":"many.txt","offset":-2,"limit":2}`)
+	out, err := tool.Execute(context.Background(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "3 | three") || !strings.Contains(out, "4 | four") {
+		t.Fatalf("tail output = %q", out)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := tool.Execute(context.Background(), args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err = tool.Execute(context.Background(), args)
+	if err == nil || !strings.Contains(err.Error(), "fourth identical") {
+		t.Fatalf("fourth read = %q, %v", out, err)
+	}
+}
+
+func TestReadDedupInvalidatesOnContextGeneration(t *testing.T) {
+	root := t.TempDir()
+	fs, err := NewFileSystem(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "context.txt")
+	if err := os.WriteFile(path, []byte("one\\ntwo\\nthree\\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tool := &ReadFileTool{FS: fs}
+	args := json.RawMessage(`{"path":"context.txt"}`)
+	for i := 0; i < 3; i++ {
+		if _, err := tool.Execute(context.Background(), args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tool.Execute(context.Background(), args); err == nil {
+		t.Fatal("fourth unchanged read was not blocked")
+	}
+	before := fs.ContextGeneration()
+	if got := fs.InvalidateReads(); got != before+1 {
+		t.Fatalf("invalidation generation = %d, want %d", got, before+1)
+	}
+	if got := fs.ContextGeneration(); got != before+1 {
+		t.Fatalf("context generation = %d, want %d", got, before+1)
+	}
+	if out, err := tool.Execute(context.Background(), args); err != nil || !strings.Contains(out, "one") {
+		t.Fatalf("read after invalidation = %q, %v", out, err)
+	}
+}
