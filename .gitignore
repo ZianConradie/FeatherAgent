@@ -1,2 +1,39 @@
 # RTK fork build output
 integrations/rtk/**/target/
+
+# DDGS integration virtual environment and Python caches
+integrations/ddgs/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+
+# Credentials and local environment files
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+.netrc
+.npmrc
+.pypirc
+credentials.json
+secrets.json
+id_rsa
+id_ed25519
+
+# Local FeatherAgent memory, todo and session/usage data
+.featheragent/MEMORY.md
+.featheragent/todos.json
+.featheragent/sessions/
+.featheragent/usage/
+**/.config/featheragent/sessions/
+**/.config/featheragent/usage/
+
+# Compiled artifacts and test/build output
+/featheragent
+/featheragent.exe
+*.test
+*.out
+/dist/
+/build/

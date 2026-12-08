@@ -216,7 +216,8 @@ func boolInt(value bool) int {
 func toolLabel(tool string) string {
 	labels := map[string]string{
 		"read_file": "READ FILE", "edit_file": "EDIT FILE", "write_file": "WRITE FILE",
-		"ask_user": "ASK USER", "todo": "TODO",
+		"ask_user": "ASK USER", "todo": "TODO", "web_search": "WEB SEARCH",
+		"web_fetch": "WEB FETCH", "memory": "MEMORY", "skill": "SKILL",
 	}
 	if label, ok := labels[tool]; ok {
 		return label
@@ -286,7 +287,7 @@ func paneFooter(p *Pane, now time.Time, timeout time.Duration, width int) string
 		parts = append(parts, fmt.Sprintf("+%d/-%d", added, removed))
 	}
 	remainingText := ""
-	if timeout > 0 && !p.VisibleAt.IsZero() {
+	if !p.Persistent && timeout > 0 && !p.VisibleAt.IsZero() {
 		remaining := p.VisibleAt.Add(timeout).Sub(now)
 		if remaining < 0 {
 			remaining = 0
@@ -319,7 +320,7 @@ func paneBody(p *Pane, width, height, offset int) string {
 func paneBodyAt(p *Pane, width, height, offset, horizontalOffset int) string {
 	content := expandTabs(p.Content)
 	switch p.Kind {
-	case "chat":
+	case "chat", "markdown":
 		rendered, err := glamour.Render(content, "dark")
 		if err != nil {
 			rendered = content
@@ -343,7 +344,7 @@ func paneBodyAt(p *Pane, width, height, offset, horizontalOffset int) string {
 func paneBodySource(p *Pane, width int) []bodyRow {
 	content := expandTabs(p.Content)
 	switch p.Kind {
-	case "chat":
+	case "chat", "markdown":
 		rendered, err := glamour.Render(content, "dark")
 		if err != nil {
 			rendered = content

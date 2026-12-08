@@ -89,6 +89,8 @@ const (
 	EventRetry            EventType = "agent.retry"
 	EventRecovery         EventType = "agent.recovery"
 	EventBudgetPaused     EventType = "budget.paused"
+	EventTodoUpdated      EventType = "todo.updated"
+	EventClarification    EventType = "clarification.requested"
 	EventPermissionAsked  EventType = "permission.requested"
 	EventPermissionDone   EventType = "permission.resolved"
 )

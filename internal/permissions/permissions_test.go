@@ -68,6 +68,12 @@ func TestPlanModeAllowsReadsAndBlocksSideEffects(t *testing.T) {
 		request("session_search", `{"query":"needle","scope":"current"}`),
 		request("process", `{"action":"list"}`),
 		request("process", `{"action":"log","process_id":"p-1"}`),
+		request("web_search", `{"query":"public docs"}`),
+		request("web_fetch", `{"url":"https://example.com"}`),
+		request("memory", `{"action":"read"}`),
+		request("skill", `{"action":"read","name":"review"}`),
+		request("todo", `{}`),
+		request("ask_user", `{"questions":[{"question":"Continue?"}]}`),
 	}
 	for _, req := range allowed {
 		if decision := authorize(t, manager, req); !decision.Allowed {
@@ -83,6 +89,12 @@ func TestPlanModeAllowsReadsAndBlocksSideEffects(t *testing.T) {
 		request("write_file", `{"path":"a","content":"b"}`),
 		request("edit_file", `{"path":"a","old_string":"x","new_string":"y"}`),
 		request("process", `{"action":"kill","process_id":"p-1"}`),
+		request("memory", `{"action":"write","content":"change"}`),
+		request("memory", `{"action":"append","content":"change"}`),
+		request("todo", `{"todos":[{"content":"change","status":"pending"}]}`),
+		request("skill", `{"action":"create","name":"new-skill","content":"content"}`),
+		request("skill", `{"action":"update","name":"review","content":"content"}`),
+		request("skill", `{"action":"delete","name":"review"}`),
 		// Shell composition and indirect access must not reach the shell.
 		request("terminal", `{"command":"ls; touch escaped"}`),
 		request("terminal", `{"command":"cat file > copy"}`),

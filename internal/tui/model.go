@@ -13,8 +13,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/skills"
 	"github.com/featheragent/featheragent/internal/tui/layout"
 	"github.com/featheragent/featheragent/internal/usage"
 )
@@ -60,6 +62,13 @@ type Model struct {
 	permissions   *permissions.Manager
 	approval      *permissions.Approval
 
+	clarifications *interaction.Broker
+	skills         *skills.Manager
+	clarification  *interaction.Request
+	clarIndex      int
+	clarAnswers    []string
+	pendingURL     string
+
 	// Mouse, selection and scrolling state.
 	reassembler     sequenceReassembler // rejoins escape sequences split across reads
 	inputBlockY     int                 // screen row of the chat input's top border
@@ -90,6 +99,9 @@ func New(runtime *sessions.Runtime) *Model {
 		if manager, ok := runtime.Agent.Authorizer.(*permissions.Manager); ok {
 			model.permissions = manager
 		}
+		model.clarifications = runtime.Clarifications
+		model.skills = runtime.Skills
+		model.restoreTodo()
 	}
 	return model
 }
@@ -123,9 +135,9 @@ func (m *Model) Init() tea.Cmd {
 	if m.initialPrompt != "" {
 		prompt := m.initialPrompt
 		m.initialPrompt = ""
-		return tea.Batch(tickCmd(), m.waitApproval(), m.startTurn(prompt))
+		return tea.Batch(tickCmd(), m.waitApproval(), m.waitClarification(), m.startTurn(prompt))
 	}
-	return tea.Batch(tickCmd(), m.waitApproval())
+	return tea.Batch(tickCmd(), m.waitApproval(), m.waitClarification())
 }
 
 // waitApproval blocks in a tea command until the runtime asks for permission.
@@ -221,6 +233,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.overlay = approvalOverlay(msg.approval)
 		m.status = "waiting for permission"
 		return m, nil
+	case clarificationRequestMsg:
+		m.startClarification(msg.request)
+		return m, m.waitClarification()
 	case approvalClosedMsg:
 		return m, nil
 	case inputPasteMsg:
@@ -239,6 +254,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return m, m.handleMouseEvent(mouseFromMsg(msg))
 	case tea.KeyMsg:
+		if m.clarification != nil {
+			if handled, cmd := m.handleClarificationKey(msg); handled {
+				return m, cmd
+			}
+		}
 		if handled, cmd := m.handleApprovalKey(msg); handled {
 			return m, cmd
 		}
@@ -438,7 +458,7 @@ func (m *Model) handleInput(text string) tea.Cmd {
 	m.historyAt = -1
 	switch {
 	case text == "/help":
-		m.overlay = "Commands: /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes pane focus or completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line."
+		m.overlay = "Commands: /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes pane focus or completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
 	case strings.HasPrefix(text, "/permissions"):
 		m.handlePermissions(strings.TrimSpace(strings.TrimPrefix(text, "/permissions")))
 	case text == "/quit":
@@ -457,6 +477,8 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		}
 	case text == "/usage":
 		m.overlay = usageOverlay(m.runtimeUsage(), m.sessionID(), m.contextTokenCount(), m.contextWindow())
+	case text == "/skills" || strings.HasPrefix(text, "/skills "):
+		return m.handleSkills(strings.TrimSpace(strings.TrimPrefix(text, "/skills")))
 	case strings.HasPrefix(text, "/btw "):
 		question := strings.TrimSpace(strings.TrimPrefix(text, "/btw "))
 		if question == "" {
@@ -477,6 +499,16 @@ func (m *Model) handleInput(text string) tea.Cmd {
 			m.status = "no active turn to steer"
 		}
 	case strings.HasPrefix(text, "/"):
+		name, argument := strings.TrimPrefix(text, "/"), ""
+		if space := strings.IndexAny(name, " \t"); space >= 0 {
+			argument = strings.TrimSpace(name[space+1:])
+			name = name[:space]
+		}
+		if m.skills != nil {
+			if _, ok := m.skills.Get(strings.ToLower(name)); ok {
+				return m.invokeSkill(strings.ToLower(name), argument)
+			}
+		}
 		m.status = "unknown command · /help"
 	default:
 		if m.turnActive {
@@ -642,8 +674,13 @@ func (m *Model) handleEvent(event agent.Event) {
 		m.status = event.Text
 	case agent.EventBudgetPaused:
 		m.status = event.Text
+	case agent.EventTodoUpdated:
+		m.applyTodo(event.Data)
+	case agent.EventClarification:
+		// The broker request is the actionable event; this typed event keeps
+		// non-TUI clients able to observe that a clarification was requested.
 	case agent.EventToolStarted:
-		if event.Call == nil || event.ToolName == "process" {
+		if event.Call == nil || !paneCreatesNormalPane(event.ToolName, event.Call.Arguments) {
 			return
 		}
 		id := layout.ID(event.Call.ID)
@@ -662,6 +699,14 @@ func (m *Model) handleEvent(event agent.Event) {
 	case agent.EventToolArtifact:
 		if event.Call == nil {
 			return
+		}
+		if m.callPanes[event.Call.ID] == "" && event.ToolName == "todo" {
+			// The deterministic demo emits a todo artifact without the live
+			// todo tool's typed state event, so give it its scripted pane.
+			pane := paneForTool(layout.ID(event.Call.ID), event.ToolName, event.Call.Arguments, time.Now())
+			if visibleID, _ := m.panes.Add(pane); visibleID != "" {
+				m.callPanes[event.Call.ID] = visibleID
+			}
 		}
 		id := m.callPanes[event.Call.ID]
 		pane := m.panes.Panes[id]
@@ -691,6 +736,9 @@ func (m *Model) handleEvent(event agent.Event) {
 			if artifact.Diff != "" {
 				pane.Content = artifact.Diff
 			}
+			if pane.Kind == "websearch" {
+				pane.URLs = paneURLs(pane.Content)
+			}
 		}
 	case agent.EventProcessComplete, agent.EventProcessFailed:
 		if event.Call != nil {
@@ -706,12 +754,15 @@ func (m *Model) handleEvent(event agent.Event) {
 		}
 	case agent.EventCompleted:
 		m.status = "turn complete"
+		m.clearClarification()
 	case agent.EventCancelled:
 		m.status = "turn cancelled"
+		m.clearClarification()
 	case agent.EventFailed:
 		if event.Err != nil {
 			m.status = event.Err.Error()
 		}
+		m.clearClarification()
 	case agent.EventSteerAdded:
 		m.appendChat("\n[steered] " + event.Text + "\n")
 	}

@@ -4,16 +4,16 @@
 
 A token-efficient, modular AI coding agent with a Hyprland-inspired tiling terminal interface. Inspired by the lightweight experience of [Claude Code](https://github.com/anthropics/claude-code), the capabilities of [Hermes Agent](https://github.com/NousResearch/hermes-agent), and the dynamic tiling of [Hyprland](https://github.com/hyprwm/Hyprland).
 
-> **Status: Pre-alpha.** Milestones 1–6 provide the Go runtime, configuration and sessions, verified local file/process tools, the fullscreen tiling TUI, runtime permissions, RTK compression, context compaction, session history search, token/cost analytics, budgets and resilient provider calls. Plan-mode terminal execution remains disabled pending sandbox hardening. Roadmap features are marked below.
+> **Status: Pre-alpha.** Milestones 1–7 provide the Go runtime, configuration and sessions, verified local file/process tools, the fullscreen tiling TUI, runtime permissions, RTK compression, context compaction, session history search, token/cost analytics, budgets, resilient provider calls, DDGS web search and safe page extraction, project memory, Agent Skills, persistent todos and interactive clarification. Plan-mode terminal execution remains disabled pending sandbox hardening. Roadmap features are marked below.
 
 ## At a glance
 
-- **Implemented token efficiency:** RTK output compression with token-based savings, reactive and `/compact` context compaction, bounded `session_search`, and `/usage` analytics.
+- **Implemented token efficiency:** RTK output compression with token-based savings, reactive and `/compact` context compaction, bounded `session_search`, on-demand memory and skill indexes, and `/usage` analytics.
 - **Roadmap — terminal desktop:** Fullscreen TUI, automatic tiling, live tool output, code viewers, diffs and nested subagent clients.
 - **Implemented foundation:** Go runtime, OpenAI-compatible provider, YAML configuration, JSONL sessions and an append-only local usage log.
 - **Implemented safety and resilience:** Plan, Manual, Auto and Bypass permissions, opt-in RTK compression, fail-closed Plan-mode read tools, cancellable retries, overflow recovery and budget approval; Plan-mode terminal execution remains disabled pending sandbox hardening.
 - **Roadmap — flexible agents:** User-defined subagents, independent contexts, bidirectional messaging and configurable internal models.
-- **Implemented state:** Local configuration, JSONL sessions, context compaction and usage persistence; memory and skills remain planned. Model requests may use remote API providers.
+- **Implemented state:** Local configuration, JSONL sessions, context compaction, usage persistence, `.featheragent/MEMORY.md`, `.featheragent/todos.json` and global/project Agent Skills. Model requests and web content may use remote services.
 
 ## Development TODOs
 
@@ -70,14 +70,34 @@ Milestone 5 passed `gofmt`, `go build ./...`, `go test ./...`, `go test -race ./
 Milestone 6 passed `gofmt -l .`, `go build ./...`, `go test -count=1 ./...`, `go test -race ./...`, `go vet ./...` and `git diff --check`. Provider-reported usage wins whenever present; the embedded `cl100k_base` tokenizer is the fallback and also supplies request breakdowns. The original JSONL history is never rewritten: compaction appends a replacement-context record and replay starts from the latest one. Unchanged prompt prefixes are preserved between rounds and turns; OpenAI-compatible automatic prefix caching benefits from that stability, but no provider cache metrics are invented. Usage is stored at `~/.config/featheragent/usage/events.jsonl` (or under `XDG_CONFIG_HOME`) for current-session, today and lifetime totals. Retries cover transient/429/5xx/network failures up to three times with cancellable backoff and `Retry-After` guidance; context overflow gets one compaction recovery; repeated identical tool calls stop before a fourth execution; side-effecting tools are never replayed automatically. **Remaining limitations:** reactive compaction needs a configured context window; session search is keyword-only and the tool currently reports project-scope errors if no working directory is available; costs stay unknown unless both input and output prices are configured; cache/reasoning fields remain unknown when the provider omits them; budget approval persists for the current turn; subagent usage data structures are prepared but subagents are not implemented; prompt-cache statistics are not reported by providers and are not fabricated.
 
 ### Milestone 7 — Web, memory, skills and interactions
-- [ ] Integrate DDGS through an isolated Python environment.
-- [ ] Implement `web_search` and `web_fetch` with their read-only panes.
-- [ ] Implement on-demand project memory and Agent Skills support.
-- [ ] Add the bundled `featheragent` skill and approval-protected persistent skill changes.
-- [ ] Implement `todo` with persistent checklist pane and `ask_user` with focused question pane.
+- [x] Integrate DDGS through an isolated Python environment.
+- [x] Implement `web_search` and `web_fetch` with their read-only panes.
+- [x] Implement on-demand project memory and Agent Skills support.
+- [x] Add the bundled `featheragent` skill and approval-protected persistent skill changes.
+- [x] Implement `todo` with persistent checklist pane and `ask_user` with focused question pane.
+
+Milestone 7 passed `gofmt -l .`, `go build ./...`, `go test -count=1 ./...`, `go test -race ./...`, `go vet ./...` and `git diff --check`. DDGS runs through `integrations/ddgs/setup.sh`, which creates a local virtual environment from pinned `ddgs` and `trafilatura` versions; each search or extraction starts a one-shot Python process and no background service is left running. `web_search` returns deduplicated titles, URLs and snippets, supports 0–365-day recency, caches results for a configurable TTL and never fetches result pages automatically. `web_fetch` accepts one public HTTP(S) URL, rejects credentials, non-default ports, private/loopback/link-local/multicast destinations and unsafe redirects at validation, DNS resolution and connection time, then extracts clean Markdown and paginates the model-facing output while keeping the full page in a read-only pane. Web content is labelled untrusted and is never summarized by an LLM. Search result URLs are clickable in the pane.
+
+Memory lives at `.featheragent/MEMORY.md` and is read only on demand; a missing file reads as empty and mutations use the shared stale-state checks and atomic writer. Skills use standard `SKILL.md` frontmatter, with project skills taking precedence over global skills and the bundled `featheragent` skill available everywhere. Only names and descriptions enter ordinary prompts, in deterministic order; full instructions and reference files load through the `skill` tool or `/skills <name>`. Installed skills can be invoked as `/skill-name`, while built-in command names win. Persistent create/update/delete operations require an explicit approval independent of permission mode, and bundled skills are read-only. Scripts inside skills are never executed automatically.
+
+Todo state is stored in `.featheragent/todos.json` with a revision number, so it survives compaction and session recovery. The `todo` tool supports read, replacement and ID-based merge with `pending`, `in_progress`, `completed` and `cancelled` statuses. Its protected pane is excluded from ordinary pane capacity, FIFO eviction and visibility expiry, is updated in place, and closes once every task is completed or cancelled; unfinished tasks remain stored. `ask_user` accepts one to five questions with optional choices and recommendations, always accepts custom text, pauses the turn for a focused protected pane, and fails closed without an interactive client or when cancelled. The TUI adds `/skills`, the skills overlay, todo restoration, sequential clarification answers and clickable search URLs.
+
+**Milestone 7 limitations:**
+
+- **Web setup and coverage.** Live web access requires Python 3.10+, `integrations/ddgs/setup.sh` and the pinned Python packages; each request starts a fresh Python process, so startup and extraction add latency. DDGS is the only implemented search provider, and its recency argument is mapped to day/week/month/year buckets rather than exact dates. Fetching covers public HTTP(S) HTML, XHTML and plain text only; JavaScript-heavy sites, authenticated pages, cookies, anti-bot challenges, PDFs and office documents are not supported, and extraction fidelity varies by site. The conservative DNS and redirect checks can also reject otherwise reachable hosts, and proxy environment settings are intentionally ignored.
+- **Web and network limits.** Page downloads are capped at 5 MiB, bridge responses at 8 MiB, and extraction/search processes default to a 30-second timeout. Redirects are limited to 10, only default HTTP/HTTPS ports are accepted, and URL credentials are rejected. Search output is capped at 12 KiB, fetched pages at 64 KiB per request (up to 2,000 lines), and read-only page panes at 200,000 bytes of extracted Markdown. The 64-entry search/fetch cache is in memory, process-local and lost on exit; there is no persistent web cache or full-page archive, and a configured TTL of zero selects the 15-minute default rather than disabling caching.
+- **Untrusted content.** SSRF checks constrain network destinations, not page content. Extracted text is labelled untrusted and is never summarized by an LLM, but prompt injection or misleading content can still influence the model. Markdown cleanup removes inline base64 image payloads; there is no general HTML sanitizer or content-attestation layer. Search-result URLs are opened through `xdg-open` on the host desktop.
+- **Project memory.** Memory is limited to `.featheragent/MEMORY.md`; there is no global, session or subagent memory, automatic retrieval/injection, semantic search, summarization or structured merge. Files are plaintext, capped at 32 MiB, and model-facing reads are capped at 32 KiB with a truncation marker. Concurrent external edits are detected through stale-state checks and must be retried after rereading.
+- **Agent Skills.** Discovery covers local global/project directories and the bundled skill; there is no remote registry, package manager or automatic update channel. Skills are instructions only: scripts and other executable resources are never run automatically. Skill names and descriptions are indexed (descriptions are shortened to 300 bytes), reference reads are capped at 1 MiB, model-facing skill reads at 32 KiB, and approval previews at 4 KiB. Persistent create/update/delete always requires an interactive approval independent of permission mode, including Bypass. Mutations replace files atomically without merging concurrent external edits, and the prompt-visible skill index is assembled at runtime creation, so newly changed skill metadata appears only in the next session/restart (the `/skills` overlay reads the live directory).
+- **Todo ownership.** There is one project-scoped checklist at `.featheragent/todos.json`; separate sessions and future subagents in the same project share it. There are no priorities, tags, assignments, timestamps, undo history or cross-process merge (conflicting writers receive a stale-state error). Model-facing checklist output is capped at 32 KiB, and the state file is plaintext. A protected TUI pane remains open while tasks are unfinished and closes when all tasks are completed or cancelled.
+- **Clarification workflow.** `ask_user` is available only with the interactive TUI; CLI/noninteractive execution fails closed. It supports one to five questions, up to nine choices per question, recommendations and always-available custom text, but choices are single-select with no default preselection. Questions are shown sequentially; a pending request blocks the turn until answered or cancelled, with no timeout and no restart persistence for an unanswered pane.
+- **TUI integration.** `/skills` and `/skills <name>` view installed skills and installed skill names can be invoked as slash commands, but the overlay does not edit skills; persistent changes go through the approval-protected `skill` tool. Installed skill names are not added to slash-command autocomplete. Web-search URLs are clickable, while fetched-page links are rendered as Markdown rather than opened by the pane.
+
+The Milestone 7 permission boundary is explicit: Plan mode permits read-only `web_search`, `web_fetch`, `memory` reads, `skill` reads, `todo` reads and `ask_user`, while memory mutations, todo mutations, skill mutations and other side effects are denied. Every persistent skill mutation also requires the separate approval above, even in Bypass mode. Plan-mode terminal execution remains disabled pending sandbox hardening.
 
 ### Milestone 8 — Subagents
 - [ ] Implement configurable, description-selected subagent profiles.
+- [ ] Give each independent session and subagent its own todo checklist, or an explicitly scoped shared checklist, instead of the single project-scoped `.featheragent/todos.json`; define ownership, persistence, concurrency and cleanup for nested clients.
 - [ ] Implement `delegate`, `message_agent`, independent contexts and disposable parallel workers.
 - [ ] Render complete nested FeatherAgent clients with an independent eight-pane limit, including chat.
 - [ ] Support parent/child messaging, cancellation, process handoff, concise final reports and cleanup.
@@ -129,9 +149,9 @@ An initial context under 20,000 tokens is a desirable target, not a hard limit. 
 - Native Go channels and typed events connect runtime and interface. UI commands are sent back through an explicit control interface.
 - Independently loadable optional capabilities; avoid unnecessary services and abstraction layers.
 - OpenAI-compatible provider implementation first, behind a unified provider interface. Native provider adapters can be added later.
-- Keep dependencies minimal: prefer the Go standard library and add a module only when it removes more complexity than it introduces. The only Milestone 6 addition is `github.com/tiktoken-go/tokenizer` with its embedded `cl100k_base` vocabulary (no runtime download); it brings `github.com/dlclark/regexp2/v2`. Sandboxing invokes Bubblewrap directly without an abstraction layer. `bwrap` is an optional Linux system dependency reserved for re-enabling Plan-mode terminal execution after hardening; until then Plan terminal is denied regardless of whether `bwrap` is installed.
+- Keep dependencies minimal: prefer the Go standard library and add a module only when it removes more complexity than it introduces. Milestone 6 added `github.com/tiktoken-go/tokenizer` with its embedded `cl100k_base` vocabulary (no runtime download), which brings `github.com/dlclark/regexp2/v2`. Milestone 7 added no Go module for web access: it uses `net/http` plus the existing `gopkg.in/yaml.v3`. Python 3.10+ is required only for the optional DDGS integration, whose `ddgs` and `trafilatura` versions are pinned by `requirements.txt` and `requirements.lock`. Sandboxing invokes Bubblewrap directly without an abstraction layer. `bwrap` is an optional Linux system dependency reserved for re-enabling Plan-mode terminal execution after hardening; until then Plan terminal is denied regardless of whether `bwrap` is installed.
 - Maintain RTK locally at `integrations/rtk/` as a stripped-down source tree rather than depending on a separate GitHub fork. Build the Rust companion with Cargo, keep command-specific filters, and preserve the upstream Apache-2.0 `LICENSE` and `ATTRIBUTION.md`. Do not reimplement its compression logic in Go by default.
-- DDGS as initial web-search backend, integrated through an isolated Python environment and a small Go-to-Python bridge. Keep provider interfaces interchangeable.
+- DDGS as initial web-search backend, integrated through an isolated Python environment (`integrations/ddgs/`) and a one-shot Go-to-Python bridge. Keep provider interfaces interchangeable; run `integrations/ddgs/setup.sh` before live web use.
 - Development `setup.sh` installs/builds required components. An interactive setup wizard (`featheragent setup`) is a later release requirement; users should not need to edit environment files manually to get started.
 - Arch Linux first. Public-release usability, macOS and Windows support are deferred.
 
@@ -239,6 +259,18 @@ Prices and model identifiers above are illustrative; configure values for the pr
 
 YAML global configuration under `~/.config/featheragent/`, with optional `.featheragent/` project overrides. Keep API credentials separate from project configuration. Core system prompt exists as an editable plain-text file; no dedicated prompt-editing command. The precise configuration schema, secret store and prompt filename are implementation decisions.
 
+Milestone 7 adds an optional `web` section; omitted values use the DDGS bridge and its defaults:
+
+```yaml
+web:
+  provider: ddgs          # the only implemented provider; other names are rejected
+  python: /path/to/python # optional override for the integrations/ddgs/.venv interpreter
+  timeout_seconds: 30     # 0–300, per search/extraction process
+  cache_seconds: 900      # 0–86400, in-memory result cache
+```
+
+Paths are also discoverable through `FEATHERAGENT_DDGS_PYTHON` and `FEATHERAGENT_DDGS_SCRIPT`. If the virtual environment or bridge is missing, the web tools return an actionable setup error and the rest of the runtime continues to work.
+
 `featheragent` uses the current working directory; `featheragent /path/to/project` selects a directory; resuming restores the session's working directory. Project config, memory and skills resolve against that directory.
 
 #### Prompt assembly and context
@@ -326,11 +358,11 @@ Feels like a normal desktop GUI inside the terminal. Mouse support, keyboard nav
 | `/usage` | Usage, cost and context analytics |
 | `/settings` | Settings overlay |
 
-Management commands open TUI overlays. Implemented today: `/help`, `/permissions`, `/btw`, `/steer`, `/compact`, `/usage`, `/cancel` and `/quit`; the remaining commands above are roadmap items. Installed skills can be invoked as slash commands (e.g. `/grilling`); the exact collision policy with built-ins is open. No `/prompt` command; use the plain-text file directly.
+Management commands open TUI overlays. Implemented today: `/help`, `/permissions`, `/btw`, `/steer`, `/compact`, `/usage`, `/skills`, `/cancel` and `/quit`; the remaining commands above are roadmap items. Installed skills can be invoked as slash commands (e.g. `/grilling`); built-in command names always win. No `/prompt` command; use the plain-text file directly.
 
 ### 7. Proposed system tool catalog
 
-This is the proposed tool catalog, not the full current registry. Milestone 3 implements `terminal`, `process`, `read_file`, `edit_file` and `write_file`; live terminal execution is enabled in Manual, Auto and Bypass under Milestone 5 permissions, while each caller still controls the tool's `Enabled` field. Milestone 6 implements `session_search`. Other tools and the interface behaviors below remain roadmap items.
+This is the proposed tool catalog, not the full current registry. Milestone 3 implements `terminal`, `process`, `read_file`, `edit_file` and `write_file`; live terminal execution is enabled in Manual, Auto and Bypass under Milestone 5 permissions, while each caller still controls the tool's `Enabled` field. Milestone 6 implements `session_search`. Milestone 7 implements `web_search`, `web_fetch`, `memory`, `skill`, `todo` and `ask_user`. Other tools and the interface behaviors below remain roadmap items.
 
 #### 1. `terminal`
 
@@ -523,7 +555,7 @@ Parent sends to running subagents; subagents send to parent only. Queue message 
 | 5 | Permissions + RTK fork | Mode enforcement; authorized raw/compressed output separation; compression tests and safe failure paths. |
 | 6 | Context management + usage (complete) | Reactive/manual compaction, history retrieval, token fallback, cache-aware behavior, usage totals, budgets and recovery. |
 | 7 | Web, memory, skills + remaining local interactions | DDGS bridge, reader extraction, memory/skill persistence, todo and clarification workflows. |
-| 8 | Subagents + messaging | Profile selection, parallel workers, nested clients, steering, disposal, service ownership and final reports. |
+| 8 | Subagents + messaging | Profile selection, parallel workers, nested clients, independent session/subagent todo state, steering, disposal, service ownership and final reports. |
 | 9 | MCP + lazy loading | Integrations discoverable, schemas loaded once per turn, permissions preserved, generic panes. |
 | 10 | Installation, release tests, optimization | Setup wizard, end-to-end smoke tests, measured token optimization, personal deployment; public polish when ready. |
 

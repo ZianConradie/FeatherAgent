@@ -40,7 +40,11 @@ type Pane struct {
 	UpdatedAt time.Time
 	Scroll    int
 	ScrollX   int
-	Sel       *selection // read-only text selection inside the pane body
+	Sel       *selection     // read-only text selection inside the pane body
+	URLs      map[int]string // source-row to clickable URL for search panes
+	// Persistent panes are app-managed (todo and clarification) and excluded
+	// from ordinary capacity, FIFO eviction and visibility timeout.
+	Persistent bool
 }
 
 type PaneRequest struct{ Pane Pane }
@@ -86,7 +90,7 @@ func (m *PaneManager) Add(p Pane) (layout.ID, bool) {
 	if limit < 1 {
 		limit = DefaultMaxPanes
 	}
-	if len(m.Panes) >= limit {
+	if m.capacityCount() >= limit {
 		if !m.evictOldest() {
 			m.Queue = append(m.Queue, PaneRequest{Pane: p})
 			return "", true
@@ -98,6 +102,38 @@ func (m *PaneManager) Add(p Pane) (layout.ID, bool) {
 	p.VisibleAt = m.now()
 	m.Panes[p.ID] = &p
 	return p.ID, false
+}
+
+// AddPersistent inserts or replaces an app-managed pane without consuming
+// ordinary capacity or entering the waiting queue.
+func (m *PaneManager) AddPersistent(p Pane) layout.ID {
+	p.Persistent = true
+	if p.ID == "" {
+		p.ID = layout.ID(fmt.Sprintf("persistent-%d", m.now().UnixNano()))
+	}
+	if existing := m.Panes[p.ID]; existing != nil {
+		p.CreatedAt = existing.CreatedAt
+		p.VisibleAt = existing.VisibleAt
+		p.Scroll = existing.Scroll
+		p.ScrollX = existing.ScrollX
+		m.Panes[p.ID] = &p
+		return p.ID
+	}
+	if err := m.Tree.Add(p.ID, ChatPaneID, m.Width, m.Height); err != nil {
+		return ""
+	}
+	p.VisibleAt = m.now()
+	p.CreatedAt = p.VisibleAt
+	m.Panes[p.ID] = &p
+	return p.ID
+}
+
+// Remove deletes an app-managed or ordinary pane.
+func (m *PaneManager) Remove(id layout.ID) {
+	if id == ChatPaneID {
+		return
+	}
+	m.remove(id)
 }
 
 func (m *PaneManager) Complete(id layout.ID, content string, failed bool, exitCode *int) {
@@ -115,6 +151,9 @@ func (m *PaneManager) Complete(id layout.ID, content string, failed bool, exitCo
 	}
 	if content != "" {
 		p.Content = content
+		if p.Kind == "websearch" {
+			p.URLs = paneURLs(content)
+		}
 	}
 	p.ExitCode = exitCode
 	p.UpdatedAt = m.now()
@@ -152,7 +191,7 @@ func (m *PaneManager) Resize(width, height int) {
 func (m *PaneManager) Expire(now time.Time) []layout.ID {
 	var expired []layout.ID
 	for id, pane := range m.Panes {
-		if id == ChatPaneID || pane.Status == PaneRunning || pane.VisibleAt.IsZero() || now.Sub(pane.VisibleAt) < m.Timeout {
+		if id == ChatPaneID || pane.Persistent || pane.Status == PaneRunning || pane.VisibleAt.IsZero() || now.Sub(pane.VisibleAt) < m.Timeout {
 			continue
 		}
 		expired = append(expired, id)
@@ -170,12 +209,28 @@ func (m *PaneManager) remove(id layout.ID) {
 	}
 }
 
-func (m *PaneManager) toolCount() int { return len(m.Panes) - 1 }
+func (m *PaneManager) toolCount() int {
+	count := 0
+	for id, pane := range m.Panes {
+		if id != ChatPaneID && !pane.Persistent {
+			count++
+		}
+	}
+	return count
+}
+
+func (m *PaneManager) capacityCount() int {
+	count := m.toolCount()
+	if m.Panes[ChatPaneID] != nil {
+		count++
+	}
+	return count
+}
 
 func (m *PaneManager) evictOldest() bool {
 	items := make([]*Pane, 0, m.toolCount())
 	for id, pane := range m.Panes {
-		if id != ChatPaneID && pane.Status != PaneRunning {
+		if id != ChatPaneID && !pane.Persistent && pane.Status != PaneRunning {
 			items = append(items, pane)
 		}
 	}
@@ -193,7 +248,7 @@ func (m *PaneManager) drainQueue() {
 		if limit < 1 {
 			limit = DefaultMaxPanes
 		}
-		if len(m.Panes) >= limit && !m.evictOldest() {
+		if m.capacityCount() >= limit && !m.evictOldest() {
 			return
 		}
 		request := m.Queue[0]
@@ -208,6 +263,31 @@ func (m *PaneManager) drainQueue() {
 
 func isPaneTool(name string) bool {
 	return name != "" && name != "process"
+}
+
+func paneCreatesNormalPane(tool string, args json.RawMessage) bool {
+	switch tool {
+	case "process", "session_search", "todo", "ask_user":
+		return false
+	case "skill":
+		var input struct {
+			Action string `json:"action"`
+		}
+		_ = json.Unmarshal(args, &input)
+		return input.Action != "read"
+	}
+	return true
+}
+
+func paneURLs(content string) map[int]string {
+	urls := map[int]string{}
+	for i, line := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "https://") || strings.HasPrefix(trimmed, "http://") {
+			urls[i] = strings.Fields(trimmed)[0]
+		}
+	}
+	return urls
 }
 
 func paneForTool(id layout.ID, tool string, args json.RawMessage, now time.Time) Pane {
@@ -239,6 +319,41 @@ func paneForTool(id layout.ID, tool string, args json.RawMessage, now time.Time)
 		}
 		_ = json.Unmarshal(args, &input)
 		p.Title = input.Path
+	case "todo":
+		p.Title = "TODO"
+	case "web_search":
+		p.Kind = "websearch"
+		var input struct {
+			Query string `json:"query"`
+		}
+		_ = json.Unmarshal(args, &input)
+		p.Title = input.Query
+	case "web_fetch":
+		p.Kind = "markdown"
+		var input struct {
+			URL string `json:"url"`
+		}
+		_ = json.Unmarshal(args, &input)
+		p.Title = input.URL
+	case "memory":
+		var input struct {
+			Action string `json:"action"`
+		}
+		_ = json.Unmarshal(args, &input)
+		p.Title = "MEMORY.md"
+		if input.Action == "read" {
+			p.Kind = "markdown"
+		} else {
+			p.Kind = "diff"
+		}
+	case "skill":
+		var input struct {
+			Name   string `json:"name"`
+			Action string `json:"action"`
+		}
+		_ = json.Unmarshal(args, &input)
+		p.Kind = "diff"
+		p.Title = input.Name
 	}
 	return p
 }

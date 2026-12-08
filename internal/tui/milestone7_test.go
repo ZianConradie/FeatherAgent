@@ -1,0 +1,139 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/interaction"
+	"github.com/featheragent/featheragent/internal/tools"
+	"github.com/featheragent/featheragent/internal/tui/layout"
+)
+
+func TestPersistentTodoPaneTracksStateAndDoesNotConsumeCapacity(t *testing.T) {
+	model := New(nil)
+	model.panes.Resize(120, 40)
+	for i := 0; i < DefaultMaxPanes-1; i++ {
+		if _, queued := model.panes.Add(Pane{ID: layout.ID(fmt.Sprintf("pane-%d", i)), Tool: "read_file"}); queued {
+			t.Fatalf("ordinary pane %d queued below capacity", i)
+		}
+	}
+	state, _ := json.Marshal(tools.TodoState{Revision: 1, Items: []tools.TodoItem{
+		{ID: "a", Content: "Keep this unfinished", Status: tools.TodoInProgress},
+		{ID: "b", Content: "Done", Status: tools.TodoCompleted},
+	}})
+	model.applyTodo(state)
+	pane := model.panes.Panes[todoPaneID]
+	if pane == nil || !pane.Persistent || !strings.Contains(pane.Content, "1/2 completed") || !strings.Contains(pane.Content, "Keep this unfinished") {
+		t.Fatalf("todo pane = %+v", pane)
+	}
+	if got := model.panes.toolCount(); got != DefaultMaxPanes-1 {
+		t.Fatalf("todo pane counted against capacity: %d", got)
+	}
+	if _, queued := model.panes.Add(Pane{ID: "overflow", Tool: "read_file"}); !queued {
+		t.Fatal("ordinary capacity was silently widened by the todo pane")
+	}
+	if expired := model.panes.Expire(model.panes.now().Add(DefaultTimeout)); len(expired) != 0 {
+		t.Fatalf("running panes expired: %v", expired)
+	}
+	if model.panes.Panes[todoPaneID] == nil {
+		t.Fatal("todo pane expired")
+	}
+
+	done, _ := json.Marshal(tools.TodoState{Revision: 2, Items: []tools.TodoItem{
+		{ID: "a", Content: "Done", Status: tools.TodoCompleted},
+		{ID: "b", Content: "Cancelled", Status: tools.TodoCancelled},
+	}})
+	model.applyTodo(done)
+	if model.panes.Panes[todoPaneID] != nil {
+		t.Fatal("todo pane stayed open after every task finished")
+	}
+}
+
+func TestClarificationCollectsSequentialAnswersAndCancellation(t *testing.T) {
+	broker := interaction.NewBroker()
+	model := New(nil)
+	model.clarifications = broker
+	model.panes.Resize(100, 30)
+	done := make(chan []string, 1)
+	go func() {
+		answers, _ := broker.Ask(context.Background(), []interaction.Question{
+			{Question: "Choose one", Choices: []string{"Alpha", "Beta"}, Recommendation: "Beta"},
+			{Question: "Anything else?"},
+		})
+		done <- answers
+	}()
+
+	var request *interaction.Request
+	select {
+	case request = <-broker.Requests():
+	case <-time.After(2 * time.Second):
+		t.Fatal("clarification request not delivered")
+	}
+	model.startClarification(request)
+	if model.focus != clarifyPaneID || !strings.Contains(model.panes.Panes[clarifyPaneID].Content, "Question 1/2") {
+		t.Fatalf("clarification pane = %+v", model.panes.Panes[clarifyPaneID])
+	}
+	model.input.SetValue("2")
+	model.answerClarification()
+	if model.clarification == nil || !strings.Contains(model.panes.Panes[clarifyPaneID].Content, "Question 2/2") {
+		t.Fatal("numeric choice did not advance to the second question")
+	}
+	model.input.SetValue("custom text")
+	model.answerClarification()
+	select {
+	case answers := <-done:
+		if len(answers) != 2 || answers[0] != "Beta" || answers[1] != "custom text" {
+			t.Fatalf("answers = %v", answers)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("answers were not submitted")
+	}
+	if model.clarification != nil || model.panes.Panes[clarifyPaneID] != nil {
+		t.Fatal("clarification pane stayed open after completion")
+	}
+
+	model.startClarification(&interaction.Request{Questions: []interaction.Question{{Question: "Cancel?"}}})
+	model.handleClarificationKey(tea.KeyMsg{Type: tea.KeyEsc})
+	if model.clarification != nil || model.panes.Panes[clarifyPaneID] != nil {
+		t.Fatal("clarification pane stayed open after cancellation")
+	}
+}
+
+func TestMilestone7PaneRoutingAndClickableURLs(t *testing.T) {
+	for _, test := range []struct {
+		tool string
+		args string
+		want bool
+	}{
+		{"web_search", `{"query":"q"}`, true},
+		{"web_fetch", `{"url":"https://example.com"}`, true},
+		{"memory", `{"action":"read"}`, true},
+		{"skill", `{"action":"read","name":"featheragent"}`, false},
+		{"skill", `{"action":"create","name":"x"}`, true},
+		{"todo", `{"todos":[]}`, false},
+		{"ask_user", `{"questions":[]}`, false},
+		{"session_search", `{}`, false},
+		{"process", `{"id":"p"}`, false},
+	} {
+		if got := paneCreatesNormalPane(test.tool, json.RawMessage(test.args)); got != test.want {
+			t.Errorf("paneCreatesNormalPane(%s) = %v, want %v", test.tool, got, test.want)
+		}
+	}
+	urls := paneURLs("query: q\nresults: 1\n1. Title\n   https://example.com/a\n   snippet")
+	if urls[3] != "https://example.com/a" {
+		t.Fatalf("clickable URL mapping = %+v", urls)
+	}
+	var pane *Pane
+	model := New(nil)
+	model.handleEvent(agent.Event{Type: agent.EventToolStarted, ToolName: "web_search", Call: &agent.ToolCall{ID: "search", Name: "web_search", Arguments: json.RawMessage(`{"query":"q"}`)}})
+	pane = model.panes.Panes["search"]
+	if pane == nil || pane.Kind != "websearch" {
+		t.Fatalf("search pane = %+v", pane)
+	}
+}

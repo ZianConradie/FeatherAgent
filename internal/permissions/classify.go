@@ -15,6 +15,41 @@ func Evaluate(request agent.PermissionRequest) (safe bool, reason string, known 
 		return true, "read_file only inspects a protected text file", true
 	case "session_search":
 		return true, "session_search only reads local session history", true
+	case "web_search", "web_fetch":
+		return true, request.ToolName + " only reads public web content", true
+	case "ask_user":
+		return true, "ask_user only requests clarification from the user", true
+	case "memory":
+		var input struct {
+			Action string `json:"action"`
+		}
+		if err := json.Unmarshal(request.Arguments, &input); err != nil {
+			return false, "memory arguments could not be parsed", true
+		}
+		if input.Action == "read" {
+			return true, "memory read only inspects project memory", true
+		}
+		return false, "memory " + input.Action + " changes project memory", true
+	case "todo":
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(request.Arguments, &fields); err != nil {
+			return false, "todo arguments could not be parsed", true
+		}
+		if _, mutates := fields["todos"]; !mutates {
+			return true, "todo without a list only reads the checklist", true
+		}
+		return false, "todo with a list changes task state", true
+	case "skill":
+		var input struct {
+			Action string `json:"action"`
+		}
+		if err := json.Unmarshal(request.Arguments, &input); err != nil {
+			return false, "skill arguments could not be parsed", true
+		}
+		if input.Action == "read" {
+			return true, "skill read only loads installed instructions", true
+		}
+		return false, "skill " + input.Action + " changes persistent skill files", true
 	case "edit_file", "write_file":
 		return false, request.ToolName + " changes the filesystem", true
 	case "process":

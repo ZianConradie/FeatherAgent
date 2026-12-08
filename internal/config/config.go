@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -19,6 +20,16 @@ type Config struct {
 	RTK         RTK                 `yaml:"rtk" json:"rtk"`
 	Context     Context             `yaml:"context" json:"context"`
 	Budget      Budget              `yaml:"budget" json:"budget"`
+	Web         Web                 `yaml:"web" json:"web"`
+}
+
+// Web configures the replaceable search/extraction backend. DDGS is the only
+// implemented provider; python and script paths may be overridden explicitly.
+type Web struct {
+	Provider       string `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Python         string `yaml:"python,omitempty" json:"python,omitempty"`
+	TimeoutSeconds int    `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
+	CacheSeconds   int    `yaml:"cache_seconds,omitempty" json:"cache_seconds,omitempty"`
 }
 
 // Context configures reactive compaction and global fallbacks for model
@@ -197,6 +208,15 @@ func (c Config) Validate() error {
 	if c.Budget.MaxTokens < 0 || c.Budget.MaxCostUSD < 0 {
 		return errors.New("budget limits must not be negative")
 	}
+	if c.Web.Provider != "" && c.Web.Provider != "ddgs" {
+		return errors.New("web.provider must be ddgs")
+	}
+	if c.Web.TimeoutSeconds < 0 || c.Web.TimeoutSeconds > 300 {
+		return errors.New("web.timeout_seconds must be between 0 and 300")
+	}
+	if c.Web.CacheSeconds < 0 || c.Web.CacheSeconds > 86400 {
+		return errors.New("web.cache_seconds must be between 0 and 86400")
+	}
 	for name, profile := range c.Subagents {
 		if profile.ContextWindow < 0 || profile.MaxOutputTokens < 0 {
 			return fmt.Errorf("subagent %q context limits must not be negative", name)
@@ -237,6 +257,20 @@ func (c Config) KeepRecentMessages() int {
 		return c.Context.KeepRecent
 	}
 	return 8
+}
+
+func (c Config) WebTimeout() time.Duration {
+	if c.Web.TimeoutSeconds > 0 {
+		return time.Duration(c.Web.TimeoutSeconds) * time.Second
+	}
+	return 30 * time.Second
+}
+
+func (c Config) WebCacheTTL() time.Duration {
+	if c.Web.CacheSeconds > 0 {
+		return time.Duration(c.Web.CacheSeconds) * time.Second
+	}
+	return 15 * time.Minute
 }
 
 // Price describes optional per-million-token pricing from a profile.

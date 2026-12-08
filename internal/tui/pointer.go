@@ -172,6 +172,7 @@ func (m *Model) scrollPaneX(pane *Pane, direction int) {
 // mousePress starts a selection in the chat input or in the pane body under
 // the cursor, moving keyboard focus only when a pane is clicked.
 func (m *Model) mousePress(ev mouseEvent) tea.Cmd {
+	m.pendingURL = ""
 	if rect, ok := m.inputTextRect(); ok && m.inputHit(rect, ev.X, ev.Y) {
 		m.focus = ChatPaneID
 		m.clearPaneSelections("")
@@ -199,6 +200,11 @@ func (m *Model) mousePress(ev mouseEvent) tea.Cmd {
 			}
 			m.dragKind = dragBody
 			m.dragBody = drag
+			if pane.Kind == "websearch" {
+				if rawURL := pane.URLs[pos.Row]; rawURL != "" {
+					m.pendingURL = rawURL
+				}
+			}
 			return nil
 		}
 	}
@@ -235,6 +241,16 @@ func (m *Model) mouseMotion(ev mouseEvent) tea.Cmd {
 func (m *Model) mouseRelease(_ mouseEvent) tea.Cmd {
 	kind := m.dragKind
 	m.dragKind = dragNone
+	if kind == dragBody && m.pendingURL != "" {
+		pane := m.panes.Panes[m.dragBody.paneID]
+		url := m.pendingURL
+		m.pendingURL = ""
+		if pane == nil || pane.Sel.empty() {
+			openExternalURL(url)
+			return nil
+		}
+	}
+	m.pendingURL = ""
 	if kind == dragInput && !m.inputSel.empty() {
 		return m.setInputCursor(m.inputSel.Focus)
 	}

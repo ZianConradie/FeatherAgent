@@ -440,5 +440,19 @@ func compactDiff(diff string, max int) string {
 	if len(diff) <= max {
 		return diff
 	}
-	return diff[:max] + "\n[diff truncated]"
+	trimmed, _ := truncateText(diff, max)
+	return trimmed + "\n[diff truncated]"
+}
+
+// truncateText cuts text at a byte budget without leaving a partial UTF-8
+// rune behind.
+func truncateText(text string, max int) (string, bool) {
+	if max <= 0 || len(text) <= max {
+		return text, false
+	}
+	cut := text[:max]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut, true
 }

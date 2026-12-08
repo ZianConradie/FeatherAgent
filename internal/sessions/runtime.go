@@ -5,15 +5,19 @@ import (
 	"fmt"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/interaction"
+	"github.com/featheragent/featheragent/internal/skills"
 	"github.com/featheragent/featheragent/internal/usage"
 )
 
 type Runtime struct {
-	Agent        agent.Runtime
-	Store        *Store
-	Session      Metadata
-	Usage        *usage.Tracker
-	SideProvider agent.Provider
+	Agent          agent.Runtime
+	Store          *Store
+	Session        Metadata
+	Usage          *usage.Tracker
+	SideProvider   agent.Provider
+	Skills         *skills.Manager
+	Clarifications *interaction.Broker
 }
 
 func Resume(store *Store, id string, runtime agent.Runtime) (*Runtime, error) {
@@ -153,8 +157,10 @@ func (r *Runtime) persist(event agent.Event) error {
 		record.Type, record.Content = "steering_message", event.Text
 	case agent.EventContextCompacted:
 		record.Type, record.Content, record.Context = "compaction", event.Text, event.Messages
+	case agent.EventTodoUpdated:
+		record.Type, record.Content = "todo_updated", string(event.Data)
 	case agent.EventPermissionAsked, agent.EventPermissionDone, agent.EventUsage,
-		agent.EventRetry, agent.EventRecovery, agent.EventBudgetPaused:
+		agent.EventRetry, agent.EventRecovery, agent.EventBudgetPaused, agent.EventClarification:
 		return nil
 	case agent.EventContextSnapshot, agent.EventCompleted:
 		return nil

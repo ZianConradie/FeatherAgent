@@ -17,14 +17,17 @@ import (
 	"github.com/featheragent/featheragent/internal/compaction"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/demo"
+	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/providers/openai"
 	"github.com/featheragent/featheragent/internal/service"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/skills"
 	"github.com/featheragent/featheragent/internal/tokens"
 	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/tui"
 	"github.com/featheragent/featheragent/internal/usage"
+	"github.com/featheragent/featheragent/internal/web"
 )
 
 var launchTUI = tui.Run
@@ -160,7 +163,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		defer os.Chdir(previousDir)
 		tracker.SetSession(*resumeID)
-		runtime, err := loadRuntime(session.Metadata.WorkingDir, *live, *tuiMode, tracker, counter)
+		runtime, skillManager, clarifications, err := loadRuntime(session.Metadata.WorkingDir, *live, *tuiMode, tracker, counter)
 		if err != nil {
 			return err
 		}
@@ -170,6 +173,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		resumed.Usage = tracker
 		resumed.SideProvider = runtime.SideProvider
+		resumed.Skills = skillManager
+		resumed.Clarifications = clarifications
 		if err := attachSessionTools(resumed); err != nil {
 			return err
 		}
@@ -189,7 +194,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if *live && input == "" {
 		return errors.New("provide a prompt for live mode")
 	}
-	runtime, err := loadRuntime(workingDir, *live, *tuiMode, tracker, counter)
+	runtime, skillManager, clarifications, err := loadRuntime(workingDir, *live, *tuiMode, tracker, counter)
 	if err != nil {
 		return err
 	}
@@ -198,7 +203,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	tracker.SetSession(metadata.ID)
-	runtimeSession := &sessions.Runtime{Agent: runtime, Store: store, Session: metadata, Usage: tracker, SideProvider: runtime.SideProvider}
+	runtimeSession := &sessions.Runtime{Agent: runtime, Store: store, Session: metadata, Usage: tracker, SideProvider: runtime.SideProvider, Skills: skillManager, Clarifications: clarifications}
 	if err := attachSessionTools(runtimeSession); err != nil {
 		return err
 	}
@@ -249,8 +254,8 @@ func resolveArgs(args []string) (workingDir, input string) {
 	return "", strings.TrimSpace(strings.Join(args, " "))
 }
 
-func mockRuntime(workingDir string, tracker *usage.Tracker, counter *tokens.Counter) (agent.Runtime, error) {
-	registry, _, manager, err := tools.NewSystemRegistry(workingDir)
+func mockRuntime(workingDir string, interactive bool, tracker *usage.Tracker, counter *tokens.Counter, skillManager *skills.Manager, clarifications *interaction.Broker) (agent.Runtime, error) {
+	registry, filesystem, manager, err := tools.NewSystemRegistry(workingDir)
 	if err != nil {
 		return agent.Runtime{}, err
 	}
@@ -266,6 +271,22 @@ func mockRuntime(workingDir string, tracker *usage.Tracker, counter *tokens.Coun
 	if err != nil {
 		return agent.Runtime{}, err
 	}
+	permissionsManager := permissions.New(permissions.ModeBypass)
+	if interactive {
+		permissionsManager.SetPrompter(permissionsManager.Broker())
+	}
+	approveSkill := func(ctx context.Context, request agent.PermissionRequest) (bool, error) {
+		if !interactive {
+			return false, errors.New("persistent skill changes require an interactive approval client")
+		}
+		return permissionsManager.Broker().Approve(ctx, permissions.ApprovalInfo{ToolName: "skill", Arguments: string(request.Arguments), Reason: "persistent skill changes always require explicit approval"})
+	}
+	if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
+		FS: filesystem, WorkDir: workingDir, Skills: skillManager, Clarifications: clarifications,
+		ApproveSkill: approveSkill,
+	}); err != nil {
+		return agent.Runtime{}, err
+	}
 	demoRegistry, err := agent.NewRegistry(demoTool{})
 	if err != nil {
 		return agent.Runtime{}, err
@@ -275,20 +296,27 @@ func mockRuntime(workingDir string, tracker *usage.Tracker, counter *tokens.Coun
 	side := &usage.Provider{Inner: base, Tracker: tracker, Counter: counter, Category: "btw"}
 	// The mock provider runs a fixed, harmless script; bypass mode keeps the
 	// deterministic CLI demo working without an approval surface.
-	return agent.Runtime{Provider: provider, SideProvider: side, Registry: registry, Model: "mock", Authorizer: permissions.New(permissions.ModeBypass), Tokens: counter, Usage: tracker, Close: manager.Close}, nil
+	return agent.Runtime{Provider: provider, SideProvider: side, Registry: registry, Model: "mock", Authorizer: permissionsManager, Tokens: counter, Usage: tracker, Close: manager.Close}, nil
 }
 
-func loadRuntime(workingDir string, live, interactive bool, tracker *usage.Tracker, counter *tokens.Counter) (agent.Runtime, error) {
+func loadRuntime(workingDir string, live, interactive bool, tracker *usage.Tracker, counter *tokens.Counter) (agent.Runtime, *skills.Manager, *interaction.Broker, error) {
+	skillManager, err := skills.NewManager(workingDir)
+	if err != nil {
+		return agent.Runtime{}, nil, nil, err
+	}
+	var clarifications *interaction.Broker
+	if interactive {
+		clarifications = interaction.NewBroker()
+	}
 	var runtime agent.Runtime
-	var err error
 	if live {
 		cfg, loadErr := config.Load(workingDir)
 		if loadErr != nil {
-			return agent.Runtime{}, loadErr
+			return agent.Runtime{}, nil, nil, loadErr
 		}
 		runtime, err = configuredRuntime(cfg)
 		if err != nil {
-			return agent.Runtime{}, err
+			return agent.Runtime{}, nil, nil, err
 		}
 		tracker.SetPricing(pricingFromConfig(cfg))
 		runtime.Provider = &usage.Provider{Inner: runtime.Provider, Tracker: tracker, Counter: counter, Category: "main"}
@@ -297,7 +325,7 @@ func loadRuntime(workingDir string, live, interactive bool, tracker *usage.Track
 		}
 		registry, filesystem, manager, err := tools.NewSystemRegistry(workingDir, cfg.RTK.Path)
 		if err != nil {
-			return agent.Runtime{}, err
+			return agent.Runtime{}, nil, nil, err
 		}
 		runtime.InvalidateContext = func() { filesystem.InvalidateReads() }
 		configureTerminal(regTool(registry, "terminal"), cfg)
@@ -323,7 +351,7 @@ func loadRuntime(workingDir string, live, interactive bool, tracker *usage.Track
 
 		mode, err := permissions.ParseMode(cfg.PermissionMode())
 		if err != nil {
-			return agent.Runtime{}, err
+			return agent.Runtime{}, nil, nil, err
 		}
 		permissionsManager := permissions.New(mode)
 		if mode == permissions.ModeAuto {
@@ -339,6 +367,21 @@ func loadRuntime(workingDir string, live, interactive bool, tracker *usage.Track
 			terminal.TokenCount = counter.CountText
 		}
 		runtime.Authorizer = permissionsManager
+		searcher := web.NewDDGS(workingDir, cfg.Web.Python)
+		searcher.Timeout = cfg.WebTimeout()
+		approveSkill := func(ctx context.Context, request agent.PermissionRequest) (bool, error) {
+			if !interactive {
+				return false, errors.New("persistent skill changes require an interactive approval client")
+			}
+			return permissionsManager.Broker().Approve(ctx, permissions.ApprovalInfo{ToolName: "skill", Arguments: string(request.Arguments), Reason: "persistent skill changes always require explicit approval"})
+		}
+		if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
+			FS: filesystem, WorkDir: workingDir, Skills: skillManager, Clarifications: clarifications,
+			Searcher: searcher, Fetcher: web.NewSafeFetcher(), Extractor: searcher,
+			ApproveSkill: approveSkill, CacheTTL: cfg.WebCacheTTL(),
+		}); err != nil {
+			return agent.Runtime{}, nil, nil, err
+		}
 		if cfg.Budget.MaxTokens > 0 || cfg.Budget.MaxCostUSD > 0 {
 			budget := &usage.Budget{Tracker: tracker, MaxTokens: cfg.Budget.MaxTokens, MaxCostUSD: cfg.Budget.MaxCostUSD}
 			if interactive {
@@ -353,18 +396,21 @@ func loadRuntime(workingDir string, live, interactive bool, tracker *usage.Track
 			runtime.Budget = budget
 		}
 	} else {
-		runtime, err = mockRuntime(workingDir, tracker, counter)
+		runtime, err = mockRuntime(workingDir, interactive, tracker, counter, skillManager, clarifications)
 		if err != nil {
-			return agent.Runtime{}, err
+			return agent.Runtime{}, nil, nil, err
 		}
 	}
 
 	prompt, err := config.LoadPrompt()
 	if err != nil {
-		return agent.Runtime{}, err
+		return agent.Runtime{}, nil, nil, err
+	}
+	if index := skillManager.Index(); index != "" {
+		prompt = strings.TrimRight(prompt, "\n") + "\n\n" + index + "\n"
 	}
 	runtime.SystemPrompt = prompt
-	return runtime, nil
+	return runtime, skillManager, clarifications, nil
 }
 
 func pricingFromConfig(cfg config.Config) map[string]usage.Pricing {
