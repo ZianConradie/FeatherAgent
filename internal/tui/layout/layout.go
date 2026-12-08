@@ -23,17 +23,44 @@ type Node struct {
 	Second      *Node
 }
 
-type Tree struct{ Root *Node }
+type Tree struct {
+	Root       *Node
+	priorities map[ID]int
+}
 
-func New(chat ID) *Tree { return &Tree{Root: &Node{Pane: chat}} }
+func New(chat ID) *Tree {
+	return &Tree{Root: &Node{Pane: chat}, priorities: map[ID]int{chat: PriorityChat}}
+}
+
+const (
+	PriorityTool     = 1
+	PrioritySubagent = 2
+	PriorityChat     = 3
+)
 
 func (t *Tree) Add(id ID, chat ID, width, height int) error {
+	return t.AddWithPriority(id, chat, width, height, 0)
+}
+
+// AddWithPriority splits the largest eligible pane. Equal physical areas are
+// resolved in favor of tool panes, then subagent panes, then chat.
+func (t *Tree) AddWithPriority(id ID, chat ID, width, height, priority int) error {
 	if id == "" || t.Root == nil {
 		return errors.New("pane id and layout root are required")
+	}
+	if priority <= 0 {
+		priority = PriorityTool
+		if id == chat {
+			priority = PriorityChat
+		}
 	}
 	if _, ok := t.Find(id, width, height); ok {
 		return errors.New("pane already exists in layout")
 	}
+	if t.priorities == nil {
+		t.priorities = map[ID]int{}
+	}
+	t.priorities[id] = priority
 	leaves := t.Leaves(width, height)
 	if len(leaves) == 0 {
 		return errors.New("layout has no leaves")
@@ -45,8 +72,10 @@ func (t *Tree) Add(id ID, chat ID, width, height int) error {
 		if a.Rect.Area() != b.Rect.Area() {
 			return a.Rect.Area() > b.Rect.Area()
 		}
-		if (a.ID == chat) != (b.ID == chat) {
-			return a.ID != chat
+		aPriority := t.priorityOf(a.ID, chat)
+		bPriority := t.priorityOf(b.ID, chat)
+		if aPriority != bPriority {
+			return aPriority < bPriority
 		}
 		if a.Rect.Y != b.Rect.Y {
 			return a.Rect.Y < b.Rect.Y
@@ -128,6 +157,16 @@ func (t *Tree) parentOrientation(id ID) Orientation {
 	return orientation
 }
 
+func (t *Tree) priorityOf(id, chat ID) int {
+	if priority := t.priorities[id]; priority > 0 {
+		return priority
+	}
+	if id == chat {
+		return PriorityChat
+	}
+	return PriorityTool
+}
+
 // Leaves computes each pane rectangle by recursively splitting the available area.
 func (t *Tree) Leaves(width, height int) []Leaf {
 	if t.Root == nil || width < 1 || height < 1 {
@@ -197,7 +236,11 @@ func (t *Tree) Remove(id, chat ID) bool {
 		}
 		return false
 	}
-	return remove(&t.Root)
+	removed := remove(&t.Root)
+	if removed {
+		delete(t.priorities, id)
+	}
+	return removed
 }
 
 func (t *Tree) Contains(id ID, width, height int) bool {

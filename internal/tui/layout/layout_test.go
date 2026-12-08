@@ -80,6 +80,50 @@ func TestPhysicalAspectThresholdBoundaries(t *testing.T) {
 	}
 }
 
+func TestEqualAreaSplitPriorityPrefersToolThenSubagentThenChat(t *testing.T) {
+	// Four equal leaves: tool1/tool2 are ordinary, sub is a subagent client
+	// and chat is the permanent chat pane.
+	tree := &Tree{
+		Root: &Node{Orientation: Horizontal,
+			First:  &Node{Orientation: Vertical, First: &Node{Pane: "tool1"}, Second: &Node{Pane: "sub"}},
+			Second: &Node{Orientation: Vertical, First: &Node{Pane: "tool2"}, Second: &Node{Pane: "chat"}},
+		},
+		priorities: map[ID]int{"tool1": PriorityTool, "tool2": PriorityTool, "sub": PrioritySubagent, "chat": PriorityChat},
+	}
+	beforeTool, _ := tree.Find("tool1", 80, 40)
+	beforeSub, _ := tree.Find("sub", 80, 40)
+	if err := tree.AddWithPriority("new", "chat", 80, 40, PriorityTool); err != nil {
+		t.Fatal(err)
+	}
+	afterTool, _ := tree.Find("tool1", 80, 40)
+	afterSub, _ := tree.Find("sub", 80, 40)
+	if afterTool == beforeTool || afterSub != beforeSub {
+		t.Fatalf("equal-area split did not choose an ordinary tool pane: tool %+v->%+v sub %+v->%+v", beforeTool, afterTool, beforeSub, afterSub)
+	}
+	if chat, ok := tree.Find("chat", 80, 40); !ok || chat != (Rect{X: 40, Y: 20, Width: 40, Height: 20}) {
+		t.Fatalf("chat moved during equal-area split: %+v", chat)
+	}
+
+	// With no ordinary candidates, the subagent client is split before chat.
+	tree = &Tree{
+		Root:       &Node{Orientation: Horizontal, First: &Node{Pane: "sub"}, Second: &Node{Pane: "chat"}},
+		priorities: map[ID]int{"sub": PrioritySubagent, "chat": PriorityChat},
+	}
+	beforeChat, _ := tree.Find("chat", 80, 40)
+	beforeSub2, _ := tree.Find("sub", 80, 40)
+	if err := tree.AddWithPriority("new", "chat", 80, 40, PriorityTool); err != nil {
+		t.Fatal(err)
+	}
+	afterChat, _ := tree.Find("chat", 80, 40)
+	afterSub2, _ := tree.Find("sub", 80, 40)
+	if beforeChat != afterChat {
+		t.Fatalf("chat was split before subagent: before=%+v after=%+v", beforeChat, afterChat)
+	}
+	if beforeSub2 == afterSub2 {
+		t.Fatal("equal-area split did not choose the subagent pane")
+	}
+}
+
 func TestSplitResizeAndRemovePreserveChat(t *testing.T) {
 	tree := New("chat")
 	if err := tree.Add("one", "chat", 120, 40); err != nil {

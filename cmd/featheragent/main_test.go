@@ -2,14 +2,57 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/demo"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/subagents"
 )
+
+type immediateProvider struct{}
+
+func (immediateProvider) Stream(_ context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	events := make(chan agent.StreamEvent, 1)
+	errCh := make(chan error)
+	events <- agent.StreamEvent{TextDelta: "worker report", Finish: true}
+	close(events)
+	close(errCh)
+	return events, errCh
+}
+
+func TestSubagentEventsPersistWithAgentID(t *testing.T) {
+	root := t.TempDir()
+	store := sessions.NewStore(filepath.Join(root, "sessions"))
+	metadata, err := store.Create(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := subagents.NewManager(subagents.Options{
+		Profiles: map[string]subagents.Profile{"worker": {Description: "worker"}},
+		Factory: func(subagents.Profile, string) (subagents.WorkerDeps, error) {
+			return subagents.WorkerDeps{Runtime: agent.Runtime{Provider: immediateProvider{}}}, nil
+		},
+	})
+	t.Cleanup(func() { _ = manager.Close() })
+	bindSubagentPersistence(manager, store, metadata.ID)
+	worker, err := manager.Delegate("worker", "persist me", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-worker.DoneChan()
+	data, err := os.ReadFile(filepath.Join(store.Root, metadata.ID, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"agent_id":"`+worker.ID+`"`) || !strings.Contains(string(data), "subagent_completed") {
+		t.Fatalf("subagent persistence missing agent attribution: %s", data)
+	}
+}
 
 func TestTUIFlagLaunchesWithoutPrompt(t *testing.T) {
 	root := t.TempDir()

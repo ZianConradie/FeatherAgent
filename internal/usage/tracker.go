@@ -20,7 +20,7 @@ type Pricing struct {
 // Call is one completed model request.
 type Call struct {
 	SessionID        string
-	AgentID          string // reserved for future subagent usage
+	AgentID          string // per-worker attribution for subagent usage
 	Model            string
 	Category         string
 	InputTokens      int
@@ -59,7 +59,7 @@ type Totals struct {
 	OverheadTokens   int64
 	RTKSavedTokens   int64
 	Models           map[string]*Totals
-	Subagents        map[string]*Totals // reserved for future subagent usage
+	Subagents        map[string]*Totals // per-subagent totals
 	InternalCalls    map[string]int64
 }
 

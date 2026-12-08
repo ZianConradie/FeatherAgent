@@ -21,6 +21,8 @@ type Config struct {
 	Context     Context             `yaml:"context" json:"context"`
 	Budget      Budget              `yaml:"budget" json:"budget"`
 	Web         Web                 `yaml:"web" json:"web"`
+	// SubagentConcurrency caps simultaneously running disposable workers.
+	SubagentConcurrency int `yaml:"subagent_concurrency,omitempty" json:"subagent_concurrency,omitempty"`
 }
 
 // Web configures the replaceable search/extraction backend. DDGS is the only
@@ -216,6 +218,9 @@ func (c Config) Validate() error {
 	}
 	if c.Web.CacheSeconds < 0 || c.Web.CacheSeconds > 86400 {
 		return errors.New("web.cache_seconds must be between 0 and 86400")
+	}
+	if c.SubagentConcurrency < 0 || c.SubagentConcurrency > 32 {
+		return errors.New("subagent_concurrency must be between 0 and 32")
 	}
 	for name, profile := range c.Subagents {
 		if profile.ContextWindow < 0 || profile.MaxOutputTokens < 0 {

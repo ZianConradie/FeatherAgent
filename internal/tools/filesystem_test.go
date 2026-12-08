@@ -48,6 +48,40 @@ func TestFileToolsReadEditWriteBaselines(t *testing.T) {
 	}
 }
 
+func TestFileSystemForkSharesPathsButNotReadState(t *testing.T) {
+	root := t.TempDir()
+	fs, err := NewFileSystem(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "shared.txt")
+	if err := os.WriteFile(path, []byte("one\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	child := fs.Fork()
+	if _, err := (&ReadFileTool{FS: fs}).Execute(context.Background(), json.RawMessage(`{"path":"shared.txt"}`)); err != nil {
+		t.Fatal(err)
+	}
+	// The parent's read must not authorize a child write: read state is
+	// independent per agent even though the path lock is shared.
+	if _, err := (&WriteFileTool{FS: child}).Execute(context.Background(), json.RawMessage(`{"path":"shared.txt","content":"two\n"}`)); err == nil {
+		t.Fatal("fork inherited the parent's read authorization")
+	}
+	if _, err := (&ReadFileTool{FS: child}).Execute(context.Background(), json.RawMessage(`{"path":"shared.txt"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&WriteFileTool{FS: child}).Execute(context.Background(), json.RawMessage(`{"path":"shared.txt","content":"two\n"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&WriteFileTool{FS: fs}).Execute(context.Background(), json.RawMessage(`{"path":"shared.txt","content":"three\n"}`)); err == nil {
+		t.Fatal("parent overwrote a file changed by a fork without re-reading")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "two\n" {
+		t.Fatalf("shared file = %q err=%v", data, err)
+	}
+}
+
 func TestFileToolsRejectUnsafeAndStaleWrites(t *testing.T) {
 	root := t.TempDir()
 	fs, err := NewFileSystem(root)

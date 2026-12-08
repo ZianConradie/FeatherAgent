@@ -90,5 +90,9 @@ func (m *Model) handleApprovalKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	if quit {
 		return true, tea.Quit
 	}
+	if m.attached != nil {
+		// The parent model keeps the nested approval waiter alive.
+		return true, nil
+	}
 	return true, m.waitApproval()
 }

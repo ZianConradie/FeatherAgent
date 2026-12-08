@@ -34,6 +34,7 @@ type Record struct {
 	ToolName   string           `json:"tool_name,omitempty"`
 	Output     string           `json:"output,omitempty"`
 	Error      string           `json:"error,omitempty"`
+	AgentID    string           `json:"agent_id,omitempty"`
 	// Context is a compacted replacement context. The original records remain
 	// untouched; replay starts from the latest context and appends later records.
 	Context []agent.Message `json:"context,omitempty"`
@@ -264,7 +265,7 @@ func replay(records []Record) []agent.Message {
 			if len(record.Context) > 0 {
 				messages = cloneMessages(record.Context)
 			}
-		case "user_message", "steering_message":
+		case "user_message", "steering_message", "agent_message":
 			content := record.Content
 			if record.Type == "steering_message" {
 				content = "Steering guidance: " + content

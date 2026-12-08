@@ -17,6 +17,7 @@ type Provider struct {
 	Tracker  *Tracker
 	Counter  *tokens.Counter
 	Category string
+	AgentID  string
 }
 
 func (p *Provider) Stream(ctx context.Context, req agent.Request) (<-chan agent.StreamEvent, <-chan error) {
@@ -46,6 +47,7 @@ func (p *Provider) Stream(ctx context.Context, req agent.Request) (<-chan agent.
 			recorded = true
 			_ = p.Tracker.RecordCall(Call{
 				SessionID:        p.Tracker.Session(),
+				AgentID:          p.AgentID,
 				Model:            req.Model,
 				Category:         p.Category,
 				InputTokens:      usage.InputTokens,

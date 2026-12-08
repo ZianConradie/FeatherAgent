@@ -18,12 +18,33 @@ func NewSystemRegistry(workDir string, rtkPath ...string) (*agent.Registry, *Fil
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	manager := NewProcessManager()
 	path := ""
 	if len(rtkPath) > 0 {
 		path = rtkPath[0]
 	}
-	terminal := &TerminalTool{WorkDir: workDir, Manager: manager, Enabled: true, RTK: rtk.New(path)}
+	registry, fs, manager, err := NewSystemRegistryWithFS(workDir, fs, NewProcessManager(), path)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return registry, fs, manager, nil
+}
+
+// NewSystemRegistryWithFS builds the standard file/process tool set around an
+// existing filesystem and process manager. Subagents pass a forked filesystem
+// and a child process manager so locks are shared while read dedup and process
+// ownership remain independent.
+func NewSystemRegistryWithFS(workDir string, fs *FileSystem, manager *ProcessManager, rtkPath string) (*agent.Registry, *FileSystem, *ProcessManager, error) {
+	if fs == nil {
+		var err error
+		fs, err = NewFileSystem(workDir)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if manager == nil {
+		manager = NewProcessManager()
+	}
+	terminal := &TerminalTool{WorkDir: workDir, Manager: manager, Enabled: true, RTK: rtk.New(rtkPath)}
 	registry, err := agent.NewRegistry(terminal, &ProcessTool{Manager: manager}, &ReadFileTool{FS: fs}, &EditFileTool{FS: fs}, &WriteFileTool{FS: fs})
 	if err != nil {
 		return nil, nil, nil, err
@@ -49,15 +70,22 @@ type Milestone7Tools struct {
 	Extractor      web.Extractor
 	ApproveSkill   SkillApprove
 	CacheTTL       time.Duration
+	// Todo overrides the default legacy project checklist with an
+	// independently owned session/agent checklist.
+	Todo *TodoTool
 }
 
 func RegisterMilestone7(registry *agent.Registry, options Milestone7Tools) error {
 	if registry == nil {
 		return nil
 	}
-	todo, err := NewTodoTool(options.WorkDir)
-	if err != nil {
-		return err
+	todo := options.Todo
+	if todo == nil {
+		var err error
+		todo, err = NewTodoTool(options.WorkDir)
+		if err != nil {
+			return err
+		}
 	}
 	cache := NewWebCache(options.CacheTTL)
 	for _, tool := range []agent.Tool{

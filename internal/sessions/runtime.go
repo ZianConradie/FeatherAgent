@@ -18,6 +18,10 @@ type Runtime struct {
 	SideProvider   agent.Provider
 	Skills         *skills.Manager
 	Clarifications *interaction.Broker
+	// Subagents is a *subagents.Manager when orchestration is configured. It is
+	// intentionally an interface here to keep session persistence independent
+	// of the orchestration package.
+	Subagents any
 }
 
 func Resume(store *Store, id string, runtime agent.Runtime) (*Runtime, error) {
@@ -159,6 +163,8 @@ func (r *Runtime) persist(event agent.Event) error {
 		record.Type, record.Content, record.Context = "compaction", event.Text, event.Messages
 	case agent.EventTodoUpdated:
 		record.Type, record.Content = "todo_updated", string(event.Data)
+	case agent.EventAgentMessage:
+		record.Type, record.Content = "agent_message", event.Text
 	case agent.EventPermissionAsked, agent.EventPermissionDone, agent.EventUsage,
 		agent.EventRetry, agent.EventRecovery, agent.EventBudgetPaused, agent.EventClarification:
 		return nil

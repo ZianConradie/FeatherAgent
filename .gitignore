@@ -25,6 +25,7 @@ id_ed25519
 # Local FeatherAgent memory, todo and session/usage data
 .featheragent/MEMORY.md
 .featheragent/todos.json
+.featheragent/todos/
 .featheragent/sessions/
 .featheragent/usage/
 **/.config/featheragent/sessions/

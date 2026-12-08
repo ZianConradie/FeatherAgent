@@ -23,6 +23,7 @@ import (
 	"github.com/featheragent/featheragent/internal/service"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/skills"
+	"github.com/featheragent/featheragent/internal/subagents"
 	"github.com/featheragent/featheragent/internal/tokens"
 	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/tui"
@@ -163,7 +164,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		defer os.Chdir(previousDir)
 		tracker.SetSession(*resumeID)
-		runtime, skillManager, clarifications, err := loadRuntime(session.Metadata.WorkingDir, *live, *tuiMode, tracker, counter)
+		runtime, skillManager, clarifications, subagentManager, err := loadRuntime(session.Metadata.WorkingDir, *resumeID, *live, *tuiMode, store, tracker, counter)
 		if err != nil {
 			return err
 		}
@@ -175,6 +176,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		resumed.SideProvider = runtime.SideProvider
 		resumed.Skills = skillManager
 		resumed.Clarifications = clarifications
+		resumed.Subagents = subagentManager
+		bindSubagentPersistence(subagentManager, store, *resumeID)
 		if err := attachSessionTools(resumed); err != nil {
 			return err
 		}
@@ -194,16 +197,17 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if *live && input == "" {
 		return errors.New("provide a prompt for live mode")
 	}
-	runtime, skillManager, clarifications, err := loadRuntime(workingDir, *live, *tuiMode, tracker, counter)
-	if err != nil {
-		return err
-	}
 	metadata, err := store.Create(workingDir)
 	if err != nil {
 		return err
 	}
 	tracker.SetSession(metadata.ID)
-	runtimeSession := &sessions.Runtime{Agent: runtime, Store: store, Session: metadata, Usage: tracker, SideProvider: runtime.SideProvider, Skills: skillManager, Clarifications: clarifications}
+	runtime, skillManager, clarifications, subagentManager, err := loadRuntime(workingDir, metadata.ID, *live, *tuiMode, store, tracker, counter)
+	if err != nil {
+		return err
+	}
+	runtimeSession := &sessions.Runtime{Agent: runtime, Store: store, Session: metadata, Usage: tracker, SideProvider: runtime.SideProvider, Skills: skillManager, Clarifications: clarifications, Subagents: subagentManager}
+	bindSubagentPersistence(subagentManager, store, metadata.ID)
 	if err := attachSessionTools(runtimeSession); err != nil {
 		return err
 	}
@@ -254,7 +258,7 @@ func resolveArgs(args []string) (workingDir, input string) {
 	return "", strings.TrimSpace(strings.Join(args, " "))
 }
 
-func mockRuntime(workingDir string, interactive bool, tracker *usage.Tracker, counter *tokens.Counter, skillManager *skills.Manager, clarifications *interaction.Broker) (agent.Runtime, error) {
+func mockRuntime(workingDir, sessionID string, interactive bool, tracker *usage.Tracker, counter *tokens.Counter, skillManager *skills.Manager, clarifications *interaction.Broker) (agent.Runtime, error) {
 	registry, filesystem, manager, err := tools.NewSystemRegistry(workingDir)
 	if err != nil {
 		return agent.Runtime{}, err
@@ -281,9 +285,13 @@ func mockRuntime(workingDir string, interactive bool, tracker *usage.Tracker, co
 		}
 		return permissionsManager.Broker().Approve(ctx, permissions.ApprovalInfo{ToolName: "skill", Arguments: string(request.Arguments), Reason: "persistent skill changes always require explicit approval"})
 	}
+	todo, err := tools.NewTodoToolFor(workingDir, sessionID)
+	if err != nil {
+		return agent.Runtime{}, err
+	}
 	if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 		FS: filesystem, WorkDir: workingDir, Skills: skillManager, Clarifications: clarifications,
-		ApproveSkill: approveSkill,
+		ApproveSkill: approveSkill, Todo: todo,
 	}); err != nil {
 		return agent.Runtime{}, err
 	}
@@ -299,24 +307,25 @@ func mockRuntime(workingDir string, interactive bool, tracker *usage.Tracker, co
 	return agent.Runtime{Provider: provider, SideProvider: side, Registry: registry, Model: "mock", Authorizer: permissionsManager, Tokens: counter, Usage: tracker, Close: manager.Close}, nil
 }
 
-func loadRuntime(workingDir string, live, interactive bool, tracker *usage.Tracker, counter *tokens.Counter) (agent.Runtime, *skills.Manager, *interaction.Broker, error) {
+func loadRuntime(workingDir, sessionID string, live, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter) (agent.Runtime, *skills.Manager, *interaction.Broker, *subagents.Manager, error) {
 	skillManager, err := skills.NewManager(workingDir)
 	if err != nil {
-		return agent.Runtime{}, nil, nil, err
+		return agent.Runtime{}, nil, nil, nil, err
 	}
 	var clarifications *interaction.Broker
 	if interactive {
 		clarifications = interaction.NewBroker()
 	}
 	var runtime agent.Runtime
+	var subagentManager *subagents.Manager
 	if live {
 		cfg, loadErr := config.Load(workingDir)
 		if loadErr != nil {
-			return agent.Runtime{}, nil, nil, loadErr
+			return agent.Runtime{}, nil, nil, nil, loadErr
 		}
 		runtime, err = configuredRuntime(cfg)
 		if err != nil {
-			return agent.Runtime{}, nil, nil, err
+			return agent.Runtime{}, nil, nil, nil, err
 		}
 		tracker.SetPricing(pricingFromConfig(cfg))
 		runtime.Provider = &usage.Provider{Inner: runtime.Provider, Tracker: tracker, Counter: counter, Category: "main"}
@@ -325,7 +334,7 @@ func loadRuntime(workingDir string, live, interactive bool, tracker *usage.Track
 		}
 		registry, filesystem, manager, err := tools.NewSystemRegistry(workingDir, cfg.RTK.Path)
 		if err != nil {
-			return agent.Runtime{}, nil, nil, err
+			return agent.Runtime{}, nil, nil, nil, err
 		}
 		runtime.InvalidateContext = func() { filesystem.InvalidateReads() }
 		configureTerminal(regTool(registry, "terminal"), cfg)
@@ -351,7 +360,7 @@ func loadRuntime(workingDir string, live, interactive bool, tracker *usage.Track
 
 		mode, err := permissions.ParseMode(cfg.PermissionMode())
 		if err != nil {
-			return agent.Runtime{}, nil, nil, err
+			return agent.Runtime{}, nil, nil, nil, err
 		}
 		permissionsManager := permissions.New(mode)
 		if mode == permissions.ModeAuto {
@@ -380,7 +389,7 @@ func loadRuntime(workingDir string, live, interactive bool, tracker *usage.Track
 			Searcher: searcher, Fetcher: web.NewSafeFetcher(), Extractor: searcher,
 			ApproveSkill: approveSkill, CacheTTL: cfg.WebCacheTTL(),
 		}); err != nil {
-			return agent.Runtime{}, nil, nil, err
+			return agent.Runtime{}, nil, nil, nil, err
 		}
 		if cfg.Budget.MaxTokens > 0 || cfg.Budget.MaxCostUSD > 0 {
 			budget := &usage.Budget{Tracker: tracker, MaxTokens: cfg.Budget.MaxTokens, MaxCostUSD: cfg.Budget.MaxCostUSD}
@@ -395,22 +404,46 @@ func loadRuntime(workingDir string, live, interactive bool, tracker *usage.Track
 			}
 			runtime.Budget = budget
 		}
+		subagentManager = buildSubagentManager(cfg, workingDir, sessionID, interactive, store, tracker, counter, skillManager, filesystem, manager, permissionsManager, runtime.Budget)
+		if subagentManager != nil {
+			if err := registry.Register(&subagents.DelegateTool{Manager: subagentManager}); err != nil {
+				return agent.Runtime{}, nil, nil, nil, err
+			}
+			if err := registry.Register(&subagents.MessageTool{Manager: subagentManager, Sender: "parent", Parent: true}); err != nil {
+				return agent.Runtime{}, nil, nil, nil, err
+			}
+			runtime.Mailbox = subagentManager
+			parentClose := runtime.Close
+			runtime.Close = func() error {
+				managerErr := subagentManager.Close()
+				if parentClose != nil {
+					return errors.Join(managerErr, parentClose())
+				}
+				return managerErr
+			}
+		}
 	} else {
-		runtime, err = mockRuntime(workingDir, interactive, tracker, counter, skillManager, clarifications)
+		runtime, err = mockRuntime(workingDir, sessionID, interactive, tracker, counter, skillManager, clarifications)
 		if err != nil {
-			return agent.Runtime{}, nil, nil, err
+			return agent.Runtime{}, nil, nil, nil, err
 		}
 	}
 
 	prompt, err := config.LoadPrompt()
 	if err != nil {
-		return agent.Runtime{}, nil, nil, err
+		return agent.Runtime{}, nil, nil, nil, err
 	}
 	if index := skillManager.Index(); index != "" {
 		prompt = strings.TrimRight(prompt, "\n") + "\n\n" + index + "\n"
 	}
+	if subagentManager != nil {
+		if index := subagentManager.Index(); index != "" {
+			prompt = strings.TrimRight(prompt, "\n") + "\n\n" + index + "\n"
+		}
+		subagentManager.SetParentPrompt(prompt)
+	}
 	runtime.SystemPrompt = prompt
-	return runtime, skillManager, clarifications, nil
+	return runtime, skillManager, clarifications, subagentManager, nil
 }
 
 func pricingFromConfig(cfg config.Config) map[string]usage.Pricing {

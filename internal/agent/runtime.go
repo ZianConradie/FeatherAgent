@@ -103,6 +103,17 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 				drainingSteering = false
 			}
 		}
+		if r.Mailbox != nil {
+			for _, message := range r.Mailbox.DrainMessages() {
+				if strings.TrimSpace(message.Content) == "" {
+					continue
+				}
+				messages = append(messages, message)
+				if !emit(Event{Type: EventAgentMessage, Text: message.Content}) {
+					return "", ctx.Err()
+				}
+			}
+		}
 		snapshot := append([]Message(nil), messages...)
 		if !emit(Event{Type: EventContextSnapshot, Messages: snapshot}) {
 			return "", ctx.Err()

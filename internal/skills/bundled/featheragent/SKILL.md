@@ -27,9 +27,13 @@ implemented behavior.
 - `memory` — read, write or append `.featheragent/MEMORY.md` in the project.
 - `skill` — read, create, update or delete standard Agent Skills. Persistent
   mutations always require explicit approval.
-- `todo` — read, replace or merge a project task list. Statuses are `pending`,
-  `in_progress`, `completed` and `cancelled`.
+- `todo` — read, replace or merge the current session/agent task list.
+  Statuses are `pending`, `in_progress`, `completed` and `cancelled`.
 - `ask_user` — ask one to five clarification questions and wait for answers.
+- `delegate` — start a configured subagent profile asynchronously and return
+  its unique agent ID. Workers get fresh contexts and a disposable runtime.
+- `message_agent` — send a message to the parent (from a subagent) or to an
+  active child (from the parent). Delivery waits for the next model round.
 
 Web tools require the isolated integration in `integrations/ddgs/`. Run
 `integrations/ddgs/setup.sh`; without it the tools fail with an actionable
@@ -40,6 +44,9 @@ error rather than silently changing backend.
 Implemented slash commands are `/help`, `/permissions`, `/btw`, `/steer`,
 `/compact`, `/usage`, `/skills`, `/cancel` and `/quit`. Installed skills can be
 invoked as `/skill-name`; built-in command names always win collisions.
+Each subagent appears as a complete nested client in its own pane. Click a
+subagent pane to focus it; `Ctrl+Tab` returns focus to the parent client.
+Running subagent panes are protected from expiry and eviction.
 
 ## Configuration
 
@@ -60,6 +67,12 @@ context:
 budget:
   max_tokens: 200000
   max_cost_usd: 2.00
+subagent_concurrency: 2
+subagents:
+  reviewer:
+    model: profile
+    effort: low
+    description: Reviews changes and reports concrete risks.
 web:
   provider: ddgs
   timeout_seconds: 30
@@ -71,6 +84,9 @@ permissions:
 Prices are optional per subagent profile using `input_per_mtok`,
 `output_per_mtok` and `cached_per_mtok`. Credentials come only from the
 environment variable named by `providers.<name>.api_key_env`.
+`subagent_concurrency` defaults to 2 and accepts 0–32; each profile needs a
+`model`, `effort` and natural-language `description`. The parent selects a
+profile by description; there is no hardcoded task-to-model mapping.
 
 ## Skills and memory
 
@@ -97,3 +113,11 @@ clarification questions. Plan mode denies memory writes, todo mutations and
 skill mutations. Every persistent skill mutation also requires its separate
 explicit approval, including in Bypass mode. Terminal commands remain denied
 in Plan mode pending sandbox hardening.
+
+Subagents inherit the project directory and the parent's live permission mode
+and budget. They cannot elevate permissions, delegate further, or message
+siblings. Child approvals and clarifications are routed to their nested
+client. A child may hand off an owned process to the parent with `process`;
+unhanded child processes are closed when the worker finishes. Subagent spawn,
+message, lifecycle and completion events are appended to the parent session's
+JSONL with an `agent_id` and remain available to `session_search`.

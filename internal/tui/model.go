@@ -17,6 +17,7 @@ import (
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/skills"
+	"github.com/featheragent/featheragent/internal/subagents"
 	"github.com/featheragent/featheragent/internal/tui/layout"
 	"github.com/featheragent/featheragent/internal/usage"
 )
@@ -69,6 +70,16 @@ type Model struct {
 	clarAnswers    []string
 	pendingURL     string
 
+	// Subagent clients attached to this model's panes.
+	subagents     *subagents.Manager
+	nested        map[string]*Model
+	nestedPane    map[string]layout.ID
+	nestedEvents  map[string]<-chan agent.Event
+	nestedIDs     map[layout.ID]string
+	clientID      string
+	attached      *subagents.Worker
+	attachManager *subagents.Manager
+
 	// Mouse, selection and scrolling state.
 	reassembler     sequenceReassembler // rejoins escape sequences split across reads
 	inputBlockY     int                 // screen row of the chat input's top border
@@ -86,7 +97,7 @@ func New(runtime *sessions.Runtime) *Model {
 	input.ShowLineNumbers = false
 	input.SetHeight(3)
 	input.Focus()
-	model := &Model{runtime: runtime, input: input, panes: NewPaneManager(80, 24), focus: ChatPaneID, callPanes: make(map[string]layout.ID), status: "ready", historyAt: -1, chatFollow: true}
+	model := &Model{runtime: runtime, input: input, panes: NewPaneManager(80, 24), focus: ChatPaneID, callPanes: make(map[string]layout.ID), status: "ready", historyAt: -1, chatFollow: true, nested: map[string]*Model{}, nestedPane: map[string]layout.ID{}, nestedEvents: map[string]<-chan agent.Event{}, nestedIDs: map[layout.ID]string{}}
 	if runtime != nil {
 		for _, message := range runtime.Agent.History {
 			switch message.Role {
@@ -101,6 +112,9 @@ func New(runtime *sessions.Runtime) *Model {
 		}
 		model.clarifications = runtime.Clarifications
 		model.skills = runtime.Skills
+		if manager, ok := runtime.Subagents.(*subagents.Manager); ok {
+			model.subagents = manager
+		}
 		model.restoreTodo()
 	}
 	return model
@@ -135,9 +149,9 @@ func (m *Model) Init() tea.Cmd {
 	if m.initialPrompt != "" {
 		prompt := m.initialPrompt
 		m.initialPrompt = ""
-		return tea.Batch(tickCmd(), m.waitApproval(), m.waitClarification(), m.startTurn(prompt))
+		return tea.Batch(tickCmd(), m.waitApproval(), m.waitClarification(), m.startTurn(prompt), m.waitSubagentEvent())
 	}
-	return tea.Batch(tickCmd(), m.waitApproval(), m.waitClarification())
+	return tea.Batch(tickCmd(), m.waitApproval(), m.waitClarification(), m.waitSubagentEvent())
 }
 
 // waitApproval blocks in a tea command until the runtime asks for permission.
@@ -175,15 +189,59 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// escape sequence; any other message ends the hold.
 		m.reassembler.releaseEscHold()
 	}
+	if key, ok := msg.(tea.KeyMsg); ok && m.attached == nil && m.overlay == "" && m.approval == nil && m.clarification == nil {
+		if child, _, _, inside := m.focusedNested(); inside && key.String() != "ctrl+tab" && key.String() != "ctrl+c" {
+			_, cmd := child.Update(key)
+			return m, cmd
+		}
+	}
+	if mouse, ok := msg.(tea.MouseMsg); ok && m.attached == nil {
+		m.focusAt(mouse.X, mouse.Y)
+		if child, _, rect, inside := m.nestedAt(mouse.X, mouse.Y); inside {
+			local := mouse
+			local.X -= rect.X
+			local.Y -= rect.Y
+			_, cmd := child.Update(local)
+			return m, cmd
+		}
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.panes.Resize(msg.Width, max(1, msg.Height-7))
 		m.input.SetWidth(max(1, msg.Width-4))
+		m.resizeNested()
 		return m, m.repositionInput()
 	case tickMsg:
 		m.panes.Expire(time.Time(msg))
-		return m, tickCmd()
+		m.cleanupNested()
+		cmds := m.syncSubagents()
+		for _, child := range m.nested {
+			_, _ = child.Update(msg)
+		}
+		return m, tea.Batch(append(cmds, tickCmd())...)
+	case subagentEventMsg:
+		cmd := m.handleSubagentEvent(msg.event)
+		return m, tea.Batch(cmd, m.waitSubagentEvent())
+	case nestedEventMsg:
+		return m, m.handleNestedEvent(msg)
+	case nestedEventClosedMsg:
+		delete(m.nestedEvents, msg.id)
+		return m, nil
+	case nestedApprovalMsg:
+		if child := m.nested[msg.id]; child != nil {
+			child.approval = msg.approval
+			child.overlay = approvalOverlay(msg.approval)
+			child.status = "waiting for permission"
+		}
+		return m, m.waitNestedApproval(msg.id)
+	case nestedApprovalClosedMsg:
+		return m, nil
+	case nestedClarificationMsg:
+		if child := m.nested[msg.id]; child != nil {
+			child.startClarification(msg.request)
+		}
+		return m, m.waitNestedClarification(msg.id)
 	case eventMsg:
 		m.handleEvent(msg.event)
 		if m.turnEvents != nil {
@@ -312,14 +370,22 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
 		}
 		return tea.Quit
 	case "esc":
-		if m.turnCancel != nil && time.Since(m.lastEsc) < 400*time.Millisecond {
-			m.turnCancel()
+		if (m.turnCancel != nil || m.subagents != nil) && time.Since(m.lastEsc) < 400*time.Millisecond {
+			if m.turnCancel != nil {
+				m.turnCancel()
+			}
+			if m.subagents != nil {
+				m.subagents.CancelAll()
+			}
 			m.status = "cancelling"
 			m.lastEsc = time.Time{}
 		} else {
 			m.lastEsc = time.Now()
 			m.status = "press Esc again to cancel"
 		}
+		return nil
+	case "ctrl+tab":
+		m.focusNext()
 		return nil
 	case "tab":
 		if strings.HasPrefix(m.input.Value(), "/") {
@@ -458,14 +524,21 @@ func (m *Model) handleInput(text string) tea.Cmd {
 	m.historyAt = -1
 	switch {
 	case text == "/help":
-		m.overlay = "Commands: /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes pane focus or completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
+		m.overlay = "Commands: /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
 	case strings.HasPrefix(text, "/permissions"):
 		m.handlePermissions(strings.TrimSpace(strings.TrimPrefix(text, "/permissions")))
 	case text == "/quit":
 		return tea.Quit
 	case text == "/cancel":
-		if m.turnCancel != nil {
-			m.turnCancel()
+		if m.attached != nil {
+			m.cancelAttached()
+		} else {
+			if m.turnCancel != nil {
+				m.turnCancel()
+			}
+			if m.subagents != nil {
+				m.subagents.CancelAll()
+			}
 		}
 	case text == "/compact":
 		if m.turnActive {
@@ -488,7 +561,9 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		}
 	case strings.HasPrefix(text, "/steer "):
 		guidance := strings.TrimSpace(strings.TrimPrefix(text, "/steer "))
-		if m.turnActive && guidance != "" {
+		if m.attached != nil && guidance != "" {
+			m.steerAttached(guidance)
+		} else if m.turnActive && guidance != "" {
 			select {
 			case m.steering <- guidance:
 				m.status = "steering queued for next model round"
@@ -522,6 +597,9 @@ func (m *Model) handleInput(text string) tea.Cmd {
 }
 
 func (m *Model) startTurn(text string) tea.Cmd {
+	if m.attached != nil {
+		return m.runAttached(text)
+	}
 	if m.runtime == nil {
 		m.status = "session runtime is unavailable"
 		return nil
@@ -665,6 +743,8 @@ func (m *Model) handleEvent(event agent.Event) {
 		m.snapshot = append([]agent.Message(nil), event.Messages...)
 	case agent.EventUsage:
 		// Usage is persisted by the tracker; /usage renders the aggregate.
+	case agent.EventAgentMessage:
+		m.appendChat("\n[agent message] " + event.Text + "\n")
 	case agent.EventContextCompacted:
 		m.snapshot = append([]agent.Message(nil), event.Messages...)
 		m.appendChat("\n[context compacted]\n")
@@ -834,8 +914,17 @@ func (m *Model) View() string {
 		if pane == nil || leaf.Rect.Width < 4 || leaf.Rect.Height < 3 {
 			continue
 		}
-		block := renderPaneAt(pane, leaf.Rect.Width, leaf.Rect.Height, leaf.ID == m.focus, m.panes.now(), m.panes.Timeout)
+		block := ""
+		if pane.Kind == "subagent" {
+			block = m.nestedView(m.nestedIDs[leaf.ID], leaf.Rect.Width, leaf.Rect.Height)
+		}
+		if block == "" {
+			block = renderPaneAt(pane, leaf.Rect.Width, leaf.Rect.Height, leaf.ID == m.focus, m.panes.now(), m.panes.Timeout)
+		}
 		for row, line := range strings.Split(block, "\n") {
+			if row >= leaf.Rect.Height {
+				break
+			}
 			y := leaf.Rect.Y + row
 			if y >= 0 && y < len(rows) {
 				rows[y] = append(rows[y], positionedLine{x: leaf.Rect.X, text: fitCells(line, leaf.Rect.Width)})

@@ -91,6 +91,7 @@ const (
 	EventBudgetPaused     EventType = "budget.paused"
 	EventTodoUpdated      EventType = "todo.updated"
 	EventClarification    EventType = "clarification.requested"
+	EventAgentMessage     EventType = "agent.message"
 	EventPermissionAsked  EventType = "permission.requested"
 	EventPermissionDone   EventType = "permission.resolved"
 )
@@ -154,6 +155,12 @@ const (
 type Control struct {
 	Type  ControlType
 	Input string
+}
+
+// Mailbox supplies messages from other agents at a safe model-round boundary.
+// Implementations must return each queued message once.
+type Mailbox interface {
+	DrainMessages() []Message
 }
 
 // TokenCounter estimates request size for context management and fallback
@@ -240,6 +247,7 @@ type Runtime struct {
 	Compactor         Compactor
 	Usage             UsageSink
 	Budget            BudgetGate
+	Mailbox           Mailbox
 	InvalidateContext func()
 	RetryBase         time.Duration
 	Close             func() error

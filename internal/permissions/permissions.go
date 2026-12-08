@@ -97,6 +97,7 @@ type Manager struct {
 	prompter   Prompter
 	broker     *Broker
 	parent     *Manager
+	forked     bool
 }
 
 // New creates a manager in the given mode. Unknown modes fall back to Manual.
@@ -107,11 +108,17 @@ func New(mode Mode) *Manager {
 	return &Manager{mode: mode, broker: NewBroker()}
 }
 
-// Inherit creates a child manager that shares the parent's authority. The
-// returned manager has its own approval broker channel for UI plumbing but can
-// never change mode independently.
+// Inherit creates a child manager that shares the parent's approval broker and
+// authority. It can never change mode independently.
 func (m *Manager) Inherit() *Manager {
 	return &Manager{parent: m, broker: m.Broker()}
+}
+
+// Fork creates a child manager with its own approval broker and prompter so a
+// nested client can route requests independently. The effective mode, and any
+// live restriction applied by the parent, still comes from the parent.
+func (m *Manager) Fork() *Manager {
+	return &Manager{parent: m, broker: NewBroker(), forked: true}
 }
 
 // Mode returns the effective mode.
@@ -141,7 +148,7 @@ func (m *Manager) SetMode(mode Mode) error {
 // SetClassifier installs the model that Auto mode consults when deterministic
 // checks are inconclusive.
 func (m *Manager) SetClassifier(classifier Classifier) {
-	if m.parent != nil {
+	if m.parent != nil && !m.forked {
 		m.parent.SetClassifier(classifier)
 		return
 	}
@@ -152,7 +159,7 @@ func (m *Manager) SetClassifier(classifier Classifier) {
 
 // SetPrompter installs the human approval surface.
 func (m *Manager) SetPrompter(prompter Prompter) {
-	if m.parent != nil {
+	if m.parent != nil && !m.forked {
 		m.parent.SetPrompter(prompter)
 		return
 	}
@@ -164,7 +171,7 @@ func (m *Manager) SetPrompter(prompter Prompter) {
 // Broker returns the channel over which approval requests are delivered. A TUI
 // waits on it and answers with Approval.Respond.
 func (m *Manager) Broker() *Broker {
-	if m.parent != nil {
+	if m.parent != nil && !m.forked {
 		return m.parent.Broker()
 	}
 	m.mu.Lock()
@@ -177,11 +184,14 @@ func (m *Manager) Broker() *Broker {
 
 // Authorize implements agent.Authorizer.
 func (m *Manager) Authorize(ctx context.Context, request agent.PermissionRequest) (agent.PermissionDecision, error) {
-	if m.parent != nil {
+	if m.parent != nil && !m.forked {
 		return m.parent.Authorize(ctx, request)
 	}
-	mode := m.Mode()
-	switch mode {
+	root := m
+	for root.parent != nil {
+		root = root.parent
+	}
+	switch root.Mode() {
 	case ModeBypass:
 		return allow("bypass mode")
 	case ModePlan:
@@ -203,9 +213,7 @@ func (m *Manager) Authorize(ctx context.Context, request agent.PermissionRequest
 			}
 			return m.ask(ctx, request, "operation may modify state: "+reason)
 		}
-		m.mu.Lock()
-		classifier := m.classifier
-		m.mu.Unlock()
+		classifier := m.classifierFor()
 		if classifier == nil {
 			return m.ask(ctx, request, "no permission classifier is configured and the operation could not be assessed")
 		}
@@ -220,6 +228,18 @@ func (m *Manager) Authorize(ctx context.Context, request agent.PermissionRequest
 	default:
 		return deny("unknown permission mode")
 	}
+}
+
+func (m *Manager) classifierFor() Classifier {
+	for current := m; current != nil; current = current.parent {
+		current.mu.Lock()
+		classifier := current.classifier
+		current.mu.Unlock()
+		if classifier != nil {
+			return classifier
+		}
+	}
+	return nil
 }
 
 // ask blocks on human approval. A missing prompter is a denial, never an

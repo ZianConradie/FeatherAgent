@@ -40,6 +40,7 @@ type FileSystem struct {
 	MaxOutputBytes int
 	MaxLines       int
 	mu             sync.Mutex
+	lockMu         *sync.Mutex
 	locks          map[string]*sync.Mutex
 	states         map[string]*readState
 	generation     uint64
@@ -57,7 +58,24 @@ func NewFileSystem(workDir string) (*FileSystem, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("working directory %q is not a directory", abs)
 	}
-	return &FileSystem{WorkDir: abs, MaxFileBytes: defaultMaxFileBytes, MaxOutputBytes: defaultMaxOutputBytes, MaxLines: defaultMaxLines, locks: map[string]*sync.Mutex{}, states: map[string]*readState{}}, nil
+	return &FileSystem{WorkDir: abs, MaxFileBytes: defaultMaxFileBytes, MaxOutputBytes: defaultMaxOutputBytes, MaxLines: defaultMaxLines, lockMu: &sync.Mutex{}, locks: map[string]*sync.Mutex{}, states: map[string]*readState{}}, nil
+}
+
+// Fork returns an independent read/dedup view that shares the same path locks
+// as the parent. Parallel agents therefore serialize writes to one file while
+// keeping separate context-generation and stale-read knowledge.
+func (f *FileSystem) Fork() *FileSystem {
+	if f == nil {
+		return nil
+	}
+	lockMu := f.lockMu
+	if lockMu == nil {
+		lockMu = &sync.Mutex{}
+	}
+	return &FileSystem{
+		WorkDir: f.WorkDir, MaxFileBytes: f.MaxFileBytes, MaxOutputBytes: f.MaxOutputBytes, MaxLines: f.MaxLines,
+		lockMu: lockMu, locks: f.locks, states: map[string]*readState{}, generation: f.generation,
+	}
 }
 
 func (f *FileSystem) limits() (int64, int, int) {
@@ -75,13 +93,20 @@ func (f *FileSystem) limits() (int64, int, int) {
 }
 
 func (f *FileSystem) pathLock(path string) func() {
-	f.mu.Lock()
+	lockMu := f.lockMu
+	if lockMu == nil {
+		lockMu = &sync.Mutex{}
+	}
+	lockMu.Lock()
+	if f.locks == nil {
+		f.locks = map[string]*sync.Mutex{}
+	}
 	lock := f.locks[path]
 	if lock == nil {
 		lock = &sync.Mutex{}
 		f.locks[path] = lock
 	}
-	f.mu.Unlock()
+	lockMu.Unlock()
 	lock.Lock()
 	return lock.Unlock
 }

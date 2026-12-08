@@ -106,6 +106,19 @@ func TestContextBudgetAndPricingConfiguration(t *testing.T) {
 	}
 }
 
+func TestSubagentConcurrencyValidation(t *testing.T) {
+	for _, value := range []int{0, 1, 32} {
+		if err := (Config{SubagentConcurrency: value}).Validate(); err != nil {
+			t.Fatalf("subagent_concurrency %d rejected: %v", value, err)
+		}
+	}
+	for _, value := range []int{-1, 33} {
+		if err := (Config{SubagentConcurrency: value}).Validate(); err == nil {
+			t.Fatalf("subagent_concurrency %d accepted", value)
+		}
+	}
+}
+
 func TestLoadPromptCombinesOptionalGlobalFiles(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", root)

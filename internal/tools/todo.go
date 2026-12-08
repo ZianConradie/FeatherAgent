@@ -34,9 +34,9 @@ type TodoState struct {
 	Items    []TodoItem `json:"items"`
 }
 
-// TodoTool maintains one project-scoped checklist across turns, compaction and
-// session recovery. State is stored outside the conversation in
-// .featheragent/todos.json.
+// TodoTool maintains one owner-scoped checklist across turns, compaction and
+// session recovery. State is stored outside the conversation; legacy callers
+// use .featheragent/todos.json, while sessions and agents use an owner file.
 type TodoTool struct {
 	WorkDir string
 	Path    string
@@ -48,11 +48,39 @@ type TodoTool struct {
 var todoID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
 func NewTodoTool(workDir string) (*TodoTool, error) {
+	return newTodoTool(workDir, filepath.Join(".featheragent", "todos.json"))
+}
+
+// NewTodoToolFor opens the checklist owned by one independent session or
+// agent. Owners are reduced to a safe filename so nested agents cannot escape
+// the project todo directory.
+func NewTodoToolFor(workDir, owner string) (*TodoTool, error) {
+	owner = todoOwner(owner)
+	if owner == "" {
+		return NewTodoTool(workDir)
+	}
+	return newTodoTool(workDir, filepath.Join(".featheragent", "todos", owner+".json"))
+}
+
+func todoOwner(owner string) string {
+	owner = strings.TrimSpace(owner)
+	var out strings.Builder
+	for _, r := range strings.ToLower(owner) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			out.WriteRune(r)
+		} else {
+			out.WriteByte('-')
+		}
+	}
+	return strings.Trim(out.String(), "-")
+}
+
+func newTodoTool(workDir, relative string) (*TodoTool, error) {
 	abs, err := filepath.Abs(workDir)
 	if err != nil {
 		return nil, err
 	}
-	tool := &TodoTool{WorkDir: abs, Path: filepath.Join(abs, ".featheragent", "todos.json")}
+	tool := &TodoTool{WorkDir: abs, Path: filepath.Join(abs, relative)}
 	data, err := os.ReadFile(tool.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return tool, nil

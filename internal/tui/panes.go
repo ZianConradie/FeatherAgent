@@ -96,7 +96,7 @@ func (m *PaneManager) Add(p Pane) (layout.ID, bool) {
 			return "", true
 		}
 	}
-	if err := m.Tree.Add(p.ID, ChatPaneID, m.Width, m.Height); err != nil {
+	if err := m.Tree.AddWithPriority(p.ID, ChatPaneID, m.Width, m.Height, panePriority(p)); err != nil {
 		return "", false
 	}
 	p.VisibleAt = m.now()
@@ -254,7 +254,7 @@ func (m *PaneManager) drainQueue() {
 		request := m.Queue[0]
 		m.Queue = m.Queue[1:]
 		request.Pane.VisibleAt = m.now()
-		if err := m.Tree.Add(request.Pane.ID, ChatPaneID, m.Width, m.Height); err != nil {
+		if err := m.Tree.AddWithPriority(request.Pane.ID, ChatPaneID, m.Width, m.Height, panePriority(request.Pane)); err != nil {
 			continue
 		}
 		m.Panes[request.Pane.ID] = &request.Pane
@@ -263,6 +263,13 @@ func (m *PaneManager) drainQueue() {
 
 func isPaneTool(name string) bool {
 	return name != "" && name != "process"
+}
+
+func panePriority(p Pane) int {
+	if p.Kind == "subagent" {
+		return layout.PrioritySubagent
+	}
+	return layout.PriorityTool
 }
 
 func paneCreatesNormalPane(tool string, args json.RawMessage) bool {

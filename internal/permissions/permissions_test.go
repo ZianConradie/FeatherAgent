@@ -115,6 +115,28 @@ func TestPlanModeAllowsReadsAndBlocksSideEffects(t *testing.T) {
 	}
 }
 
+func TestForkInheritsLiveRestrictionsAndCannotElevate(t *testing.T) {
+	parent := New(ModeManual)
+	child := parent.Fork()
+	if err := child.SetMode(ModeAuto); !errors.Is(err, ErrCannotElevate) {
+		t.Fatalf("forked manager elevated its mode: %v", err)
+	}
+	prompter := &stubPrompter{allow: true}
+	child.SetPrompter(prompter)
+	if decision := authorize(t, child, request("write_file", `{"path":"a","content":"b"}`)); !decision.Allowed || prompter.calls != 1 {
+		t.Fatalf("forked approval did not use its own broker: allowed=%v calls=%d", decision.Allowed, prompter.calls)
+	}
+	if err := parent.SetMode(ModePlan); err != nil {
+		t.Fatal(err)
+	}
+	if decision := authorize(t, child, request("write_file", `{"path":"a","content":"b"}`)); decision.Allowed {
+		t.Fatal("parent restriction did not propagate to the active child")
+	}
+	if decision := authorize(t, child, request("read_file", `{"path":"README.md"}`)); !decision.Allowed {
+		t.Fatalf("inherited plan mode denied a read: %s", decision.Reason)
+	}
+}
+
 func TestPlanModeTerminalDisabledUntilSandboxHardened(t *testing.T) {
 	manager := New(ModePlan)
 	decision := authorize(t, manager, request("terminal", `{"command":"cat README.md"}`))
