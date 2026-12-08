@@ -41,6 +41,31 @@ func TestTerminalRunsAndStreamsHarmlessCommand(t *testing.T) {
 	}
 }
 
+func TestTerminalFailurePreservesOutputAndExitStatus(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SHELL", "/bin/sh")
+	manager := NewProcessManager()
+	defer manager.Close()
+	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
+	var events []agent.ToolEvent
+	out, err := tool.ExecuteWithEvents(context.Background(), json.RawMessage(`{"command":"printf stdout; printf stderr >&2; exit 7"}`), func(e agent.ToolEvent) bool { events = append(events, e); return true })
+	if err == nil || !strings.Contains(err.Error(), "code 7") {
+		t.Fatalf("err=%v", err)
+	}
+	if !strings.Contains(out, "stdout") || !strings.Contains(out, "stderr") || !strings.Contains(out, "exit_code: 7") {
+		t.Fatalf("response=%q", out)
+	}
+	found := false
+	for _, e := range events {
+		if e.Type == agent.EventProcessExitOutput && strings.Contains(e.Output, "stdout") && strings.Contains(e.Output, "stderr") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("terminal output event missing: %#v", events)
+	}
+}
+
 func TestTerminalCancellationAndBackgroundProcessActions(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("SHELL", "/bin/sh")

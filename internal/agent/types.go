@@ -70,31 +70,32 @@ type Tool interface {
 type EventType string
 
 const (
-	EventStarted          EventType = "agent.started"
-	EventTextDelta        EventType = "agent.message.delta"
-	EventToolCalls        EventType = "agent.tool_calls"
-	EventToolStarted      EventType = "tool.started"
-	EventToolOutput       EventType = "tool.output.delta"
-	EventToolArtifact     EventType = "tool.artifact"
-	EventToolCompleted    EventType = "tool.completed"
-	EventToolFailed       EventType = "tool.failed"
-	EventProcessComplete  EventType = "process.completed"
-	EventProcessFailed    EventType = "process.failed"
-	EventCompleted        EventType = "agent.completed"
-	EventCancelled        EventType = "agent.cancelled"
-	EventFailed           EventType = "agent.failed"
-	EventSteerAdded       EventType = "agent.steer_added"
-	EventContextSnapshot  EventType = "agent.context_snapshot"
-	EventContextCompacted EventType = "context.compacted"
-	EventUsage            EventType = "usage.updated"
-	EventRetry            EventType = "agent.retry"
-	EventRecovery         EventType = "agent.recovery"
-	EventBudgetPaused     EventType = "budget.paused"
-	EventTodoUpdated      EventType = "todo.updated"
-	EventClarification    EventType = "clarification.requested"
-	EventAgentMessage     EventType = "agent.message"
-	EventPermissionAsked  EventType = "permission.requested"
-	EventPermissionDone   EventType = "permission.resolved"
+	EventStarted           EventType = "agent.started"
+	EventTextDelta         EventType = "agent.message.delta"
+	EventToolCalls         EventType = "agent.tool_calls"
+	EventToolStarted       EventType = "tool.started"
+	EventToolOutput        EventType = "tool.output.delta"
+	EventProcessExitOutput EventType = "process.exit_output"
+	EventToolArtifact      EventType = "tool.artifact"
+	EventToolCompleted     EventType = "tool.completed"
+	EventToolFailed        EventType = "tool.failed"
+	EventProcessComplete   EventType = "process.completed"
+	EventProcessFailed     EventType = "process.failed"
+	EventCompleted         EventType = "agent.completed"
+	EventCancelled         EventType = "agent.cancelled"
+	EventFailed            EventType = "agent.failed"
+	EventSteerAdded        EventType = "agent.steer_added"
+	EventContextSnapshot   EventType = "agent.context_snapshot"
+	EventContextCompacted  EventType = "context.compacted"
+	EventUsage             EventType = "usage.updated"
+	EventRetry             EventType = "agent.retry"
+	EventRecovery          EventType = "agent.recovery"
+	EventBudgetPaused      EventType = "budget.paused"
+	EventTodoUpdated       EventType = "todo.updated"
+	EventClarification     EventType = "clarification.requested"
+	EventAgentMessage      EventType = "agent.message"
+	EventPermissionAsked   EventType = "permission.requested"
+	EventPermissionDone    EventType = "permission.resolved"
 )
 
 type Event struct {
@@ -131,10 +132,11 @@ type Authorizer interface {
 }
 
 type ToolEvent struct {
-	Type   EventType
-	Output string
-	Stream string
-	Data   json.RawMessage
+	Type     EventType
+	Output   string
+	Stream   string
+	Data     json.RawMessage
+	ExitCode *int
 }
 
 type EventTool interface {

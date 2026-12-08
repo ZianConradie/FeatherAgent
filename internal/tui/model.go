@@ -892,6 +892,12 @@ func (m *Model) handleEvent(event agent.Event) {
 				pane.URLs = paneURLs(pane.Content)
 			}
 		}
+	case agent.EventProcessExitOutput:
+		if event.Call != nil {
+			if pane := m.panes.Panes[m.callPanes[event.Call.ID]]; pane != nil && event.Output != "" {
+				pane.Content = event.Output
+			}
+		}
 	case agent.EventProcessComplete, agent.EventProcessFailed:
 		if event.Call != nil {
 			var metadata struct {

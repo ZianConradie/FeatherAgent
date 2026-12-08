@@ -212,6 +212,7 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 		"command":              in.Command,
 		"workdir":              workdir,
 		"exit_code":            code,
+		"output":               output,
 		"duration_ms":          elapsed.Milliseconds(),
 		"truncated":            truncated,
 		"output_bytes":         spool.Size(),
@@ -234,6 +235,9 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 	eventType := agent.EventProcessComplete
 	if waitErr != nil || runCtx.Err() != nil {
 		eventType = agent.EventProcessFailed
+	}
+	if emit != nil && !emit(agent.ToolEvent{Type: agent.EventProcessExitOutput, Output: output, Stream: "combined"}) {
+		return "", runCtx.Err()
 	}
 	if emit != nil && !emit(agent.ToolEvent{Type: eventType, Data: payload}) {
 		return "", runCtx.Err()
