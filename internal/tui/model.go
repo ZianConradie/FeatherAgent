@@ -524,7 +524,7 @@ func (m *Model) handleInput(text string) tea.Cmd {
 	m.historyAt = -1
 	switch {
 	case text == "/help":
-		m.overlay = "Commands: /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
+		m.overlay = "Commands: /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /mcp · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
 	case strings.HasPrefix(text, "/permissions"):
 		m.handlePermissions(strings.TrimSpace(strings.TrimPrefix(text, "/permissions")))
 	case text == "/quit":
@@ -550,6 +550,22 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		}
 	case text == "/usage":
 		m.overlay = usageOverlay(m.runtimeUsage(), m.sessionID(), m.contextTokenCount(), m.contextWindow())
+	case text == "/mcp":
+		m.overlay = mcpOverlay(m.runtime)
+	case strings.HasPrefix(text, "/mcp enable "):
+		name := strings.TrimSpace(strings.TrimPrefix(text, "/mcp enable "))
+		if err := setMCPIntegration(m.runtime, name, false); err != nil {
+			m.status = err.Error()
+		} else {
+			m.overlay = mcpOverlay(m.runtime)
+		}
+	case strings.HasPrefix(text, "/mcp disable "):
+		name := strings.TrimSpace(strings.TrimPrefix(text, "/mcp disable "))
+		if err := setMCPIntegration(m.runtime, name, true); err != nil {
+			m.status = err.Error()
+		} else {
+			m.overlay = mcpOverlay(m.runtime)
+		}
 	case text == "/skills" || strings.HasPrefix(text, "/skills "):
 		return m.handleSkills(strings.TrimSpace(strings.TrimPrefix(text, "/skills")))
 	case strings.HasPrefix(text, "/btw "):

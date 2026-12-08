@@ -58,6 +58,9 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 	if r.Provider == nil {
 		return "", errors.New("provider is required")
 	}
+	if r.OnTurnEnd != nil {
+		defer r.OnTurnEnd()
+	}
 	registry := r.Registry
 	if registry == nil {
 		var err error

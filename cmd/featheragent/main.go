@@ -18,6 +18,7 @@ import (
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/demo"
 	"github.com/featheragent/featheragent/internal/interaction"
+	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/providers/openai"
 	"github.com/featheragent/featheragent/internal/service"
@@ -318,6 +319,7 @@ func loadRuntime(workingDir, sessionID string, live, interactive bool, store *se
 	}
 	var runtime agent.Runtime
 	var subagentManager *subagents.Manager
+	var mcpManager *mcp.Manager
 	if live {
 		cfg, loadErr := config.Load(workingDir)
 		if loadErr != nil {
@@ -376,6 +378,30 @@ func loadRuntime(workingDir, sessionID string, live, interactive bool, store *se
 			terminal.TokenCount = counter.CountText
 		}
 		runtime.Authorizer = permissionsManager
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			return agent.Runtime{}, nil, nil, nil, err
+		}
+		trustStorePath := filepath.Join(configDir, "featheragent", "mcp-trusted.json")
+		trustStore := mcp.NewTrustStore(trustStorePath)
+		trustStore.Load(trustStorePath)
+		approveMCP := func(ctx context.Context, request mcp.ApprovalRequest) (bool, error) {
+			if !interactive {
+				return false, errors.New("local MCP launch authorization requires an interactive approval client")
+			}
+			return permissionsManager.Broker().Approve(ctx, permissions.ApprovalInfo{
+				ToolName:  request.ToolName,
+				Arguments: string(request.Arguments),
+				Reason:    request.Reason,
+			})
+		}
+		mcpManager = mcp.NewManager(cfg.MCP, registry, mcp.ManagerOptions{
+			Registry:   registry,
+			Approve:    approveMCP,
+			TrustStore: trustStore,
+		})
+		runtime.MCP = mcpManager
+		runtime.OnTurnEnd = mcpManager.EndTurn
 		searcher := web.NewDDGS(workingDir, cfg.Web.Python)
 		searcher.Timeout = cfg.WebTimeout()
 		approveSkill := func(ctx context.Context, request agent.PermissionRequest) (bool, error) {
@@ -404,7 +430,7 @@ func loadRuntime(workingDir, sessionID string, live, interactive bool, store *se
 			}
 			runtime.Budget = budget
 		}
-		subagentManager = buildSubagentManager(cfg, workingDir, sessionID, interactive, store, tracker, counter, skillManager, filesystem, manager, permissionsManager, runtime.Budget)
+		subagentManager = buildSubagentManager(cfg, workingDir, sessionID, interactive, store, tracker, counter, skillManager, filesystem, manager, permissionsManager, runtime.Budget, trustStore)
 		if subagentManager != nil {
 			if err := registry.Register(&subagents.DelegateTool{Manager: subagentManager}); err != nil {
 				return agent.Runtime{}, nil, nil, nil, err
@@ -441,6 +467,11 @@ func loadRuntime(workingDir, sessionID string, live, interactive bool, store *se
 			prompt = strings.TrimRight(prompt, "\n") + "\n\n" + index + "\n"
 		}
 		subagentManager.SetParentPrompt(prompt)
+	}
+	if mcpManager != nil {
+		if index := mcpManager.Index(); len(index) > 0 {
+			prompt = strings.TrimRight(prompt, "\n") + "\n\n" + strings.Join(index, "\n") + "\n"
+		}
 	}
 	runtime.SystemPrompt = prompt
 	return runtime, skillManager, clarifications, subagentManager, nil

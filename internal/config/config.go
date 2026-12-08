@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -21,8 +22,80 @@ type Config struct {
 	Context     Context             `yaml:"context" json:"context"`
 	Budget      Budget              `yaml:"budget" json:"budget"`
 	Web         Web                 `yaml:"web" json:"web"`
+	// MCP contains user-defined Model Context Protocol integrations.
+	MCP map[string]Integration `yaml:"mcp,omitempty" json:"mcp,omitempty"`
 	// SubagentConcurrency caps simultaneously running disposable workers.
 	SubagentConcurrency int `yaml:"subagent_concurrency,omitempty" json:"subagent_concurrency,omitempty"`
+}
+
+// Integration describes one lazily launched MCP server. Credential-bearing
+// environment and header values must reference environment variables via
+// "env:NAME" so secrets stay out of YAML files.
+type Integration struct {
+	Description    string            `yaml:"description" json:"description"`
+	Enabled        *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Transport      string            `yaml:"transport" json:"transport"`
+	Command        string            `yaml:"command,omitempty" json:"command,omitempty"`
+	Args           []string          `yaml:"args,omitempty" json:"args,omitempty"`
+	Env            map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
+	URL            string            `yaml:"url,omitempty" json:"url,omitempty"`
+	Headers        map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	TimeoutSeconds int               `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
+}
+
+func (i Integration) IsEnabled() bool { return i.Enabled == nil || *i.Enabled }
+
+func (i Integration) Timeout() time.Duration {
+	if i.TimeoutSeconds <= 0 {
+		return 30 * time.Second
+	}
+	return time.Duration(i.TimeoutSeconds) * time.Second
+}
+
+func validIntegrationName(name string) bool {
+	if len(name) < 1 || len(name) > 64 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validEnvReference(value string) bool {
+	if !strings.HasPrefix(value, "env:") {
+		return false
+	}
+	name := strings.TrimPrefix(value, "env:")
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		if b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validHeaderName(name string) bool {
+	if len(name) == 0 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		if b == '_' || b == '-' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // Web configures the replaceable search/extraction backend. DDGS is the only
@@ -80,6 +153,58 @@ type Subagent struct {
 	CachedPerMTok   *float64 `yaml:"cached_per_mtok,omitempty" json:"cached_per_mtok,omitempty"`
 }
 
+func (c Config) validateIntegrations() error {
+	for name, integration := range c.MCP {
+		if !validIntegrationName(name) {
+			return fmt.Errorf("mcp integration name %q is invalid", name)
+		}
+		if strings.TrimSpace(integration.Description) == "" {
+			return fmt.Errorf("mcp integration %q requires a description", name)
+		}
+		if integration.TimeoutSeconds < 0 || integration.TimeoutSeconds > 300 {
+			return fmt.Errorf("mcp integration %q timeout_seconds must be between 0 and 300", name)
+		}
+		for envName, value := range integration.Env {
+			if !validHeaderName(envName) || !validEnvReference(value) {
+				return fmt.Errorf("mcp integration %q env %q must reference an environment variable", name, envName)
+			}
+		}
+		for header, value := range integration.Headers {
+			if !validHeaderName(header) || !validEnvReference(value) {
+				return fmt.Errorf("mcp integration %q header %q must reference an environment variable", name, header)
+			}
+		}
+		switch integration.Transport {
+		case "stdio":
+			if strings.TrimSpace(integration.Command) == "" {
+				return fmt.Errorf("mcp integration %q requires command", name)
+			}
+			if integration.URL != "" {
+				return fmt.Errorf("mcp integration %q url is not valid for stdio", name)
+			}
+			for _, arg := range integration.Args {
+				if strings.ContainsRune(arg, '\x00') {
+					return fmt.Errorf("mcp integration %q has a NUL byte in args", name)
+				}
+			}
+			if len(integration.Headers) > 0 {
+				return fmt.Errorf("mcp integration %q headers are not valid for stdio", name)
+			}
+		case "http":
+			u, err := url.Parse(integration.URL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+				return fmt.Errorf("mcp integration %q requires a valid HTTP(S) url", name)
+			}
+			if strings.TrimSpace(integration.Command) != "" || len(integration.Args) > 0 {
+				return fmt.Errorf("mcp integration %q command/args are not valid for http", name)
+			}
+		default:
+			return fmt.Errorf("mcp integration %q transport must be stdio or http", name)
+		}
+	}
+	return nil
+}
+
 func Load(workDir string) (Config, error) {
 	globalDir, err := os.UserConfigDir()
 	if err != nil {
@@ -117,10 +242,51 @@ func Load(workDir string) (Config, error) {
 	if err := decoder.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("decode merged config: %w", err)
 	}
+	if err := loadIntegrationDirectories(&cfg, globalDir, projectDir); err != nil {
+		return Config{}, err
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+func loadIntegrationDirectories(cfg *Config, globalDir, projectDir string) error {
+	for _, directory := range []string{
+		filepath.Join(globalDir, "featheragent", "integrations"),
+		filepath.Join(projectDir, ".featheragent", "integrations"),
+	} {
+		entries, err := os.ReadDir(directory)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read integration directory %s: %w", directory, err)
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+		for _, entry := range entries {
+			ext := strings.ToLower(filepath.Ext(entry.Name()))
+			if entry.IsDir() || (ext != ".yaml" && ext != ".yml") {
+				continue
+			}
+			path := filepath.Join(directory, entry.Name())
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return fmt.Errorf("read integration %s: %w", path, err)
+			}
+			var integration Integration
+			decoder := yaml.NewDecoder(strings.NewReader(string(data)))
+			decoder.KnownFields(true)
+			if err := decoder.Decode(&integration); err != nil {
+				return fmt.Errorf("parse integration %s: %w", path, err)
+			}
+			if cfg.MCP == nil {
+				cfg.MCP = map[string]Integration{}
+			}
+			cfg.MCP[strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))] = integration
+		}
+	}
+	return nil
 }
 
 // LoadPrompt reads optional global plain-text prompt files, in stable order.
@@ -161,6 +327,9 @@ func merge(base, override map[string]any) map[string]any {
 }
 
 func (c Config) Validate() error {
+	if err := c.validateIntegrations(); err != nil {
+		return err
+	}
 	for name, provider := range c.Providers {
 		u, err := url.Parse(provider.BaseURL)
 		if name == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {

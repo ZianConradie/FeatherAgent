@@ -30,6 +30,8 @@ implemented behavior.
 - `todo` — read, replace or merge the current session/agent task list.
   Statuses are `pending`, `in_progress`, `completed` and `cancelled`.
 - `ask_user` — ask one to five clarification questions and wait for answers.
+- `load_tool` — load a configured MCP integration by name. Its tools become
+  available for the current turn; `load_tool` itself creates no pane.
 - `delegate` — start a configured subagent profile asynchronously and return
   its unique agent ID. Workers get fresh contexts and a disposable runtime.
 - `message_agent` — send a message to the parent (from a subagent) or to an
@@ -42,8 +44,9 @@ error rather than silently changing backend.
 ## Commands
 
 Implemented slash commands are `/help`, `/permissions`, `/btw`, `/steer`,
-`/compact`, `/usage`, `/skills`, `/cancel` and `/quit`. Installed skills can be
-invoked as `/skill-name`; built-in command names always win collisions.
+`/compact`, `/usage`, `/mcp`, `/mcp enable <name>`,
+`/mcp disable <name>`, `/skills`, `/cancel` and `/quit`. Installed skills can
+be invoked as `/skill-name`; built-in command names always win collisions.
 Each subagent appears as a complete nested client in its own pane. Click a
 subagent pane to focus it; `Ctrl+Tab` returns focus to the parent client.
 Running subagent panes are protected from expiry and eviction.
@@ -87,6 +90,26 @@ environment variable named by `providers.<name>.api_key_env`.
 `subagent_concurrency` defaults to 2 and accepts 0–32; each profile needs a
 `model`, `effort` and natural-language `description`. The parent selects a
 profile by description; there is no hardcoded task-to-model mapping.
+
+### MCP integrations
+
+Global integrations live in `~/.config/featheragent/integrations`; project
+integrations live in `.featheragent/integrations`. Each YAML file names one
+integration and supports `description`, `transport: stdio|http`,
+`command`/`args` for stdio, `url` for http, optional `env` and `headers`,
+optional `enabled`, and optional `timeout_seconds` (0–300, default 30).
+
+Credential-bearing `env` and HTTP `headers` values must be `env:VAR`
+references; secrets are never stored in YAML. Local stdio launches require
+explicit user authorization. The trust store records only command,
+argument and env-reference signatures, never secret values. Ordinary model
+context contains only integration names and short descriptions; `load_tool`
+lazily connects, discovers tools, and registers them for the current turn.
+Dynamic tool names are namespaced as
+`mcp__<integration>__<tool>`. Duplicate loads and tool-name collisions are
+rejected. Dynamically loaded tools are removed when the turn ends. Server
+read-only annotations are hints only; permission classification still
+applies to `load_tool` and every dynamically loaded tool.
 
 ## Skills and memory
 

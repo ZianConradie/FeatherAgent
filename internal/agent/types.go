@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -251,9 +252,23 @@ type Runtime struct {
 	InvalidateContext func()
 	RetryBase         time.Duration
 	Close             func() error
+	// OnTurnEnd removes tools registered dynamically during the turn.
+	OnTurnEnd func()
+	// MCP holds an optional integration manager for interface overlays.
+	MCP any
 }
 
-type Registry struct{ tools map[string]Tool }
+type dynamicEntry struct {
+	tool    Tool
+	cleanup func() error
+	cleaned bool
+}
+
+type Registry struct {
+	mu      sync.RWMutex
+	tools   map[string]Tool
+	dynamic map[string]dynamicEntry
+}
 
 func NewRegistry(tools ...Tool) (*Registry, error) {
 	r := &Registry{tools: make(map[string]Tool, len(tools))}
@@ -274,6 +289,8 @@ func (r *Registry) Register(tool Tool) error {
 	if spec.Name == "" || !json.Valid(spec.Parameters) {
 		return errors.New("tool requires a name and valid JSON schema")
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.tools == nil {
 		r.tools = make(map[string]Tool)
 	}
@@ -284,12 +301,64 @@ func (r *Registry) Register(tool Tool) error {
 	return nil
 }
 
+// RegisterDynamic adds a group of tools and one cleanup callback. All specs
+// are validated before any tool is registered, so a collision leaves the
+// registry unchanged.
+func (r *Registry) RegisterDynamic(tools []Tool, cleanup func() error) error {
+	if len(tools) == 0 {
+		return errors.New("dynamic tool group is empty")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.tools == nil {
+		r.tools = make(map[string]Tool)
+	}
+	if r.dynamic == nil {
+		r.dynamic = make(map[string]dynamicEntry)
+	}
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		if tool == nil {
+			return errors.New("tool cannot be nil")
+		}
+		spec := tool.Spec()
+		if spec.Name == "" || !json.Valid(spec.Parameters) {
+			return errors.New("tool requires a name and valid JSON schema")
+		}
+		if _, exists := r.tools[spec.Name]; exists {
+			return fmt.Errorf("duplicate tool %q", spec.Name)
+		}
+		if _, exists := r.dynamic[spec.Name]; exists {
+			return fmt.Errorf("duplicate tool %q", spec.Name)
+		}
+		for _, existing := range names {
+			if existing == spec.Name {
+				return fmt.Errorf("duplicate tool %q", spec.Name)
+			}
+		}
+		names = append(names, spec.Name)
+	}
+	if cleanup == nil {
+		cleanup = func() error { return nil }
+	}
+	for _, tool := range tools {
+		spec := tool.Spec()
+		r.tools[spec.Name] = tool
+		r.dynamic[spec.Name] = dynamicEntry{tool: tool, cleanup: cleanup}
+	}
+	return nil
+}
+
 func (r *Registry) Get(name string) (Tool, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	t, ok := r.tools[name]
 	return t, ok
 }
 
 func (r *Registry) Specs() []ToolSpec {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	out := make([]ToolSpec, 0, len(r.tools))
 	for _, tool := range r.tools {
 		out = append(out, tool.Spec())
@@ -298,4 +367,50 @@ func (r *Registry) Specs() []ToolSpec {
 	// prefixes across model rounds and turns.
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+func (r *Registry) HasDynamic(name string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.dynamic[name]
+	return ok
+}
+
+// ClearDynamic removes all dynamically registered tools and runs each group
+// cleanup once.
+func (r *Registry) ClearDynamic() {
+	r.mu.Lock()
+	names := make([]string, 0, len(r.dynamic))
+	for name := range r.dynamic {
+		names = append(names, name)
+	}
+	r.mu.Unlock()
+	for _, name := range names {
+		r.removeDynamic(name)
+	}
+}
+
+// UnregisterDynamic removes specific dynamically registered tools.
+func (r *Registry) UnregisterDynamic(names ...string) error {
+	for _, name := range names {
+		r.removeDynamic(name)
+	}
+	return nil
+}
+
+func (r *Registry) removeDynamic(name string) {
+	r.mu.Lock()
+	e, ok := r.dynamic[name]
+	if !ok {
+		r.mu.Unlock()
+		return
+	}
+	delete(r.tools, name)
+	delete(r.dynamic, name)
+	r.mu.Unlock()
+	if e.cleaned || e.cleanup == nil {
+		return
+	}
+	e.cleaned = true
+	_ = e.cleanup()
 }

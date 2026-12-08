@@ -120,6 +120,8 @@ func TestMilestone7PaneRoutingAndClickableURLs(t *testing.T) {
 		{"ask_user", `{"questions":[]}`, false},
 		{"session_search", `{}`, false},
 		{"process", `{"id":"p"}`, false},
+		{"load_tool", `{"name":"mock"}`, false},
+		{"mcp__mock__echo", `{"message":"hi"}`, true},
 	} {
 		if got := paneCreatesNormalPane(test.tool, json.RawMessage(test.args)); got != test.want {
 			t.Errorf("paneCreatesNormalPane(%s) = %v, want %v", test.tool, got, test.want)
@@ -135,5 +137,14 @@ func TestMilestone7PaneRoutingAndClickableURLs(t *testing.T) {
 	pane = model.panes.Panes["search"]
 	if pane == nil || pane.Kind != "websearch" {
 		t.Fatalf("search pane = %+v", pane)
+	}
+	model.handleEvent(agent.Event{Type: agent.EventToolStarted, ToolName: "mcp__mock__echo", Call: &agent.ToolCall{ID: "mcp1", Name: "mcp__mock__echo", Arguments: json.RawMessage(`{"message":"hi"}`)}})
+	pane = model.panes.Panes["mcp1"]
+	if pane == nil || pane.Kind != "generic" || pane.Tool != "mcp__mock__echo" {
+		t.Fatalf("dynamic MCP pane = %+v", pane)
+	}
+	model.handleEvent(agent.Event{Type: agent.EventToolStarted, ToolName: "load_tool", Call: &agent.ToolCall{ID: "load", Name: "load_tool", Arguments: json.RawMessage(`{"name":"mock"}`)}})
+	if pane := model.panes.Panes["load"]; pane != nil {
+		t.Fatalf("load_tool created a pane: %+v", pane)
 	}
 }

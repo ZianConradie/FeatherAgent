@@ -4,13 +4,14 @@
 
 A token-efficient, modular AI coding agent with a Hyprland-inspired tiling terminal interface. Inspired by the lightweight experience of [Claude Code](https://github.com/anthropics/claude-code), the capabilities of [Hermes Agent](https://github.com/NousResearch/hermes-agent), and the dynamic tiling of [Hyprland](https://github.com/hyprwm/Hyprland).
 
-> **Status: Pre-alpha.** Milestones 1–7 provide the Go runtime, configuration and sessions, verified local file/process tools, the fullscreen tiling TUI, runtime permissions, RTK compression, context compaction, session history search, token/cost analytics, budgets, resilient provider calls, DDGS web search and safe page extraction, project memory, Agent Skills, persistent todos and interactive clarification. Plan-mode terminal execution remains disabled pending sandbox hardening. Roadmap features are marked below.
+> **Status: Pre-alpha.** Milestones 1–9 provide the Go runtime, configuration and sessions, verified local file/process tools, the fullscreen tiling TUI, runtime permissions, RTK compression, context compaction, session history search, token/cost analytics, budgets, resilient provider calls, DDGS web search and safe page extraction, project memory, Agent Skills, persistent todos, interactive clarification and lazy MCP integrations. Plan-mode terminal execution remains disabled pending sandbox hardening. Roadmap features are marked below.
 
 ## At a glance
 
 - **Implemented token efficiency:** RTK output compression with token-based savings, reactive and `/compact` context compaction, bounded `session_search`, on-demand memory and skill indexes, and `/usage` analytics.
 - **Roadmap — terminal desktop:** Fullscreen TUI, automatic tiling, live tool output, code viewers, diffs and nested subagent clients.
 - **Implemented foundation:** Go runtime, OpenAI-compatible provider, YAML configuration, JSONL sessions and an append-only local usage log.
+- **Implemented MCP:** global/project integration directories, lazy `load_tool`, stdio and Streamable HTTP transports, permission enforcement, turn-scoped dynamic tools and `/mcp` management.
 - **Implemented safety and resilience:** Plan, Manual, Auto and Bypass permissions, opt-in RTK compression, fail-closed Plan-mode read tools, cancellable retries, overflow recovery and budget approval; Plan-mode terminal execution remains disabled pending sandbox hardening.
 - **Roadmap — flexible agents:** User-defined subagents, independent contexts, bidirectional messaging and configurable internal models.
 - **Implemented state:** Local configuration, JSONL sessions, context compaction, usage persistence, `.featheragent/MEMORY.md`, `.featheragent/todos.json` and global/project Agent Skills. Model requests and web content may use remote services.
@@ -107,10 +108,14 @@ Milestone 8 passed `gofmt -l .`, `go build ./...`, `go test -count=1 ./...`, `go
 Subagent concurrency defaults to 2 and is configurable with `subagent_concurrency` (0–32; 0 selects the default); the manager also caps retained workers at 1,000. Each worker appears as a complete nested TUI client with its own chat, input, recursive tiling, eight-pane capacity, streaming output, scrolling, focus, todo/clarification panes and usage status. `Ctrl+Tab` moves parent focus back out of a nested client, while clicks and keys are translated into the focused client. Running subagent panes are protected from timeout and FIFO eviction; completed panes become ordinary expirable panes. A nested `/cancel` stops only that worker, while cancelling the parent turn stops all active workers; application exit waits briefly for cleanup before releasing unhanded child processes. Equal-area splits prefer ordinary tool panes, then subagent client panes, then chat, while preserving the bottom-left chat placement and chat-size invariant. JSONL history records spawns, messages, lifecycle events and completion reports with an `agent_id`, and the existing keyword session search can retrieve them. **Limitations:** workers are disposable and cannot be resumed; only two workers run concurrently by default; there is no automatic waiting strategy or workspace removal; nested clients are independently sized but share the parent session store, and additional workers beyond pane capacity remain attached but wait for a visible pane slot; a late completion report that arrives after the parent turn has fully finished remains queued until the parent's next turn; subagent panes are not separately persisted for crash recovery beyond their JSONL events.
 
 ### Milestone 9 — MCP and dynamic tools
-- [ ] Implement user integration directory and `load_tool`.
-- [ ] Initialize MCP connections lazily and expose schemas on demand.
-- [ ] Preserve permission boundaries and output budgets for loaded tools.
-- [ ] Connect loaded tools to generic pane rendering.
+- [x] Implement user integration directory and `load_tool`.
+- [x] Initialize MCP connections lazily and expose schemas on demand.
+- [x] Preserve permission boundaries and output budgets for loaded tools.
+- [x] Connect loaded tools to generic pane rendering.
+
+Milestone 9 uses the official Go MCP SDK (`github.com/modelcontextprotocol/go-sdk`). Integrations are discovered from `~/.config/featheragent/integrations` and `<project>/.featheragent/integrations`; each YAML file names one integration. Ordinary model context receives only integration names and short descriptions. The `load_tool` tool initializes an integration on demand, lists its tools, and registers them for the current turn only; dynamic tool names are namespaced as `mcp__<integration>__<tool>`. Duplicate loads are rejected, tool-name collisions fail registration, and all dynamically loaded tools are removed when the turn ends, including on cancellation or load failure. Local stdio launches require explicit user authorization through a trust store that records only command/argument/env-reference signatures, never secret values. Credential-bearing `env` and HTTP `headers` values must use `env:VAR` references. Server-provided read-only annotations are hints only; permission classification still applies to `load_tool` and every dynamically loaded tool. MCP output is bounded for model context while full authorized output remains available through tool events/panes.
+
+Verification covers output bounding, credential resolution, connection errors/timeouts/cancellation, mandatory local stdio authorization (including modified project configurations), subagent permission inheritance with independent registry cleanup, and a token-overhead baseline for 0, 10, and 100 configured integrations. Unloaded tool schemas do not increase schema overhead: the schema overhead is 52 for all three counts. The total context overhead, which additionally includes the integration name/description index, is 52 for 0, 115 for 10, and 655 for 100 configured integrations.
 
 ### Milestone 10 — Personal deployment and release preparation
 - [ ] Build development setup script and interactive `featheragent setup` wizard.
@@ -160,6 +165,8 @@ An initial context under 20,000 tokens is a desirable target, not a hard limit. 
 - Arch Linux first. Public-release usability, macOS and Windows support are deferred.
 
 **Dependency philosophy:** prefer the Go standard library and small, direct integrations over frameworks or wrapper layers. Add a Go module only for a concrete capability the standard library cannot reasonably provide. External binaries are optional, discovered at runtime and never required for core operation; RTK is locally maintained source under `integrations/rtk/`, and Bubblewrap is an optional system tool reserved for future Plan-terminal enablement.
+
+**Dependency and distribution requirements:** Dependencies are acceptable when they provide meaningful functionality. All dependencies required for built-in FeatherAgent functionality must be bundled or automatically provisioned by the installer. Users must not have to manually run pip install, npm install, npx, cargo install or similar commands to enable built-in features. Prefer precompiled binaries, embedded resources and isolated runtime environments. Installation should require one command. Avoid requiring compilers on end-user machines. User-installed third-party MCP servers are exempt from this requirement. Implementation of these distribution requirements belongs to Milestone 10.
 
 #### Proposed repository layout
 

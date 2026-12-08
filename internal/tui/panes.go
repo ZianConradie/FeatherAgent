@@ -274,7 +274,7 @@ func panePriority(p Pane) int {
 
 func paneCreatesNormalPane(tool string, args json.RawMessage) bool {
 	switch tool {
-	case "process", "session_search", "todo", "ask_user":
+	case "process", "session_search", "todo", "ask_user", "load_tool":
 		return false
 	case "skill":
 		var input struct {

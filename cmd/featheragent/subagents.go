@@ -10,6 +10,7 @@ import (
 	"github.com/featheragent/featheragent/internal/compaction"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/interaction"
+	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/providers/openai"
 	"github.com/featheragent/featheragent/internal/sessions"
@@ -21,7 +22,7 @@ import (
 	"github.com/featheragent/featheragent/internal/web"
 )
 
-func buildSubagentManager(cfg config.Config, workDir, sessionID string, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter, skillManager *skills.Manager, filesystem *tools.FileSystem, parentProcess *tools.ProcessManager, parentPermissions *permissions.Manager, budget agent.BudgetGate) *subagents.Manager {
+func buildSubagentManager(cfg config.Config, workDir, sessionID string, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter, skillManager *skills.Manager, filesystem *tools.FileSystem, parentProcess *tools.ProcessManager, parentPermissions *permissions.Manager, budget agent.BudgetGate, trustStore *mcp.TrustStore) *subagents.Manager {
 	if len(cfg.Subagents) == 0 || filesystem == nil || parentPermissions == nil {
 		return nil
 	}
@@ -84,6 +85,25 @@ func buildSubagentManager(cfg config.Config, workDir, sessionID string, interact
 		}
 		childRuntime.Registry = registry
 		childRuntime.InvalidateContext = func() { childFS.InvalidateReads() }
+		if trustStore != nil {
+			approveChildMCP := func(ctx context.Context, request mcp.ApprovalRequest) (bool, error) {
+				if !interactive {
+					return false, errors.New("local MCP launch authorization requires an interactive approval client")
+				}
+				return childPermissions.Broker().Approve(ctx, permissions.ApprovalInfo{
+					ToolName:  request.ToolName,
+					Arguments: string(request.Arguments),
+					Reason:    request.Reason,
+				})
+			}
+			childMCPManager := mcp.NewManager(cfg.MCP, registry, mcp.ManagerOptions{
+				Registry:   registry,
+				Approve:    approveChildMCP,
+				TrustStore: trustStore,
+			})
+			childRuntime.MCP = childMCPManager
+			childRuntime.OnTurnEnd = childMCPManager.EndTurn
+		}
 		if terminal, ok := registry.Get("terminal"); ok {
 			if terminalTool, ok := terminal.(*tools.TerminalTool); ok {
 				configureTerminal(terminalTool, cfg)
