@@ -4,7 +4,38 @@
 
 A token-efficient, modular AI coding agent with a Hyprland-inspired tiling terminal interface. Inspired by the lightweight experience of [Claude Code](https://github.com/anthropics/claude-code), the capabilities of [Hermes Agent](https://github.com/NousResearch/hermes-agent), and the dynamic tiling of [Hyprland](https://github.com/hyprwm/Hyprland).
 
-> **Status: Pre-alpha.** Milestones 1–9 provide the Go runtime, configuration and sessions, verified local file/process tools, the fullscreen tiling TUI, runtime permissions, RTK compression, context compaction, session history search, token/cost analytics, budgets, resilient provider calls, DDGS web search and safe page extraction, project memory, Agent Skills, persistent todos, interactive clarification and lazy MCP integrations. Plan-mode terminal execution remains disabled pending sandbox hardening. Roadmap features are marked below.
+> **Status: Pre-alpha.** Milestones 1–9 provide the Go runtime, configuration and sessions, verified local file/process tools, the fullscreen tiling TUI, runtime permissions, RTK compression, context compaction, session history search, token/cost analytics, budgets, resilient provider calls, DDGS web search and safe page extraction, project memory, Agent Skills, persistent todos, interactive clarification and lazy MCP integrations. Milestone 10A adds one-command development setup, an interactive `featheragent setup` wizard and a self-contained Arch Linux x86-64 distribution. Plan-mode terminal execution remains disabled pending sandbox hardening. Roadmap features are marked below.
+
+## Installation (Arch Linux x86-64)
+
+For development, from the repository root:
+
+```sh
+./setup.sh          # build FeatherAgent and RTK, provision the DDGS environment
+./setup.sh --verify # additionally run the complete verification suite
+./setup.sh --dist   # additionally assemble dist/featheragent and its tarball
+```
+
+The assembled distribution is self-contained and needs no Go, Rust, Node.js or
+Python package installs from the user:
+
+```sh
+tar -xzf dist/featheragent-arch-x86_64.tar.gz
+cd featheragent
+./install.sh        # installs to ~/.local by default (FEATHERAGENT_PREFIX overrides)
+featheragent setup  # one-time interactive configuration
+featheragent        # live fullscreen TUI (bare prompt runs one live turn headless)
+```
+
+`install.sh` checks platform dependencies, asks before invoking `pacman`, and
+re-running it updates the binaries while preserving configuration, credentials,
+memories, sessions and usage data. The launcher resolves bundled components and
+`~/.config/featheragent/credentials.sh` relative to the installation, so it can
+be run from any working directory. The wizard writes validated YAML to
+`~/.config/featheragent/config.yaml` (backing up any previous file to
+`config.yaml.bak`) and stores the API key only in the private `credentials.sh`
+(`0600`), referenced from YAML through `api_key_env`. Existing prompt files are
+never overwritten.
 
 ## At a glance
 
@@ -118,14 +149,52 @@ Milestone 9 uses the official Go MCP SDK (`github.com/modelcontextprotocol/go-sd
 Verification covers output bounding, credential resolution, connection errors/timeouts/cancellation, mandatory local stdio authorization (including modified project configurations), subagent permission inheritance with independent registry cleanup, and a token-overhead baseline for 0, 10, and 100 configured integrations. Unloaded tool schemas do not increase schema overhead: the schema overhead is 52 for all three counts. The total context overhead, which additionally includes the integration name/description index, is 52 for 0, 115 for 10, and 655 for 100 configured integrations.
 
 ### Milestone 10 — Personal deployment and release preparation
-- [ ] Build development setup script and interactive `featheragent setup` wizard.
+- [x] Build development setup script and interactive `featheragent setup` wizard.
 - [ ] Run end-to-end smoke tests and real-provider coding tests.
 - [ ] Profile prompt and tool token costs; optimize based on measurements.
 - [ ] Profile and fix slow mouse/touchpad panning in the TUI (known Milestone 4 performance issue).
 - [ ] Add usage-log rotation and retention for long-lived installations.
 - [ ] Add session-runtime integration tests for automatic compaction persistence and resume, plus additional failure/cancellation compaction coverage.
-- [ ] Test personal Arch Linux deployment.
-- [ ] Prepare installation instructions, licensing and upstream attribution for public release.
+- [x] Test personal Arch Linux deployment (isolated install with a mock OpenAI-compatible provider).
+- [x] Prepare installation instructions, licensing and upstream attribution for public release.
+
+#### Milestone 10A — One-command install and first run
+
+`setup.sh` builds the Go binary with debug symbols stripped, builds the
+`feather-rtk` companion when Cargo is present, provisions the pinned DDGS
+virtual environment and can assemble the distribution. `pack-dist.sh` bundles
+`featheragent`, `feather-rtk`, the DDGS bridge and provisioned interpreter
+environment, licenses and `install.sh`/`INSTALL.md` under
+`dist/featheragent/`, producing `dist/featheragent-arch-x86_64.tar.gz` plus a
+SHA-256 checksum. Measured on this machine: 98 MB unpacked and 32 MB
+compressed.
+
+The installer writes a launcher at `$FEATHERAGENT_PREFIX/bin/featheragent`
+and the payload under `$FEATHERAGENT_PREFIX/lib/featheragent/`. The launcher
+resolves the bundled RTK binary and DDGS interpreter from its own real path,
+sets `FEATHERAGENT_RTK_BIN`, `FEATHERAGENT_DDGS_PYTHON` and
+`FEATHERAGENT_DDGS_SCRIPT`, sources the optional credential file, and then
+executes the bundled binary. Installation, repeated installation, config
+generation, mock-provider live headless turns, mock/demo modes and bare TUI
+startup were exercised in isolated temporary prefixes and XDG directories.
+
+`featheragent setup` (also accepted as `--setup`) prompts for an
+OpenAI-compatible provider name, base URL and API-key environment variable,
+the main model and its reasoning effort, optional internal role models
+(`compaction`, `permissions`, `service_check`), context and output limits, and
+the default permission mode. Optional prompt files are written only when they
+do not already exist. Credentials are never written into YAML; a repeat run
+with an empty key keeps the previously stored secret. The complete verification
+suite (`gofmt`, `go vet`, `go build`, `go test -count=1`, `go test -race` and
+`git diff --check`) passes.
+
+Limitations: the distribution currently targets Arch Linux x86-64 only; the
+bundled DDGS environment is reused only when its interpreter and packages work
+on the target machine and is otherwise rebuilt from pinned requirements (which
+needs network access); the installer offers `pacman` only; and the smoke tests
+used a local mock provider, not a paid real-provider coding session.
+Interactive provider/model discovery, graphical installers and macOS/Windows
+packaging remain deferred.
 
 ### Future / deferred
 - [ ] Native graphical client using the same runtime and tiling principles.
@@ -161,7 +230,7 @@ An initial context under 20,000 tokens is a desirable target, not a hard limit. 
 - Keep dependencies minimal: prefer the Go standard library and add a module only when it removes more complexity than it introduces. Milestone 6 added `github.com/tiktoken-go/tokenizer` with its embedded `cl100k_base` vocabulary (no runtime download), which brings `github.com/dlclark/regexp2/v2`. Milestone 7 added no Go module for web access: it uses `net/http` plus the existing `gopkg.in/yaml.v3`. Python 3.10+ is required only for the optional DDGS integration, whose `ddgs` and `trafilatura` versions are pinned by `requirements.txt` and `requirements.lock`. Sandboxing invokes Bubblewrap directly without an abstraction layer. `bwrap` is an optional Linux system dependency reserved for re-enabling Plan-mode terminal execution after hardening; until then Plan terminal is denied regardless of whether `bwrap` is installed.
 - Maintain RTK locally at `integrations/rtk/` as a stripped-down source tree rather than depending on a separate GitHub fork. Build the Rust companion with Cargo, keep command-specific filters, and preserve the upstream Apache-2.0 `LICENSE` and `ATTRIBUTION.md`. Do not reimplement its compression logic in Go by default.
 - DDGS as initial web-search backend, integrated through an isolated Python environment (`integrations/ddgs/`) and a one-shot Go-to-Python bridge. Keep provider interfaces interchangeable; run `integrations/ddgs/setup.sh` before live web use.
-- Development `setup.sh` installs/builds required components. An interactive setup wizard (`featheragent setup`) is a later release requirement; users should not need to edit environment files manually to get started.
+- Development `setup.sh` installs/builds required components, and the Arch Linux x86-64 distribution bundles them behind a one-command `install.sh`. The interactive `featheragent setup` wizard configures providers, models, limits and permissions without hand-editing environment files; API keys live in a private credential file referenced by `api_key_env`.
 - Arch Linux first. Public-release usability, macOS and Windows support are deferred.
 
 **Dependency philosophy:** prefer the Go standard library and small, direct integrations over frameworks or wrapper layers. Add a Go module only for a concrete capability the standard library cannot reasonably provide. External binaries are optional, discovered at runtime and never required for core operation; RTK is locally maintained source under `integrations/rtk/`, and Bubblewrap is an optional system tool reserved for future Plan-terminal enablement.

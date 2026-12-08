@@ -37,9 +37,30 @@ implemented behavior.
 - `message_agent` — send a message to the parent (from a subagent) or to an
   active child (from the parent). Delivery waits for the next model round.
 
-Web tools require the isolated integration in `integrations/ddgs/`. Run
-`integrations/ddgs/setup.sh`; without it the tools fail with an actionable
-error rather than silently changing backend.
+Web tools use the isolated integration in `integrations/ddgs/`. In a source
+checkout run `integrations/ddgs/setup.sh` (or `./setup.sh`); the packaged Arch
+Linux distribution already bundles the provisioned environment. Without it the
+tools fail with an actionable error rather than silently changing backend.
+
+## Installation and startup
+
+- Source checkout: `./setup.sh` builds `bin/featheragent` and the RTK companion
+  and provisions DDGS. Add `--verify` to run the full verification suite or
+  `--dist` to assemble `dist/featheragent/` and its tarball.
+- Distribution: extract the tarball and run `./install.sh`. It installs to
+  `~/.local` by default; `FEATHERAGENT_PREFIX` overrides the prefix. Re-running
+  it upgrades the binaries and keeps configuration, credentials, memories,
+  sessions and usage data.
+- Then run `featheragent setup` once to configure a provider, models, limits
+  and permission mode. The wizard validates the result and backs up an existing
+  `config.yaml` to `config.yaml.bak`.
+- Bare `featheragent` launches the live fullscreen TUI. A bare prompt runs one
+  live turn without the TUI. `--mock` (deterministic local runtime), `--demo`,
+  `--tui`, `--live`, `--headless`, `--list-sessions` and `--resume ID` remain
+  available.
+- The installed launcher resolves bundled components from its own location and
+  sources `~/.config/featheragent/credentials.sh` before starting, so it works
+  from any working directory.
 
 ## Commands
 
@@ -57,6 +78,10 @@ Configuration is YAML in `~/.config/featheragent/config.yaml` with optional
 project overrides in `.featheragent/config.yaml`. Relevant keys:
 
 ```yaml
+providers:
+  openai:
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
 models:
   main: profile
   compaction: profile
@@ -86,7 +111,10 @@ permissions:
 
 Prices are optional per subagent profile using `input_per_mtok`,
 `output_per_mtok` and `cached_per_mtok`. Credentials come only from the
-environment variable named by `providers.<name>.api_key_env`.
+environment variable named by `providers.<name>.api_key_env`; the setup wizard
+stores that export in the private `~/.config/featheragent/credentials.sh`
+(mode `0600`), which installed launchers source automatically. The API key is
+never written into YAML.
 `subagent_concurrency` defaults to 2 and accepts 0–32; each profile needs a
 `model`, `effort` and natural-language `description`. The parent selects a
 profile by description; there is no hardcoded task-to-model mapping.

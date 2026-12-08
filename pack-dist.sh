@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Assembles a self-contained, precompiled FeatherAgent distribution for
+# Arch Linux x86-64 under dist/featheragent/. No compilers or language
+# toolchains are needed on the target machine. Repeated runs replace only the
+# distribution directory; installed user data is never touched.
+set -euo pipefail
+
+here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+out="$here/dist/featheragent"
+
+if [ ! -x "$here/bin/featheragent" ]; then
+  echo "bin/featheragent missing; run ./setup.sh first" >&2
+  exit 1
+fi
+
+# Preflight every required component before replacing an existing distribution,
+# so a failed packaging run never leaves a half-written package behind.
+for required in \
+  integrations/rtk/target/release/feather-rtk \
+  integrations/rtk/LICENSE \
+  integrations/rtk/ATTRIBUTION.md \
+  integrations/ddgs/ddgs_bridge.py \
+  integrations/ddgs/requirements.txt \
+  integrations/ddgs/requirements.lock \
+  integrations/ddgs/setup.sh \
+  integrations/ddgs/.venv/bin/python; do
+  if [ ! -e "$here/$required" ]; then
+    echo "required component missing: $required (run ./setup.sh)" >&2
+    exit 1
+  fi
+done
+
+rm -rf "$out"
+mkdir -p "$out/bin" "$out/share"
+
+cp "$here/bin/featheragent" "$out/bin/featheragent"
+cp "$here/LICENSE" "$out/"
+cp "$here/README.md" "$out/"
+
+# RTK companion binary is required by the self-contained distribution.
+if [ ! -x "$here/integrations/rtk/target/release/feather-rtk" ]; then
+  echo "required component missing: integrations/rtk/target/release/feather-rtk (run ./setup.sh with Cargo installed)" >&2
+  exit 1
+fi
+cp "$here/integrations/rtk/target/release/feather-rtk" "$out/bin/feather-rtk"
+cp "$here/integrations/rtk/LICENSE" "$out/LICENSE-rtk"
+cp "$here/integrations/rtk/ATTRIBUTION.md" "$out/rtk-ATTRIBUTION.md"
+
+# DDGS integration: bridge script and pinned requirements. The interpreter
+# environment is bundled when already provisioned (same platform, so it is
+# relocatable); the installer recreates it otherwise.
+mkdir -p "$out/share/ddgs"
+for required in \
+  ddgs_bridge.py requirements.txt requirements.lock setup.sh \
+  .venv/bin/python; do
+  if [ ! -e "$here/integrations/ddgs/$required" ]; then
+    echo "required component missing: integrations/ddgs/$required (run ./setup.sh)" >&2
+    exit 1
+  fi
+done
+cp "$here/integrations/ddgs/ddgs_bridge.py" "$out/share/ddgs/"
+cp "$here/integrations/ddgs/requirements.txt" "$out/share/ddgs/"
+cp "$here/integrations/ddgs/requirements.lock" "$out/share/ddgs/"
+cp "$here/integrations/ddgs/setup.sh" "$out/share/ddgs/"
+cp -a "$here/integrations/ddgs/.venv" "$out/share/ddgs/.venv"
+
+# Installer and entry-point launcher. Both resolve bundled components relative
+# to their own location, never the caller's working directory.
+cat >"$out/install.sh" <<'EOF'
+#!/usr/bin/env bash
+# FeatherAgent installer (Arch Linux x86-64). One command, idempotent:
+#   ./install.sh
+# Existing configuration, credentials, memories and sessions are preserved.
+set -euo pipefail
+
+here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+prefix="${FEATHERAGENT_PREFIX:-$HOME/.local}"
+bin_dir="$prefix/bin"
+lib_dir="$prefix/lib/featheragent"
+
+if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
+  echo "This distribution targets Arch Linux x86-64." >&2
+  exit 1
+fi
+
+need_packages=()
+command -v python3 >/dev/null 2>&1 || need_packages+=(python)
+command -v tar >/dev/null 2>&1 || need_packages+=(tar)
+if [ "${#need_packages[@]}" -gt 0 ]; then
+  echo "Missing platform dependencies: ${need_packages[*]}"
+  printf 'Install them with pacman now? [y/N] '
+  read -r answer || answer=""
+  case "$answer" in
+    y | Y)
+      if [ "$(id -u)" -eq 0 ]; then
+        pacman -S --needed --noconfirm "${need_packages[@]}"
+      elif command -v sudo >/dev/null 2>&1; then
+        sudo pacman -S --needed --noconfirm "${need_packages[@]}"
+      else
+        echo "Need root or sudo to install: ${need_packages[*]}" >&2
+        exit 1
+      fi
+      ;;
+    *)
+      echo "Cannot continue without: ${need_packages[*]}" >&2
+      exit 1
+      ;;
+  esac
+fi
+
+mkdir -p "$bin_dir" "$lib_dir"
+rm -rf "$lib_dir/bin" "$lib_dir/share" "$lib_dir/LICENSE" "$lib_dir/LICENSE-rtk" "$lib_dir/rtk-ATTRIBUTION.md" "$lib_dir/README.md"
+cp -a "$here/bin" "$here/share" "$lib_dir/"
+cp "$here/LICENSE" "$here/README.md" "$lib_dir/"
+[ -f "$here/LICENSE-rtk" ] && cp "$here/LICENSE-rtk" "$lib_dir/"
+[ -f "$here/rtk-ATTRIBUTION.md" ] && cp "$here/rtk-ATTRIBUTION.md" "$lib_dir/"
+
+cat >"$bin_dir/featheragent" <<'WRAP'
+#!/usr/bin/env bash
+# FeatherAgent launcher: resolves bundled components from its own location.
+set -euo pipefail
+root="$(CDPATH= cd -- "$(dirname -- "$(readlink -f "$0")")/../lib/featheragent" && pwd)"
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/featheragent"
+if [ -f "$config_dir/credentials.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$config_dir/credentials.sh"
+fi
+[ -x "$root/bin/feather-rtk" ] && export FEATHERAGENT_RTK_BIN="$root/bin/feather-rtk"
+if [ -x "$root/share/ddgs/.venv/bin/python" ]; then
+  export FEATHERAGENT_DDGS_PYTHON="$root/share/ddgs/.venv/bin/python"
+  export FEATHERAGENT_DDGS_SCRIPT="$root/share/ddgs/ddgs_bridge.py"
+fi
+exec "$root/bin/featheragent" "$@"
+WRAP
+chmod 0755 "$bin_dir/featheragent"
+
+# Provision the DDGS interpreter environment (pinned, isolated, per-user).
+# A bundled environment is reused only when its interpreter and packages
+# actually work on this machine; otherwise it is rebuilt from pinned
+# requirements (for example after a Python minor-version upgrade).
+ddgs_env="$lib_dir/share/ddgs/.venv"
+if [ -x "$ddgs_env/bin/python" ] && "$ddgs_env/bin/python" -c 'import ddgs, trafilatura' >/dev/null 2>&1; then
+  echo "DDGS environment bundled"
+else
+  echo "Provisioning DDGS environment..."
+  rm -rf "$ddgs_env"
+  bash "$lib_dir/share/ddgs/setup.sh"
+fi
+
+echo "FeatherAgent installed. Run: featheragent"
+echo "If 'featheragent' is not found, add $bin_dir to your PATH."
+EOF
+chmod 0755 "$out/install.sh"
+
+cat >"$out/INSTALL.md" <<'EOF'
+# FeatherAgent — Arch Linux x86-64
+
+Self-contained precompiled distribution. No Go, Rust, Node.js or Python
+package installs are required from you.
+
+## Install (one command)
+
+    ./install.sh
+
+The installer checks platform dependencies (Python 3.10+ for web tools) and
+asks before using pacman. Everything else is bundled. Re-running the installer
+updates FeatherAgent and preserves your configuration, credentials, memories
+and sessions.
+
+Then run:
+
+    featheragent setup   # one-time interactive configuration
+    featheragent         # live fullscreen TUI
+
+`FEATHERAGENT_PREFIX` overrides the install prefix (default `~/.local`).
+EOF
+
+# Tarball + checksum.
+dist_name="featheragent-arch-x86_64"
+tar -C "$here/dist" -czf "$here/dist/$dist_name.tar.gz" featheragent
+(cd "$here/dist" && sha256sum "$dist_name.tar.gz" >"$dist_name.tar.gz.sha256")
+
+echo "distribution: $out"
+du -sh "$out" "$here/dist/$dist_name.tar.gz" | sed 's/^/  /'

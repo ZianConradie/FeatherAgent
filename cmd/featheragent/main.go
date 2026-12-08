@@ -101,19 +101,35 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
+	// Support `featheragent setup` as a direct subcommand in addition to the
+	// --setup flag; flags.Parse would otherwise treat it as a prompt.
+	if len(args) > 0 && args[0] == "setup" {
+		if len(args) != 1 {
+			return errors.New("setup does not accept arguments")
+		}
+		return setupEntry(os.Stdin, stdout, stderr)
+	}
 	flags := flag.NewFlagSet("featheragent", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	mock := flags.Bool("mock", false, "run the deterministic local demo (default)")
+	mock := flags.Bool("mock", false, "run the deterministic local mock runtime")
 	live := flags.Bool("live", false, "use the configured OpenAI-compatible provider")
 	list := flags.Bool("list-sessions", false, "list saved sessions")
 	resumeID := flags.String("resume", "", "resume a saved session by ID")
 	tuiMode := flags.Bool("tui", false, "launch the fullscreen terminal interface")
 	demoMode := flags.Bool("demo", false, "show the safe, simulated TUI demo")
+	headless := flags.Bool("headless", false, "run a single prompt without the TUI")
+	setupMode := flags.Bool("setup", false, "interactive configuration wizard")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
+	}
+	if *setupMode {
+		if *mock || *live || *list || *resumeID != "" || *demoMode || *headless {
+			return errors.New("--setup cannot be combined with other mode flags")
+		}
+		return setupEntry(os.Stdin, stdout, stderr)
 	}
 	if *demoMode {
 		if *mock || *live || *list || *resumeID != "" {
@@ -137,6 +153,19 @@ func run(args []string, stdout, stderr io.Writer) error {
 			fmt.Fprintf(stdout, "%s\t%s\t%s\n", item.ID, item.CreatedAt.Format("2006-01-02T15:04:05Z"), item.WorkingDir)
 		}
 		return nil
+	}
+	// Default to live mode: with no flags and no prompt, launch the live
+	// fullscreen TUI; a bare prompt is a live headless run. Explicit --mock
+	// keeps the deterministic runtime, and --headless opts out of this routing.
+	if !*mock && !*live && *resumeID == "" && !*headless {
+		joined := strings.TrimSpace(strings.Join(flags.Args(), " "))
+		if joined == "" {
+			*tuiMode = true
+			*live = true
+		} else {
+			*live = true
+			*headless = true
+		}
 	}
 	usageStore, err := usage.DefaultStore()
 	if err != nil {
@@ -195,7 +224,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 	}
-	if *live && input == "" {
+	if *live && input == "" && !*tuiMode {
 		return errors.New("provide a prompt for live mode")
 	}
 	metadata, err := store.Create(workingDir)
