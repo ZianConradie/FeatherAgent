@@ -299,6 +299,59 @@ func TestPaneFooterRemainsBottomAnchoredWhileBodyScrolls(t *testing.T) {
 	}
 }
 
+func TestCodeRowsKeepSourceLineNumbersAndLeaveMetadataUnnumbered(t *testing.T) {
+	content := "path: main.go\nlines: 1-2\nfile_bytes: 42\ntruncated: false\n\n1 | package main\n2 | func main() {}\n"
+	rows := codeRows(content, ".go", 60)
+	if len(rows) < 7 {
+		t.Fatalf("rows = %d, want the metadata header plus source lines", len(rows))
+	}
+	for i := 0; i < 4; i++ {
+		if rows[i].chrome != "" {
+			t.Fatalf("metadata row %d got a fabricated gutter: %q", i, ansi.Strip(rows[i].chrome))
+		}
+	}
+	if !strings.Contains(ansi.Strip(rows[0].text), "path: main.go") {
+		t.Fatalf("metadata text = %q", ansi.Strip(rows[0].text))
+	}
+	if gutter := ansi.Strip(rows[5].chrome); !strings.Contains(gutter, "1 │") {
+		t.Fatalf("first source line gutter = %q, want real line 1", gutter)
+	}
+	if !strings.Contains(ansi.Strip(rows[5].text), "package main") {
+		t.Fatalf("first source line text = %q", ansi.Strip(rows[5].text))
+	}
+	if gutter := ansi.Strip(rows[6].chrome); !strings.Contains(gutter, "2 │") {
+		t.Fatalf("second source line gutter = %q, want real line 2", gutter)
+	}
+}
+
+func TestRenderMarkdownWrapsAtPaneWidthWithoutDocumentMargin(t *testing.T) {
+	content := "# Heading\n\n" + strings.Repeat("alpha beta gamma delta ", 12)
+	narrow := renderMarkdown(content, 40)
+	wide := renderMarkdown(content, 120)
+	narrowLines := strings.Split(strings.TrimRight(narrow, "\n"), "\n")
+	wideLines := strings.Split(strings.TrimRight(wide, "\n"), "\n")
+	for i, line := range narrowLines {
+		if width := ansi.StringWidth(line); width > 42 {
+			t.Fatalf("narrow line %d width = %d, want wrapping near 40: %q", i, width, ansi.Strip(line))
+		}
+	}
+	if len(narrowLines) <= len(wideLines) {
+		t.Fatalf("narrow render (%d lines) did not wrap more than wide render (%d lines)", len(narrowLines), len(wideLines))
+	}
+	first := ""
+	for _, line := range wideLines {
+		if stripped := ansi.Strip(line); strings.TrimSpace(stripped) != "" {
+			first = stripped
+			break
+		}
+	}
+	// The dark style's h1 prefix is a single space; the removed document margin
+	// used to add two more to every line.
+	if !strings.HasPrefix(first, " Heading") || strings.HasPrefix(first, "  ") {
+		t.Fatalf("markdown document margin still indents the first line: %q", first)
+	}
+}
+
 func TestDiffCountsIgnoreHeadersAndHunks(t *testing.T) {
 	added, removed := diffCounts("--- a/a.go\n+++ b/a.go\n@@ -1 +1,2 @@\n-old\n+new\n+more\n")
 	if added != 2 || removed != 1 {

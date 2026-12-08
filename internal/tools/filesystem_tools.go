@@ -33,6 +33,29 @@ func (t *WriteFileTool) Spec() agent.ToolSpec {
 func (t *ReadFileTool) Execute(ctx context.Context, r json.RawMessage) (string, error) {
 	return t.ExecuteWithEvents(ctx, r, nil)
 }
+
+// CallIdentity lets repeated-call protection tell a legitimate reread from a
+// loop: the identity is stable while the file content and the context
+// generation are unchanged, and changes whenever either does.
+func (t *ReadFileTool) CallIdentity(r json.RawMessage) string {
+	var in struct {
+		Path string `json:"path"`
+	}
+	if t.FS == nil || json.Unmarshal(r, &in) != nil {
+		return ""
+	}
+	path, err := t.FS.resolve(in.Path)
+	if err != nil {
+		return ""
+	}
+	unlock := t.FS.pathLock(path)
+	defer unlock()
+	_, hash, err := t.FS.readLocked(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%s", t.FS.ContextGeneration(), hash)
+}
 func (t *ReadFileTool) ExecuteWithEvents(ctx context.Context, r json.RawMessage, emit func(agent.ToolEvent) bool) (string, error) {
 	var in struct {
 		Path   string `json:"path"`

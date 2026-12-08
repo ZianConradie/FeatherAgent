@@ -115,7 +115,7 @@ func buildSubagentManager(cfg config.Config, workDir, sessionID string, interact
 		if err != nil {
 			return subagents.WorkerDeps{}, err
 		}
-		searcher := web.NewDDGS(workDir, cfg.Web.Python)
+		searcher := web.NewDDGS(cfg.Web.Python)
 		searcher.Timeout = cfg.WebTimeout()
 		approveSkill := func(ctx context.Context, request agent.PermissionRequest) (bool, error) {
 			if !interactive {

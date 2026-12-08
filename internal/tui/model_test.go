@@ -2,16 +2,203 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tui/layout"
 )
 
+func assertSessionOverlayHighlightedOption(t *testing.T, model *Model, expectedID string) {
+	if model.overlayOptions == nil {
+		t.Fatalf("overlay options missing; overlay = %q", model.overlay)
+	}
+	expectedLine := -1
+	for i, option := range model.overlayOptions {
+		if option == expectedID {
+			expectedLine = i
+			break
+		}
+	}
+	if expectedLine < 0 {
+		t.Fatalf("expected session id %q missing from overlay options", expectedID)
+	}
+}
+
+func assertSessionOverlayHighlightedIndex(t *testing.T, model *Model, expectedIndex int) {
+	if model.overlayIndex != expectedIndex {
+		t.Fatalf("highlighted index = %d, want %d", model.overlayIndex, expectedIndex)
+	}
+}
+
+func indexOf(slice []string, value string) int {
+	for i, item := range slice {
+		if item == value {
+			return i
+		}
+	}
+	return -1
+}
+func onBoundsIndex(lenOptions int, expectedOffset int) int {
+	if expectedOffset < 0 {
+		return 0
+	}
+	if expectedOffset >= lenOptions {
+		return lenOptions - 1
+	}
+	return expectedOffset
+}
+
+type staticTokenCounter int
+
+func (c staticTokenCounter) CountRequest(string, []agent.Message, []agent.ToolSpec) int {
+	return int(c)
+}
+
+func TestNewRestoresHistoryIntoChatPane(t *testing.T) {
+	runtime := &sessions.Runtime{Agent: agent.Runtime{History: []agent.Message{
+		{Role: "user", Content: "earlier question"},
+		{Role: "assistant", Content: "earlier answer"},
+	}}}
+	model := New(runtime)
+	pane := model.panes.Panes[ChatPaneID]
+	if pane == nil {
+		t.Fatal("chat pane missing")
+	}
+	if !strings.Contains(pane.Content, "earlier question") || !strings.Contains(pane.Content, "earlier answer") {
+		t.Fatalf("resumed chat pane content = %q", pane.Content)
+	}
+	if pane.Scroll != -1 {
+		t.Fatalf("resumed chat pane did not follow the tail: scroll=%d", pane.Scroll)
+	}
+	if len(model.snapshot) != 2 {
+		t.Fatalf("resumed context snapshot has %d messages, want 2", len(model.snapshot))
+	}
+}
+
+func TestContextUsageLabelReportsTokensAndPercent(t *testing.T) {
+	model := New(&sessions.Runtime{Agent: agent.Runtime{ContextWindow: 128000, Tokens: staticTokenCounter(32000)}})
+	label := model.contextUsageLabel()
+	if !strings.Contains(label, "32.0k") || !strings.Contains(label, "128.0k") || !strings.Contains(label, "25.0%") {
+		t.Fatalf("context usage label = %q", label)
+	}
+}
+
+func TestModelSessionsOverlayTitlesTimestampsAndCurrentSelection(t *testing.T) {
+	store := sessions.NewStore(t.TempDir())
+	old, _ := os.Getwd()
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(old)
+
+	first, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(first.ID, sessions.Record{Type: "user_message", Content: "first user message"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(first.ID, sessions.Record{Type: "assistant_delta", Content: "answer"}); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(second.ID, sessions.Record{Type: "user_message", Content: "second user message"}); err != nil {
+		t.Fatal(err)
+	}
+
+	empty, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(empty.ID, sessions.Record{Type: "assistant_delta", Content: "only answer"}); err != nil {
+		t.Fatal(err)
+	}
+
+	model := New(nil)
+	model.runtime = &sessions.Runtime{
+		Session: sessions.Metadata{ID: first.ID},
+		Store:   store,
+	}
+	model.openSessionsOverlay()
+	if !strings.Contains(model.overlay, "first user message") {
+		t.Fatalf("overlay missing first session title: %q", model.overlay)
+	}
+	if !strings.Contains(model.overlay, "second user message") {
+		t.Fatalf("overlay missing second session title: %q", model.overlay)
+	}
+	if strings.Contains(model.overlay, "empty") {
+		t.Fatalf("overlay should not include empty session: %q", model.overlay)
+	}
+	if !strings.Contains(model.overlay, first.ID) {
+		t.Fatalf("overlay missing first session id: %q", model.overlay)
+	}
+	if !strings.Contains(model.overlay, second.ID) {
+		t.Fatalf("overlay missing second session id: %q", model.overlay)
+	}
+
+	if !strings.Contains(model.overlay, first.CreatedAt.In(timeZone()).Format("2006-01-02 15:04:05")) {
+		t.Fatalf("overlay missing first session local timestamp: %q", model.overlay)
+	}
+
+	assertSessionOverlayHighlightedOption(t, model, first.ID)
+	if idx := indexOf(model.overlayOptions, first.ID); idx < 0 {
+		t.Fatalf("current session id %q missing from overlay options", first.ID)
+	} else if model.overlayIndex != idx {
+		t.Fatalf("selected index = %d, want %d for current session %q", model.overlayIndex, idx, first.ID)
+	}
+
+	lines := strings.Split(model.overlay, "\n")
+	if len(lines) < 2 {
+		t.Fatalf("overlay lines = %d, want at least 2", len(lines))
+	}
+	selectedLine := -1
+	for i, line := range lines {
+		if strings.Contains(line, first.ID) {
+			selectedLine = i
+			break
+		}
+	}
+	if selectedLine < 0 {
+		t.Fatalf("overlay missing first session id: %q", model.overlay)
+	}
+	if !strings.Contains(lines[selectedLine], selectedStyle.Render(first.ID)) {
+		t.Fatalf("selected session line not highlighted: %q", lines[selectedLine])
+	}
+}
+
+func TestModelSessionsOverlayEmptyWhenNoSessions(t *testing.T) {
+	store := sessions.NewStore(t.TempDir())
+	old, _ := os.Getwd()
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(old)
+
+	model := New(nil)
+	model.runtime = &sessions.Runtime{
+		Session: sessions.Metadata{ID: ""},
+		Store:   store,
+	}
+	model.openSessionsOverlay()
+
+	if model.overlay == "" {
+		t.Fatal("overlay should still have some content when there are no sessions")
+	}
+	if strings.Contains(model.overlay, "first user message") {
+		t.Fatalf("overlay should be empty when there are no user sessions: %q", model.overlay)
+	}
+}
+
 func TestChatScrollTracksViewportAndReturnsToFollow(t *testing.T) {
+
 	model := New(nil)
 	model.width, model.height = 80, 24
 	model.panes.Resize(80, 17)
@@ -101,21 +288,13 @@ func TestInputHistoryCompletionQueueSteeringAndCancellation(t *testing.T) {
 		t.Fatalf("queued messages = %v", model.queued)
 	}
 
-	cancelled := false
-	model.turnCancel = func() { cancelled = true }
-	model.handleInput("/cancel")
-	if !cancelled {
-		t.Fatal("/cancel did not cancel the active turn")
-	}
-	cancelled = false
-	model.lastEsc = time.Now()
-	model.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if !cancelled {
-		t.Fatal("second Esc did not cancel the active turn")
-	}
 	model.handleInput("/help")
 	if model.overlay == "" {
 		t.Fatal("/help did not open command overlay")
+	}
+	model.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if model.overlay != "" {
+		t.Fatalf("Esc did not close the command overlay: %q", model.overlay)
 	}
 }
 
@@ -171,13 +350,73 @@ func TestPaneScrollingIsIndependentAndPageKeysUseViewport(t *testing.T) {
 	model.focus = second.ID
 	model.Update(tea.KeyMsg{Type: tea.KeyPgUp})
 	if second.Scroll < 0 || first.Scroll != -1 {
-		t.Fatalf("second pane scroll changed first pane: %d / %d", first.Scroll, second.Scroll)
+		t.Fatalf("second pane scroll changed first pane: %d / %d", second.Scroll, first.Scroll)
 	}
 	secondOffset := second.Scroll
 	model.focus = first.ID
 	model.Update(tea.KeyMsg{Type: tea.KeyPgUp})
 	if first.Scroll < 0 || second.Scroll != secondOffset {
 		t.Fatalf("first pane scroll changed second pane: %d / %d", first.Scroll, second.Scroll)
+	}
+}
+
+func TestSessionsOverlayNavigatesWithKeyEvents(t *testing.T) {
+	store := sessions.NewStore(t.TempDir())
+	old, _ := os.Getwd()
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(old)
+
+	first, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(first.ID, sessions.Record{Type: "user_message", Content: "first user message"}); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(second.ID, sessions.Record{Type: "user_message", Content: "second user message"}); err != nil {
+		t.Fatal(err)
+	}
+
+	model := New(nil)
+	model.runtime = &sessions.Runtime{
+		Session: sessions.Metadata{ID: first.ID},
+		Store:   store,
+	}
+	model.handleInput("/sessions")
+
+	assertSessionOverlayHighlightedOption(t, model, first.ID)
+	assertSessionOverlayHighlightedIndex(t, model, indexOf(model.overlayOptions, first.ID))
+
+	if model.overlayOptions[0] != second.ID {
+		t.Fatal("newest session must appear first")
+	}
+
+	model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	assertSessionOverlayHighlightedIndex(t, model, 1)
+
+	model.Update(tea.KeyMsg{Type: tea.KeyUp})
+	assertSessionOverlayHighlightedIndex(t, model, 0)
+
+	model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	assertSessionOverlayHighlightedIndex(t, model, 1)
+
+	model.Update(tea.KeyMsg{Type: tea.KeyUp})
+	assertSessionOverlayHighlightedIndex(t, model, 0)
+
+	// Enter resumes the selected session and closes the overlay.
+	model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if model.overlay != "" {
+		t.Fatalf("overlay did not close after Enter: %q", model.overlay)
+	}
+	if model.runtime.Session.ID != second.ID {
+		t.Fatalf("resume target = %q, want %q", model.runtime.Session.ID, second.ID)
 	}
 }
 

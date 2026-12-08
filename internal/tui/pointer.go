@@ -36,6 +36,53 @@ func (d bodyDrag) clamp(x, y int) (int, int) {
 	return clampInt(x, d.x0, d.x0+d.width-1), clampInt(y, d.y0, d.y0+d.height-1)
 }
 
+// dragAutoScrollStep bounds how many source rows one pointer event may scroll,
+// so an overshooting drag cannot jump through the whole document at once.
+const dragAutoScrollStep = 3
+
+// autoScrollLines returns how many source rows a drag should scroll for the
+// given pointer row. The top and bottom body rows keep extending the selection
+// while there is more source text above or below them.
+func (d bodyDrag) autoScrollLines(y int) int {
+	if d.height < 1 {
+		return 0
+	}
+	top, bottom := d.y0, d.y0+d.height-1
+	switch {
+	case y < top:
+		return clampInt(y-top, -dragAutoScrollStep, -1)
+	case y > bottom:
+		return clampInt(y-bottom, 1, dragAutoScrollStep)
+	case y == top && d.scroll > 0:
+		return -1
+	case y == bottom && d.scroll+d.height < len(d.rows):
+		return 1
+	}
+	return 0
+}
+
+// autoScrollBodyDrag advances the captured view and the pane's scroll position
+// together, keeping the selection endpoints in document coordinates.
+func (m *Model) autoScrollBodyDrag(drag *bodyDrag, pane *Pane, y int) {
+	lines := drag.autoScrollLines(y)
+	if lines == 0 {
+		return
+	}
+	maxScroll := max(0, len(drag.rows)-drag.height)
+	next := clampInt(drag.scroll+lines, 0, maxScroll)
+	if next == drag.scroll {
+		return
+	}
+	drag.scroll = next
+	pane.Scroll = next
+	if pane.ID == ChatPaneID {
+		m.chatFollow = next >= maxScroll
+		if m.chatFollow {
+			pane.Scroll = -1
+		}
+	}
+}
+
 // posAt maps a screen point inside the body onto the source row and column it
 // shows: the vertical scroll shifts the row, and columns past the stationary
 // chrome are shifted by the horizontal scroll, exactly like renderBodyRow
@@ -222,6 +269,7 @@ func (m *Model) mouseMotion(ev mouseEvent) tea.Cmd {
 		if pane == nil || pane.Sel == nil {
 			return nil
 		}
+		m.autoScrollBodyDrag(&m.dragBody, pane, ev.Y)
 		x, y := m.dragBody.clamp(ev.X, ev.Y)
 		if pos, ok := m.dragBody.posAt(x, y); ok {
 			pane.Sel.Focus = pos

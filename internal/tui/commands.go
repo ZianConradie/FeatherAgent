@@ -2,7 +2,14 @@ package tui
 
 import "strings"
 
-var slashCommands = []string{"/btw ", "/cancel", "/compact", "/help", "/permissions ", "/quit", "/skills ", "/steer ", "/usage"}
+// slashCommands lists every built-in slash command. Commands that take an
+// argument end with a space so prefix matching only fires once an argument
+// is (possibly) present.
+var slashCommands = []string{
+	"/btw ", "/cancel", "/compact", "/help", "/mcp", "/model", "/new",
+	"/permissions ", "/providers", "/quit", "/sessions", "/settings",
+	"/skills ", "/steer ", "/usage",
+}
 
 func commandMatches(prefix string) []string {
 	var matches []string

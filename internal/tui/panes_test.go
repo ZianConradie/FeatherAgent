@@ -74,6 +74,38 @@ func TestDefaultEightPaneCapacity(t *testing.T) {
 	}
 }
 
+func TestClearCompletedKeepsChatPersistentRunningAndSubagent(t *testing.T) {
+	manager := NewPaneManager(120, 40)
+	manager.Add(Pane{ID: "done", Tool: "read_file", Kind: "code"})
+	manager.Complete("done", "output", false, nil)
+	manager.Add(Pane{ID: "bg", Tool: "terminal", Kind: "terminal"})
+	manager.Add(Pane{ID: "sub", Tool: "subagent", Kind: "subagent"})
+	manager.Complete("sub", "done", false, nil)
+	manager.AddPersistent(Pane{ID: "todo", Tool: "todo", Kind: "todo", Content: "tasks"})
+	manager.Queue = append(manager.Queue, PaneRequest{Pane: Pane{ID: "queued", Tool: "read_file", Kind: "code", Status: PaneRunning}})
+
+	removed := manager.ClearCompleted()
+	if len(removed) != 1 || removed[0] != "done" {
+		t.Fatalf("removed panes = %v, want only done", removed)
+	}
+	for _, id := range []layout.ID{ChatPaneID, "bg", "sub", "todo"} {
+		if manager.Panes[id] == nil {
+			t.Fatalf("pane %q was removed", id)
+		}
+	}
+	if manager.Panes["done"] != nil {
+		t.Fatal("completed pane survived the new turn")
+	}
+	for _, request := range manager.Queue {
+		if request.Pane.ID == "queued" {
+			t.Fatal("queued ordinary pane survived the new turn")
+		}
+	}
+	if !manager.Tree.Contains(ChatPaneID, manager.Width, manager.Height) {
+		t.Fatal("chat pane left the layout tree")
+	}
+}
+
 func TestProcessDoesNotCreatePaneAndANSIOutputRemainsStyled(t *testing.T) {
 	manager := NewPaneManager(100, 30)
 	if _, queued := manager.Add(Pane{ID: "process", Tool: "process"}); queued || manager.toolCount() != 0 {

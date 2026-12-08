@@ -131,6 +131,15 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		return setupEntry(os.Stdin, stdout, stderr)
 	}
+	// The installed wrapper sources credentials.sh; development binaries load
+	// the same private file directly so saved keys work with no manual setup.
+	// Demo and session listing never talk to a provider, so they do not depend
+	// on a readable credential store.
+	if !*demoMode && !*list {
+		if err := config.LoadCredentials(); err != nil {
+			return err
+		}
+	}
 	if *demoMode {
 		if *mock || *live || *list || *resumeID != "" {
 			return errors.New("--demo cannot be combined with --mock, --live, --list-sessions, or --resume")
@@ -431,7 +440,7 @@ func loadRuntime(workingDir, sessionID string, live, interactive bool, store *se
 		})
 		runtime.MCP = mcpManager
 		runtime.OnTurnEnd = mcpManager.EndTurn
-		searcher := web.NewDDGS(workingDir, cfg.Web.Python)
+		searcher := web.NewDDGS(cfg.Web.Python)
 		searcher.Timeout = cfg.WebTimeout()
 		approveSkill := func(ctx context.Context, request agent.PermissionRequest) (bool, error) {
 			if !interactive {

@@ -141,6 +141,15 @@ type EventTool interface {
 	ExecuteWithEvents(context.Context, json.RawMessage, func(ToolEvent) bool) (string, error)
 }
 
+// StatefulTool is implemented by tools whose identical arguments can observe
+// changing external state, such as the contents of a file about to be read.
+// Repeated-call protection keys such calls on their identity instead of their
+// arguments alone, so a legitimate reread after the state changed is never
+// mistaken for a loop while repeated calls over unchanged state still are.
+type StatefulTool interface {
+	CallIdentity(json.RawMessage) string
+}
+
 type Result struct {
 	Text string
 	Err  error

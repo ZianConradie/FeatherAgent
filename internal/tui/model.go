@@ -38,37 +38,45 @@ type approvalClosedMsg struct{}
 type tickMsg time.Time
 
 type Model struct {
-	runtime       *sessions.Runtime
-	input         textarea.Model
-	panes         *PaneManager
-	chat          strings.Builder
-	focus         layout.ID
-	callPanes     map[string]layout.ID
-	queued        []string
-	steering      chan string
-	turnCancel    context.CancelFunc
-	turnActive    bool
-	turnEvents    <-chan agent.Event
-	turnResult    <-chan agent.Result
-	snapshot      []agent.Message
-	status        string
-	overlay       string
-	history       []string
-	historyAt     int
-	lastEsc       time.Time
-	width         int
-	height        int
-	chatFollow    bool
-	initialPrompt string
-	permissions   *permissions.Manager
-	approval      *permissions.Approval
+	runtime    *sessions.Runtime
+	input      textarea.Model
+	panes      *PaneManager
+	chat       strings.Builder
+	focus      layout.ID
+	callPanes  map[string]layout.ID
+	queued     []string
+	steering   chan string
+	turnCancel context.CancelFunc
+	turnActive bool
+	turnEvents <-chan agent.Event
+	turnResult <-chan agent.Result
+	snapshot   []agent.Message
+
+	status         string
+	overlay        string
+	overlayOptions []string
+	overlayIndex   int
+	overlayApply   func(int)
+	overlayTitle   string
+	agentState     string
+	history        []string
+	historyAt      int
+	lastEsc        time.Time
+	width          int
+	height         int
+	chatFollow     bool
+	initialPrompt  string
+	permissions    *permissions.Manager
+	approval       *permissions.Approval
+	approvalChoice int
 
 	clarifications *interaction.Broker
 	skills         *skills.Manager
-	clarification  *interaction.Request
-	clarIndex      int
-	clarAnswers    []string
-	pendingURL     string
+
+	clarification *interaction.Request
+	clarIndex     int
+	clarAnswers   []string
+	pendingURL    string
 
 	// Subagent clients attached to this model's panes.
 	subagents     *subagents.Manager
@@ -97,8 +105,9 @@ func New(runtime *sessions.Runtime) *Model {
 	input.ShowLineNumbers = false
 	input.SetHeight(3)
 	input.Focus()
-	model := &Model{runtime: runtime, input: input, panes: NewPaneManager(80, 24), focus: ChatPaneID, callPanes: make(map[string]layout.ID), status: "ready", historyAt: -1, chatFollow: true, nested: map[string]*Model{}, nestedPane: map[string]layout.ID{}, nestedEvents: map[string]<-chan agent.Event{}, nestedIDs: map[layout.ID]string{}}
+	model := &Model{runtime: runtime, input: input, panes: NewPaneManager(80, 24), focus: ChatPaneID, callPanes: make(map[string]layout.ID), status: "ready", agentState: "READY", historyAt: -1, chatFollow: true, nested: map[string]*Model{}, nestedPane: map[string]layout.ID{}, nestedEvents: map[string]<-chan agent.Event{}, nestedIDs: map[layout.ID]string{}}
 	if runtime != nil {
+		model.snapshot = append([]agent.Message(nil), runtime.Agent.History...)
 		for _, message := range runtime.Agent.History {
 			switch message.Role {
 			case "user":
@@ -106,6 +115,10 @@ func New(runtime *sessions.Runtime) *Model {
 			case "assistant":
 				model.chat.WriteString(message.Content)
 			}
+		}
+		model.panes.Panes[ChatPaneID].Content = model.chat.String()
+		if model.chat.Len() > 0 {
+			model.panes.Panes[ChatPaneID].Scroll = -1
 		}
 		if manager, ok := runtime.Agent.Authorizer.(*permissions.Manager); ok {
 			model.permissions = manager
@@ -120,9 +133,13 @@ func New(runtime *sessions.Runtime) *Model {
 	return model
 }
 
-func Run(runtime *sessions.Runtime) error { return run(runtime, "") }
+func Run(runtime *sessions.Runtime) error {
+	return run(runtime, "")
+}
 
-func RunWithPrompt(runtime *sessions.Runtime, prompt string) error { return run(runtime, prompt) }
+func RunWithPrompt(runtime *sessions.Runtime, prompt string) error {
+	return run(runtime, prompt)
+}
 
 func run(runtime *sessions.Runtime, prompt string) error {
 	model := New(runtime)
@@ -189,10 +206,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// escape sequence; any other message ends the hold.
 		m.reassembler.releaseEscHold()
 	}
-	if key, ok := msg.(tea.KeyMsg); ok && m.attached == nil && m.overlay == "" && m.approval == nil && m.clarification == nil {
-		if child, _, _, inside := m.focusedNested(); inside && key.String() != "ctrl+tab" && key.String() != "ctrl+c" {
-			_, cmd := child.Update(key)
-			return m, cmd
+	if key, ok := msg.(tea.KeyMsg); ok && m.attached == nil && m.approval == nil && m.clarification == nil {
+		if m.overlay == "" {
+			if child, _, _, inside := m.focusedNested(); inside && key.String() != "ctrl+tab" && (key.String() != "ctrl+c" || child.hasTextSelection()) {
+				_, cmd := child.Update(key)
+				return m, cmd
+			}
 		}
 	}
 	if mouse, ok := msg.(tea.MouseMsg); ok && m.attached == nil {
@@ -231,7 +250,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case nestedApprovalMsg:
 		if child := m.nested[msg.id]; child != nil {
 			child.approval = msg.approval
-			child.overlay = approvalOverlay(msg.approval)
+			child.approvalChoice = 0
+			child.overlay = approvalOverlay(msg.approval, 0)
 			child.status = "waiting for permission"
 		}
 		return m, m.waitNestedApproval(msg.id)
@@ -260,8 +280,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.turnResult, m.steering = nil, nil
 		if msg.result.Err != nil {
 			m.status = msg.result.Err.Error()
+			m.agentState = "FAILED"
 		} else {
 			m.status = "ready"
+			m.agentState = "COMPLETED"
 		}
 		if len(m.queued) > 0 {
 			next := m.queued[0]
@@ -288,7 +310,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case approvalRequestMsg:
 		m.approval = msg.approval
-		m.overlay = approvalOverlay(msg.approval)
+		m.approvalChoice = 0
+		m.overlay = approvalOverlay(msg.approval, m.approvalChoice)
 		m.status = "waiting for permission"
 		return m, nil
 	case clarificationRequestMsg:
@@ -320,12 +343,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if handled, cmd := m.handleApprovalKey(msg); handled {
 			return m, cmd
 		}
+		if m.overlayOptions != nil {
+			cmd := m.handleOverlayOptionsKey(msg)
+			if m.overlayOptions != nil && m.overlayTitle != "" {
+				m.overlay = sessionsOverlayLines(stripOverlayHighlight(m.overlay), m.overlayOptions, m.overlayIndex)
+			}
+			return m, cmd
+		}
 		if m.overlay != "" {
-			if msg.Type == tea.KeyEsc || msg.Type == tea.KeyEnter {
+			if msg.String() == "esc" {
 				m.overlay = ""
 			}
 			return m, nil
 		}
+
 		frag := m.reassembler.consume(msg)
 		var flushCmd tea.Cmd
 		if len(frag.flush) > 0 {
@@ -349,22 +380,31 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// is open they are keys like any other and are swallowed.
 		if key, ok := keyFromUnknownCSI(msg); ok {
 			if m.overlay != "" {
+				if m.overlayOptions != nil {
+					return m, nil
+				}
 				return m, nil
 			}
 			return m, m.handleCSIKey(key)
 		}
+		return m, m.updateInput(msg)
 	}
-	return m, m.updateInput(msg)
 }
 
 // handleKeyMsg routes a keyboard message: input-selection keys first, then
 // the pane-level shortcuts, then the textarea itself.
 func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
+	_ = msg.String()
 	if handled, cmd := m.handleInputSelectionKey(msg); handled {
 		return cmd
 	}
 	switch msg.String() {
+	case "alt+c", "ctrl+shift+c":
+		return m.copySelection()
 	case "ctrl+c":
+		if m.hasTextSelection() {
+			return m.copySelection()
+		}
 		if m.turnCancel != nil {
 			m.turnCancel()
 		}
@@ -417,6 +457,9 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
 		}
 		return nil
 	case "up":
+		if m.overlayOptions != nil {
+			return m.handleOverlayOptionsKey(msg)
+		}
 		if pane := m.panes.Panes[m.focus]; pane != nil && pane.ID != ChatPaneID {
 			m.scrollPane(pane, -1)
 			return nil
@@ -431,6 +474,9 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
 			return m.setInputValue(m.history[m.historyAt])
 		}
 	case "down":
+		if m.overlayOptions != nil {
+			return m.handleOverlayOptionsKey(msg)
+		}
 		if pane := m.panes.Panes[m.focus]; pane != nil && pane.ID != ChatPaneID {
 			m.scrollPane(pane, 1)
 			return nil
@@ -524,7 +570,17 @@ func (m *Model) handleInput(text string) tea.Cmd {
 	m.historyAt = -1
 	switch {
 	case text == "/help":
-		m.overlay = "Commands: /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /mcp · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
+		m.overlay = "Commands: /new · /sessions · /model · /providers · /settings · /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /mcp · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
+	case text == "/new":
+		m.startNewSession()
+	case text == "/sessions":
+		m.openSessionsOverlay()
+	case text == "/model":
+		m.openModelOverlay()
+	case text == "/providers":
+		m.openProvidersOverlay()
+	case text == "/settings":
+		m.openSettingsOverlay()
 	case strings.HasPrefix(text, "/permissions"):
 		m.handlePermissions(strings.TrimSpace(strings.TrimPrefix(text, "/permissions")))
 	case text == "/quit":
@@ -1007,4 +1063,16 @@ func (m *Model) View() string {
 	final := lipgloss.JoinVertical(lipgloss.Left, strings.TrimRight(screen.String(), "\n"), status, input)
 	m.recordInputBlock(final)
 	return final
+}
+
+func (m *Model) contextUsageLabel() string {
+	used := m.contextTokenCount()
+	window := m.contextWindow()
+	if window <= 0 {
+		return fmt.Sprintf("context %.1fk", float64(used)/1000)
+	}
+	return fmt.Sprintf("context %.1fk/%.1fk (%.1f%%)",
+		float64(used)/1000,
+		float64(window)/1000,
+		float64(used)*100/float64(window))
 }

@@ -178,7 +178,9 @@ func extractSelection(rows []bodyRow, sel *selection) string {
 			lines = append(lines, "")
 			continue
 		}
-		lines = append(lines, ansi.Strip(ansi.Cut(source.text, textStart, textEnd)))
+		// Renderers pad rows out to the pane width; that padding is presentation,
+		// not source text, and must not end up on the clipboard.
+		lines = append(lines, strings.TrimRight(ansi.Strip(ansi.Cut(source.text, textStart, textEnd)), " "))
 	}
 	return strings.Join(lines, "\n")
 }

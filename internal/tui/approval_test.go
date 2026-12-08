@@ -66,6 +66,35 @@ func TestApprovalOverlayApprovesAndDenies(t *testing.T) {
 	}
 }
 
+func TestApprovalOverlayIsInteractiveWithArrowsAndEnter(t *testing.T) {
+	model, manager := modelWithPermissions(permissions.ModeManual)
+	decided := make(chan bool, 1)
+	go func() {
+		allowed, _ := manager.Broker().Approve(context.Background(), permissions.ApprovalInfo{ToolName: "terminal", Arguments: `{"command":"ls"}`})
+		decided <- allowed
+	}()
+	waitForApproval(t, model)
+	if !strings.Contains(model.overlay, "> Approve") || !strings.Contains(model.overlay, "Deny") {
+		t.Fatalf("overlay did not show selectable options: %q", model.overlay)
+	}
+	model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if !strings.Contains(model.overlay, "> Deny") || strings.Contains(model.overlay, "> Approve") {
+		t.Fatalf("down arrow did not move the highlight: %q", model.overlay)
+	}
+	model.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if !strings.Contains(model.overlay, "> Approve") {
+		t.Fatalf("up arrow did not move the highlight back: %q", model.overlay)
+	}
+	model.Update(tea.KeyMsg{Type: tea.KeyDown})
+	model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if allowed := <-decided; allowed {
+		t.Fatal("Enter on Deny approved the request")
+	}
+	if model.approval != nil || model.overlay != "" {
+		t.Fatal("approval state was not cleared after Enter")
+	}
+}
+
 func TestPermissionCommandSwitchesModes(t *testing.T) {
 	model, manager := modelWithPermissions(permissions.ModeManual)
 	model.handleInput("/permissions plan")

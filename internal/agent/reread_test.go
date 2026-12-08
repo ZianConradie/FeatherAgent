@@ -1,0 +1,161 @@
+package agent_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/tools"
+)
+
+// scriptProvider serves one pre-planned round of tool calls per provider
+// request, ending on a text-only round.
+type scriptProvider struct {
+	mu    sync.Mutex
+	round int
+	steps [][]agent.StreamEvent
+}
+
+func (p *scriptProvider) Stream(_ context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	p.mu.Lock()
+	idx := p.round
+	p.round++
+	p.mu.Unlock()
+	var events []agent.StreamEvent
+	if idx < len(p.steps) {
+		events = p.steps[idx]
+	}
+	out := make(chan agent.StreamEvent, len(events)+1)
+	errs := make(chan error, 1)
+	for _, event := range events {
+		out <- event
+	}
+	close(out)
+	close(errs)
+	return out, errs
+}
+
+func toolStep(id, name, args string) []agent.StreamEvent {
+	return []agent.StreamEvent{
+		{ToolCall: &agent.ToolCall{ID: id, Name: name, Arguments: json.RawMessage(args)}},
+		{Finish: true},
+	}
+}
+
+// TestReadFileRereadsAfterEditsAreNotToolLoops is the live-session regression:
+// read_file is called repeatedly with identical arguments on a file that
+// changes between the calls, so the rereads are legitimate and must run to
+// completion instead of tripping repeated-call protection.
+func TestReadFileRereadsAfterEditsAreNotToolLoops(t *testing.T) {
+	root := t.TempDir()
+	fs, err := tools.NewFileSystem(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "note.txt")
+	if err := os.WriteFile(path, []byte("v0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := agent.NewRegistry(&tools.ReadFileTool{FS: fs}, &tools.EditFileTool{FS: fs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every read uses byte-identical arguments; the interleaved edits change
+	// the file each time, so each read observes new content.
+	const readArgs = `{"path":"note.txt"}`
+	provider := &scriptProvider{steps: [][]agent.StreamEvent{
+		toolStep("read-1", "read_file", readArgs),
+		toolStep("edit-1", "edit_file", `{"path":"note.txt","old_string":"v0","new_string":"v1"}`),
+		toolStep("read-2", "read_file", readArgs),
+		toolStep("edit-2", "edit_file", `{"path":"note.txt","old_string":"v1","new_string":"v2"}`),
+		toolStep("read-3", "read_file", readArgs),
+		toolStep("edit-3", "edit_file", `{"path":"note.txt","old_string":"v2","new_string":"v3"}`),
+		toolStep("read-4", "read_file", readArgs),
+		{{TextDelta: "done"}, {Finish: true}},
+	}}
+	runtime := &agent.Runtime{Provider: provider, Registry: registry}
+	events, results := runtime.Run(context.Background(), "edit and reread the file")
+	var got []agent.Event
+	for event := range events {
+		got = append(got, event)
+	}
+	result := <-results
+	if result.Err != nil {
+		t.Fatalf("turn failed after rereads of a changed file: %v", result.Err)
+	}
+	if result.Text != "done" {
+		t.Fatalf("turn text = %q, want %q", result.Text, "done")
+	}
+	reads, edits := 0, 0
+	for _, event := range got {
+		if event.Type != agent.EventToolCompleted {
+			continue
+		}
+		switch event.ToolName {
+		case "read_file":
+			reads++
+		case "edit_file":
+			edits++
+		}
+	}
+	if reads != 4 || edits != 3 {
+		t.Fatalf("completed calls = %d reads, %d edits; want 4 reads, 3 edits", reads, edits)
+	}
+}
+
+// TestStatefulToolCallsStillStopWhenStateIsUnchanged keeps loop protection for
+// tools that report call identity: identical calls observing the same state
+// are still stopped before the fourth execution.
+func TestStatefulToolCallsStillStopWhenStateIsUnchanged(t *testing.T) {
+	order := []string{}
+	call := func() *agent.ToolCall {
+		return &agent.ToolCall{ID: "same", Name: "again", Arguments: json.RawMessage(`{"x":1}`)}
+	}
+	provider := &scriptProvider{steps: [][]agent.StreamEvent{
+		{{ToolCall: call()}, {Finish: true}},
+		{{ToolCall: call()}, {Finish: true}},
+		{{ToolCall: call()}, {Finish: true}},
+		{{ToolCall: call()}, {Finish: true}},
+	}}
+	registry, err := agent.NewRegistry(statefulTool{name: "again", order: &order, identity: "unchanged"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &agent.Runtime{Provider: provider, Registry: registry}
+	events, results := runtime.Run(context.Background(), "loop")
+	var got []agent.Event
+	for event := range events {
+		got = append(got, event)
+	}
+	result := <-results
+	if result.Err == nil || !strings.Contains(result.Err.Error(), "repeated identical tool call") {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(order) != 3 {
+		t.Fatalf("tool executions = %v, want exactly three before the stop", order)
+	}
+}
+
+// statefulTool reports a fixed call identity, modelling a tool whose external
+// state never changes.
+type statefulTool struct {
+	name     string
+	order    *[]string
+	identity string
+}
+
+func (t statefulTool) Spec() agent.ToolSpec {
+	return agent.ToolSpec{Name: t.name, Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+
+func (t statefulTool) Execute(_ context.Context, _ json.RawMessage) (string, error) {
+	*t.order = append(*t.order, t.name)
+	return "ran " + t.name, nil
+}
+
+func (t statefulTool) CallIdentity(json.RawMessage) string { return t.identity }

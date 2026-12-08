@@ -4,7 +4,7 @@
 
 A token-efficient, modular AI coding agent with a Hyprland-inspired tiling terminal interface. Inspired by the lightweight experience of [Claude Code](https://github.com/anthropics/claude-code), the capabilities of [Hermes Agent](https://github.com/NousResearch/hermes-agent), and the dynamic tiling of [Hyprland](https://github.com/hyprwm/Hyprland).
 
-> **Status: Pre-alpha.** Milestones 1–9 provide the Go runtime, configuration and sessions, verified local file/process tools, the fullscreen tiling TUI, runtime permissions, RTK compression, context compaction, session history search, token/cost analytics, budgets, resilient provider calls, DDGS web search and safe page extraction, project memory, Agent Skills, persistent todos, interactive clarification and lazy MCP integrations. Milestone 10A adds one-command development setup, an interactive `featheragent setup` wizard and a self-contained Arch Linux x86-64 distribution. Plan-mode terminal execution remains disabled pending sandbox hardening. Roadmap features are marked below.
+> **Status: Pre-alpha.** Milestones 1–9 provide the Go runtime, configuration and sessions, verified local file/process tools, the fullscreen tiling TUI, runtime permissions, RTK compression, context compaction, session history search, token/cost analytics, budgets, resilient provider calls, DDGS web search and safe page extraction, project memory, Agent Skills, persistent todos, interactive clarification and lazy MCP integrations. Milestone 10A adds one-command development setup, an interactive `featheragent setup` wizard and a self-contained Arch Linux x86-64 distribution. Milestone 10B fixes defects found in live testing: credential auto-loading, DDGS discovery outside the repository, session restore, tiling invariants, per-turn pane cleanup, Markdown wrapping, read-file line numbers, failure rendering, live context usage, interactive approvals and drag selection/copy. Plan-mode terminal execution remains disabled pending sandbox hardening. Roadmap features are marked below.
 
 ## Installation (Arch Linux x86-64)
 
@@ -81,7 +81,7 @@ Milestone 3 passed `go test ./...`, `go test -race ./...`, `go vet ./...` and mo
 - [x] Test simulated nested clients and pane lifecycle edge cases.
 - [x] Add per-pane mouse scrolling, text selection with Ctrl+Shift+C copy, and chat input selection editing.
 
-Milestone 4 passed `gofmt -l .`, `go vet ./...`, `go build ./...`, `go test ./...` and `go test -race ./...`. The TUI ships SGR mouse input reassembled across split read buffers (escape bytes no longer leak into the chat input), wheel scrolling of the pane under the cursor without changing keyboard focus, independent per-pane vertical and horizontal scroll offsets, click-drag selection in read-only pane bodies with Ctrl+Shift+C copy, and editor-style selection in the chat input (shift+arrows, Ctrl+A, cut/copy/paste, delete-replaces-selection) while Ctrl+C remains the exit shortcut. **Known performance issue:** slow mouse/touchpad panning — every drag event re-derives pane body sources and re-renders the full fixed-size view, so fast panning stutters on large buffers; deferred to Milestone 10 for profiling and optimization. **Unfinished regression tests:** dedicated tests for the new interaction layer were not written before the milestone closed — split/complete SGR mouse parsing with an empty input, wheel routing with focus invariance, shift-wheel horizontal scroll, selection coordinate mapping and ANSI/padding-free extraction (including horizontal scroll and chrome exclusion), input click-to-cursor geometry, shift-arrow/Ctrl+A selection, editable input vs. read-only pane content, Ctrl+C quit vs. Ctrl+Shift+C copy against a fake clipboard, and CSI-u/modifyOtherKeys key parsing. Existing coverage only exercises chat scroll tracking, focus cycling with mouse selection, independent pane scrolling, gutter-fixed horizontal scrolling, the renderers, pane lifecycle and exact viewport sizes. **Deferred:** unifying `paneBodyAt` and `paneBodySource` (a selection triggers a second glamour render of the chat body); enhanced-key reporting is disabled on VTE terminals, so modified combinations such as Ctrl+Shift+C fall back to plain control bytes there; pasted text that equals a binding name (for example `tab`) can still trigger that binding, a pre-existing limitation left unchanged.
+Milestone 4 passed `gofmt -l .`, `go vet ./...`, `go build ./...`, `go test ./...` and `go test -race ./...`. The TUI ships SGR mouse input reassembled across split read buffers (escape bytes no longer leak into the chat input), wheel scrolling of the pane under the cursor without changing keyboard focus, independent per-pane vertical and horizontal scroll offsets, click-drag selection in read-only pane bodies with Ctrl+Shift+C copy, and editor-style selection in the chat input (shift+arrows, Ctrl+A, cut/copy/paste, delete-replaces-selection) while Ctrl+C remains the exit shortcut. **Known performance issue:** slow mouse/touchpad panning — every drag event re-derives pane body sources and re-renders the full fixed-size view, so fast panning stutters on large buffers; deferred to Milestone 10 for profiling and optimization. **Unfinished regression tests:** dedicated tests for the new interaction layer were not written before the milestone closed — split/complete SGR mouse parsing with an empty input, wheel routing with focus invariance, shift-wheel horizontal scroll, selection coordinate mapping and ANSI/padding-free extraction (including horizontal scroll and chrome exclusion), input click-to-cursor geometry, shift-arrow/Ctrl+A selection, editable input vs. read-only pane content, Ctrl+C quit vs. Ctrl+Shift+C copy against a fake clipboard, and CSI-u/modifyOtherKeys key parsing. Existing coverage only exercises chat scroll tracking, focus cycling with mouse selection, independent pane scrolling, gutter-fixed horizontal scrolling, the renderers, pane lifecycle and exact viewport sizes. **Deferred:** unifying `paneBodyAt` and `paneBodySource` (a selection triggers a second glamour render of the chat body); enhanced-key reporting is disabled on VTE terminals, so modified combinations such as Ctrl+Shift+C fall back to plain control bytes there and Alt+C is the portable copy binding (Milestone 10B); pasted text that equals a binding name (for example `tab`) can still trigger that binding, a pre-existing limitation left unchanged.
 
 ### Milestone 5 — Permissions and RTK
 - [x] Implement Plan, Manual, Auto and Bypass modes with runtime enforcement.
@@ -195,6 +195,64 @@ needs network access); the installer offers `pacman` only; and the smoke tests
 used a local mock provider, not a paid real-provider coding session.
 Interactive provider/model discovery, graphical installers and macOS/Windows
 packaging remain deferred.
+
+#### Milestone 10B — Live-testing defect fixes
+
+- Development binaries now load `~/.config/featheragent/credentials.sh`
+  directly. The parser accepts only `export NAME=value` lines, skips variables
+  already present in the environment, ignores a missing file and refuses a
+  group/world-readable file with an actionable `chmod 600` message. No shell is
+  invoked, so the wrapper and the standalone binary behave the same.
+- DDGS discovery is now restricted to trusted installation paths. The bridge and
+  its interpreter are resolved only from the real executable's directory and
+  parents (walking up to five levels), plus `FEATHERAGENT_DDGS_PYTHON` and
+  `FEATHERAGENT_DDGS_SCRIPT` overrides. The working directory is deliberately
+  not searched, so a bridge dropped into an untrusted directory is never/executed.
+- Resumed TUI sessions render their restored history immediately instead of
+  showing an empty chat pane; the stored JSONL data is unchanged.
+- The layout keeps chat bottom-left and at least tied for the largest pane.
+  Splitting stops touching chat when the remaining half would be smaller than
+  the largest tool pane, odd widths give the left child the larger half, and
+  equal-area splits still prefer ordinary tool panes, then subagent panes, then
+  chat. A regression test walks 16 additions at six terminal sizes.
+- A new user turn clears finished ordinary tool panes (and never-started queued
+  ordinary panes) while keeping chat, history, persistent todo/clarification
+  panes, subagent clients and running background panes. Queued user messages are
+  still consumed only when a turn starts processing.
+- Markdown renders at the pane's own width with no document margin, so wide
+  panes no longer wrap at 80 columns and copied text has no renderer padding.
+  Read-file panes use the real source line number from the numbered output and
+  render non-numbered metadata without a fabricated gutter. Failed tool and
+  process panes show the actual error text. The status bar reports context usage
+  as tokens used / window size plus a percentage.
+- The permissions overlay now supports an interactive mode-selection mode: with
+  no argument, `/permissions` opens a navigable option list (plan / manual / auto
+  / bypass) driven by up/down/Enter/Esc. With an argument it still parses and
+  applies the mode directly. The permissions overlay also highlights
+  Approve/Deny and accepts arrows, Enter, `y`/`n`, Esc and Ctrl+C.
+- A prominent color-coded agent status indicator is shown above the status bar:
+  READY, THINKING, WORKING, WAITING, COMPLETED, FAILED and CANCELLED, with an
+  animated busy-spinner while the agent is THINKING or WORKING.
+- New TUI slash commands are implemented: `/new` creates a fresh session;
+  `/sessions` opens an interactive list of stored sessions (Enter resumes);
+  `/model` opens an interactive list of configured role→profile mappings (Enter
+  applies the chosen model and effort); `/providers` shows provider and credential
+  enrollment status; `/settings` shows effective configuration.
+- Dragging a selection to the top or bottom body edge auto-scrolls the pane and
+  keeps selection endpoints in document coordinates, so selections extend
+  beyond the viewport and copy complete rows. `Alt+C` is a portable copy
+  binding for terminals that cannot report Ctrl+Shift+C distinctly; Ctrl+C
+  still cancels and exits.
+
+Remaining limitations: Ctrl+Shift+C is still reserved by some terminal
+emulators before it reaches FeatherAgent, so `Alt+C` is the reliable fallback
+there. Selection auto-scroll runs only while pointer motion continues at the
+body edge; it does not animate on its own. The credentials parser intentionally
+supports only the `export NAME=value` subset that the setup wizard writes, not
+arbitrary shell syntax. The distribution and real-provider smoke-test limits
+from 10A still apply. Web search result URL absolutization is still pending:
+the DDGS bridge may return scheme-less or redirect-href URLs, and a Go-side
+resolver has not yet been added.
 
 ### Future / deferred
 - [ ] Native graphical client using the same runtime and tiling principles.

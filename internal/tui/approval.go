@@ -8,8 +8,9 @@ import (
 	"github.com/featheragent/featheragent/internal/permissions"
 )
 
-// approvalOverlay renders the permission request awaiting a decision.
-func approvalOverlay(approval *permissions.Approval) string {
+// approvalOverlay renders the permission request awaiting a decision. The
+// selected option is highlighted so arrow keys and Enter can drive it.
+func approvalOverlay(approval *permissions.Approval, choice int) string {
 	if approval == nil {
 		return ""
 	}
@@ -33,8 +34,20 @@ func approvalOverlay(approval *permissions.Approval) string {
 		arguments = arguments[:1600] + "\n…"
 	}
 	text.WriteString(arguments)
-	text.WriteString("\n\n[y] approve · [n]/Esc deny")
+	text.WriteString("\n\n")
+	text.WriteString(approvalOption("Approve", choice == 0))
+	text.WriteString("\n")
+	text.WriteString(approvalOption("Deny", choice == 1))
+	text.WriteString("\n\n↑/↓ or ←/→ select · Enter confirm · y/n shortcuts · Esc deny")
 	return text.String()
+}
+
+// approvalOption renders one selectable row in the approval overlay.
+func approvalOption(label string, selected bool) string {
+	if selected {
+		return accentStyle.Render("> " + label)
+	}
+	return dimStyle.Render("  " + label)
 }
 
 // handlePermissions reports or changes the runtime permission mode.
@@ -44,7 +57,28 @@ func (m *Model) handlePermissions(argument string) {
 		return
 	}
 	if argument == "" {
-		m.overlay = fmt.Sprintf("Permission mode: %s\n\nplan   read-only, side effects blocked\nmanual approve every tool call\nauto   deterministic checks plus the configured classifier\nbypass no interactive approval\n\nUse /permissions plan|manual|auto|bypass", m.permissions.Mode())
+		// Interactive mode selection: the list is navigable with the
+		// overlay option keys and Enter applies the selected mode.
+		options := []string{"plan", "manual", "auto", "bypass"}
+		index := 0
+		for i, option := range options {
+			if option == m.permissions.Mode().String() {
+				index = i
+			}
+		}
+		lines := []string{fmt.Sprintf("Permission mode: %s", m.permissions.Mode().String()), "", "plan   read-only, side effects blocked", "manual approve every tool call", "auto   deterministic checks plus the configured classifier", "bypass no interactive approval"}
+		m.openOverlayOptions(strings.Join(lines, "\n"), options, index, func(i int) {
+			mode, err := permissions.ParseMode(options[i])
+			if err != nil {
+				m.status = err.Error()
+				return
+			}
+			if err := m.permissions.SetMode(mode); err != nil {
+				m.status = err.Error()
+				return
+			}
+			m.status = "permissions: " + mode.String()
+		})
 		return
 	}
 	mode, err := permissions.ParseMode(argument)
@@ -69,6 +103,17 @@ func (m *Model) handleApprovalKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	deny := false
 	quit := false
 	switch msg.String() {
+	case "up", "left", "shift+tab":
+		m.approvalChoice = 0
+		m.overlay = approvalOverlay(m.approval, m.approvalChoice)
+		return true, nil
+	case "down", "right", "tab":
+		m.approvalChoice = 1
+		m.overlay = approvalOverlay(m.approval, m.approvalChoice)
+		return true, nil
+	case "enter":
+		approve = m.approvalChoice == 0
+		deny = !approve
 	case "y", "Y":
 		approve = true
 	case "n", "N", "esc":
@@ -86,6 +131,7 @@ func (m *Model) handleApprovalKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 		m.status = "denied"
 	}
 	m.approval = nil
+	m.approvalChoice = 0
 	m.overlay = ""
 	if quit {
 		return true, tea.Quit

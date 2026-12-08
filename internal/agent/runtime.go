@@ -148,6 +148,15 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 		messages = append(messages, Message{Role: "assistant", Content: response, ToolCalls: calls})
 		for _, call := range calls {
 			signature := call.Name + "\x00" + string(call.Arguments)
+			// Tools whose identical arguments observe changing external state
+			// (like the file a read_file call is about to read) contribute their
+			// own identity, so a reread after that state changed is not counted
+			// as the same call while loops over unchanged state still are.
+			if tool, ok := registry.Get(call.Name); ok {
+				if stateful, ok := tool.(StatefulTool); ok {
+					signature += "\x00" + stateful.CallIdentity(call.Arguments)
+				}
+			}
 			loopCounts[signature]++
 		}
 		for signature, count := range loopCounts {

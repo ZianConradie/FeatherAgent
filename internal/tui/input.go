@@ -531,18 +531,33 @@ func (m *Model) paneBodyWidth(pane *Pane) int {
 	return paneViewportFor(pane, rect.Width, rect.Height, m.panes.now(), m.panes.Timeout).contentWidth
 }
 
+// hasTextSelection reports whether the focused pane body or the chat input
+// holds selected text.
+func (m *Model) hasTextSelection() bool {
+	if pane := m.panes.Panes[m.focus]; pane != nil && !pane.Sel.empty() {
+		return true
+	}
+	return !m.inputSel.empty()
+}
+
+// selectionText returns the plain text covered by the focused selection:
+// the focused pane body's selection, or the chat input's selection.
+func (m *Model) selectionText() string {
+	if pane := m.panes.Panes[m.focus]; pane != nil && !pane.Sel.empty() {
+		width := m.paneBodyWidth(pane)
+		return extractSelection(paneBodySource(pane, width), pane.Sel)
+	}
+	return m.extractInputSelection()
+}
+
 // copySelection copies the focused pane's selection, falling back to the chat
 // input's selection.
 func (m *Model) copySelection() tea.Cmd {
-	if pane := m.panes.Panes[m.focus]; pane != nil && !pane.Sel.empty() {
-		width := m.paneBodyWidth(pane)
-		return m.copyToClipboard(extractSelection(paneBodySource(pane, width), pane.Sel), "selection copied")
+	if !m.hasTextSelection() {
+		m.status = "nothing selected"
+		return nil
 	}
-	if !m.inputSel.empty() {
-		return m.copyToClipboard(m.extractInputSelection(), "selection copied")
-	}
-	m.status = "nothing selected"
-	return nil
+	return m.copyToClipboard(m.selectionText(), "selection copied")
 }
 
 // cutInputSelection cuts the chat input's selection to the clipboard. Pane

@@ -1,6 +1,9 @@
 package layout
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestPhysicalAspectControlsSplitOrientation(t *testing.T) {
 	tests := []struct {
@@ -121,6 +124,40 @@ func TestEqualAreaSplitPriorityPrefersToolThenSubagentThenChat(t *testing.T) {
 	}
 	if beforeSub2 == afterSub2 {
 		t.Fatal("equal-area split did not choose the subagent pane")
+	}
+}
+
+func TestChatStaysBottomLeftAndTiedLargestAcrossAdditions(t *testing.T) {
+	sizes := []struct{ width, height int }{
+		{160, 40}, {101, 41}, {99, 37}, {200, 50}, {80, 24}, {61, 23},
+	}
+	priorities := []int{PriorityTool, PrioritySubagent, PriorityTool, PriorityChat}
+	for _, size := range sizes {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			tree := New("chat")
+			for i := 0; i < 16; i++ {
+				id := ID(fmt.Sprintf("p%d", i))
+				if err := tree.AddWithPriority(id, "chat", size.width, size.height, priorities[i%len(priorities)]); err != nil {
+					t.Fatalf("add %s: %v", id, err)
+				}
+				chat, ok := tree.Find("chat", size.width, size.height)
+				if !ok {
+					t.Fatal("chat disappeared from layout")
+				}
+				if chat.X != 0 || chat.Y+chat.Height != size.height {
+					t.Fatalf("chat no longer anchored bottom-left at add %d: %+v", i, chat)
+				}
+				largest := chat.Area()
+				for _, leaf := range tree.Leaves(size.width, size.height) {
+					if leaf.ID != "chat" && leaf.Rect.Area() > largest {
+						largest = leaf.Rect.Area()
+					}
+				}
+				if chat.Area() < largest {
+					t.Fatalf("add %d: chat area %d smaller than largest pane %d (%+v)", i, chat.Area(), largest, tree.Leaves(size.width, size.height))
+				}
+			}
+		})
 	}
 }
 

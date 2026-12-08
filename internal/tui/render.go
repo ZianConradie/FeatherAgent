@@ -14,6 +14,8 @@ import (
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/alecthomas/chroma/v2/styles"
 	"github.com/charmbracelet/glamour"
+	glamouransi "github.com/charmbracelet/glamour/ansi"
+	glamourstyles "github.com/charmbracelet/glamour/styles"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -321,11 +323,7 @@ func paneBodyAt(p *Pane, width, height, offset, horizontalOffset int) string {
 	content := expandTabs(p.Content)
 	switch p.Kind {
 	case "chat", "markdown":
-		rendered, err := glamour.Render(content, "dark")
-		if err != nil {
-			rendered = content
-		}
-		return windowLines(strings.TrimRight(rendered, "\n"), width, height, offset)
+		return windowLines(strings.TrimRight(renderMarkdown(content, width), "\n"), width, height, offset)
 	case "terminal":
 		return renderPlainViewport(content, width, height, offset, horizontalOffset)
 	case "code":
@@ -345,11 +343,7 @@ func paneBodySource(p *Pane, width int) []bodyRow {
 	content := expandTabs(p.Content)
 	switch p.Kind {
 	case "chat", "markdown":
-		rendered, err := glamour.Render(content, "dark")
-		if err != nil {
-			rendered = content
-		}
-		lines := wrapDisplayLines(strings.TrimRight(rendered, "\n"), width)
+		lines := wrapDisplayLines(strings.TrimRight(renderMarkdown(content, width), "\n"), width)
 		rows := make([]bodyRow, len(lines))
 		for i, line := range lines {
 			rows[i] = bodyRow{text: line}
@@ -421,15 +415,66 @@ func diffGutterWidth(width int) int { return min(12, max(0, width-1)) }
 // diffMarkerWidth is the fixed width of the +/- marker column in diff panes.
 func diffMarkerWidth(width, gutterWidth int) int { return min(1, width-gutterWidth) }
 
+// markdownStyleConfig is the standard dark style without the document margin:
+// the margin is presentation padding, not content, and must never leak into a
+// copied selection.
+var markdownStyleConfig = func() glamouransi.StyleConfig {
+	style := glamourstyles.DarkStyleConfig
+	margin := uint(0)
+	style.Document.Margin = &margin
+	return style
+}()
+
+// renderMarkdown renders chat and markdown panes at the pane's own width.
+// glamour's package-level helper hard-codes an 80-column wrap, which made wide
+// panes wrap early and narrow panes wrap too late.
+func renderMarkdown(content string, width int) string {
+	if width < 1 {
+		width = 1
+	}
+	renderer, err := glamour.NewTermRenderer(
+		glamour.WithStyles(markdownStyleConfig),
+		glamour.WithWordWrap(width),
+	)
+	if err != nil {
+		return content
+	}
+	rendered, err := renderer.Render(content)
+	if err != nil {
+		return content
+	}
+	return rendered
+}
+
 // codeRows builds the body of a code pane: a stationary line-number gutter in
-// front of the full, syntax highlighted source line.
+// front of the full, syntax highlighted source line. Tool output may carry a
+// metadata header (path, byte counts, pagination) before the numbered source
+// lines; metadata stays plain text and never gets a fabricated line number.
 func codeRows(content, extension string, width int) []bodyRow {
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	gutterWidth := codeGutterWidth(width)
+	numbered := false
+	for _, line := range lines {
+		if linePrefix.MatchString(line) {
+			numbered = true
+			break
+		}
+	}
 	rows := make([]bodyRow, len(lines))
 	for i, line := range lines {
 		if match := linePrefix.FindStringSubmatch(line); match != nil {
-			line = match[2]
+			number, err := strconv.Atoi(match[1])
+			if err != nil {
+				number = i + 1
+			}
+			gutter := ansi.Cut(dimStyle.Render(fmt.Sprintf("%4d │ ", number)), 0, gutterWidth)
+			rows[i] = bodyRow{chrome: gutter, text: highlightSourceLine(match[2], extension)}
+			continue
+		}
+		if numbered {
+			// Metadata or a warning around an otherwise numbered read.
+			rows[i] = bodyRow{text: dimStyle.Render(line)}
+			continue
 		}
 		gutter := ansi.Cut(dimStyle.Render(fmt.Sprintf("%4d │ ", i+1)), 0, gutterWidth)
 		rows[i] = bodyRow{chrome: gutter, text: highlightSourceLine(line, extension)}

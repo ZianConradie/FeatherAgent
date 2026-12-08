@@ -65,8 +65,26 @@ func (t *Tree) AddWithPriority(id ID, chat ID, width, height, priority int) erro
 	if len(leaves) == 0 {
 		return errors.New("layout has no leaves")
 	}
+	// Chat must stay at least as large as every other pane. Splitting it is
+	// only safe when the remaining half is still at least as large as the
+	// biggest other leaf; otherwise it is not an eligible candidate.
+	maxOtherArea := 0
+	for _, leaf := range leaves {
+		if leaf.ID != chat && leaf.Rect.Area() > maxOtherArea {
+			maxOtherArea = leaf.Rect.Area()
+		}
+	}
+	candidates := make([]Leaf, 0, len(leaves))
+	for _, leaf := range leaves {
+		if leaf.ID == chat && len(leaves) > 1 && leaf.Rect.Area()/2 < maxOtherArea {
+			continue
+		}
+		candidates = append(candidates, leaf)
+	}
+	if len(candidates) == 0 {
+		candidates = append([]Leaf(nil), leaves...)
+	}
 	// Compare physical proportions: terminal cells are about twice as tall as wide.
-	candidates := append([]Leaf(nil), leaves...)
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
 		if a.Rect.Area() != b.Rect.Area() {
@@ -183,7 +201,10 @@ func (t *Tree) Leaves(width, height int) []Leaf {
 			return
 		}
 		if node.Orientation == Horizontal {
-			left := rect.Width / 2
+			// The first child gets the larger half on odd widths. Chat is
+			// always the first (left) child when it is split, so this keeps
+			// chat from ending up one column smaller than the new pane.
+			left := (rect.Width + 1) / 2
 			walk(node.First, Rect{rect.X, rect.Y, left, rect.Height})
 			walk(node.Second, Rect{rect.X + left, rect.Y, rect.Width - left, rect.Height})
 		} else {

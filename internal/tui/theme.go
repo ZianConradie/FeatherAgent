@@ -34,3 +34,64 @@ var (
 	lineNumberStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color(paneMutedColor))
 	statusStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color(paneCyanColor))
 )
+
+// Agent status indicator styles: each state is color-coded and the label is
+// always the full state name (READY, THINKING, WORKING, WAITING, COMPLETED,
+// FAILED, CANCELLED).
+var (
+	statusReadyStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("#4ADE80")).Bold(true)
+	statusThinkingStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Bold(true)
+	statusWorkingStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Bold(true)
+	statusWaitingStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#FACC15")).Bold(true)
+	statusCompletedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#4ADE80")).Bold(true)
+	statusFailedStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("#F87171")).Bold(true)
+	statusCancelledStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(paneMutedColor))
+)
+
+// agentStatusLabels maps internal state names to display labels.
+var agentStatusLabels = map[string]string{
+	"READY":     "READY",
+	"THINKING":  "THINKING",
+	"WORKING":   "WORKING",
+	"WAITING":   "WAITING",
+	"COMPLETED": "COMPLETED",
+	"FAILED":    "FAILED",
+	"CANCELLED": "CANCELLED",
+}
+
+// agentSpinnerFrames are the Braille frames cycled while a turn is busy.
+var agentSpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+func agentStatusStyle(state string) lipgloss.Style {
+	switch state {
+	case "READY", "COMPLETED":
+		return statusCompletedStyle
+	case "THINKING", "WORKING":
+		return statusThinkingStyle
+	case "WAITING":
+		return statusWaitingStyle
+	case "FAILED":
+		return statusFailedStyle
+	case "CANCELLED":
+		return statusCancelledStyle
+	default:
+		return statusThinkingStyle
+	}
+}
+
+// agentStatusIndicator renders the prominent, color-coded agent status with
+// the full state name. While busy (THINKING or WORKING) an animated spinner
+// frame is appended.
+func agentStatusIndicator(state string, frame int) string {
+	label := agentStatusLabels[state]
+	if label == "" {
+		label = state
+	}
+	text := "● " + label
+	if state == "THINKING" || state == "WORKING" {
+		if frame < len(agentSpinnerFrames) {
+			text += " " + agentSpinnerFrames[frame]
+		}
+	}
+	return agentStatusStyle(state).Render(text)
+}

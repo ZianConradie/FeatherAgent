@@ -64,13 +64,20 @@ tools fail with an actionable error rather than silently changing backend.
 
 ## Commands
 
-Implemented slash commands are `/help`, `/permissions`, `/btw`, `/steer`,
-`/compact`, `/usage`, `/mcp`, `/mcp enable <name>`,
-`/mcp disable <name>`, `/skills`, `/cancel` and `/quit`. Installed skills can
-be invoked as `/skill-name`; built-in command names always win collisions.
-Each subagent appears as a complete nested client in its own pane. Click a
-subagent pane to focus it; `Ctrl+Tab` returns focus to the parent client.
-Running subagent panes are protected from expiry and eviction.
+Implemented slash commands are `/help`, `/permissions [plan|manual|auto|bypass]`,
+`/btw`, `/steer`, `/compact`, `/usage`, `/mcp`, `/mcp enable <name>`,
+`/mcp disable <name>`, `/skills`, `/new`, `/sessions`, `/model`,
+`/providers`, `/settings`, `/cancel` and `/quit`. With no argument,
+`/permissions` opens an interactive mode-selection list (plan / manual / auto /
+bypass) driven by up/down/Enter/Esc; with an argument it parses and applies the
+mode directly. `/sessions` shows stored sessions and resumes on Enter;
+`/model` shows configured role→profile mappings and applies on Enter;
+`/providers` shows provider and credential enrollment status; `/settings` shows
+effective configuration. Installed skills can be invoked as `/skill-name`;
+built-in command names always win collisions. Each subagent appears as a complete
+nested client in its own pane. Click a subagent pane to focus it; `Ctrl+Tab`
+returns focus to the parent client. Running subagent panes are protected from
+expiry and eviction.
 
 ## Configuration
 

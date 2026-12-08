@@ -178,3 +178,35 @@ func TestReadDedupInvalidatesOnContextGeneration(t *testing.T) {
 		t.Fatalf("read after invalidation = %q, %v", out, err)
 	}
 }
+
+func TestReadFileCallIdentityFollowsContentAndGeneration(t *testing.T) {
+	root := t.TempDir()
+	fs, err := NewFileSystem(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "tracked.txt")
+	if err := os.WriteFile(path, []byte("first\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tool := &ReadFileTool{FS: fs}
+	args := json.RawMessage(`{"path":"tracked.txt"}`)
+	first := tool.CallIdentity(args)
+	if first == "" {
+		t.Fatal("identity of a readable file is empty")
+	}
+	if again := tool.CallIdentity(args); again != first {
+		t.Fatalf("identity changed for unchanged content: %q -> %q", first, again)
+	}
+	if err := os.WriteFile(path, []byte("second\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	changed := tool.CallIdentity(args)
+	if changed == "" || changed == first {
+		t.Fatalf("identity did not follow changed content: %q -> %q", first, changed)
+	}
+	fs.InvalidateReads()
+	if after := tool.CallIdentity(args); after == "" || after == changed {
+		t.Fatalf("identity did not follow context generation: %q -> %q", changed, after)
+	}
+}
