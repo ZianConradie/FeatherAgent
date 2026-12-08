@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -136,7 +137,8 @@ func dedupeResults(results []web.SearchResult, limit int) []web.SearchResult {
 		result.Title = strings.TrimSpace(result.Title)
 		result.URL = strings.TrimSpace(result.URL)
 		result.Snippet = strings.Join(strings.Fields(result.Snippet), " ")
-		if result.URL == "" || seen[strings.TrimRight(result.URL, "/")] {
+		parsedURL, parseErr := url.Parse(result.URL)
+		if parseErr != nil || parsedURL.Host == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || seen[strings.TrimRight(result.URL, "/")] {
 			continue
 		}
 		seen[strings.TrimRight(result.URL, "/")] = true
