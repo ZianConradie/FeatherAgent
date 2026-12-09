@@ -322,7 +322,9 @@ func paneBody(p *Pane, width, height, offset int) string {
 func paneBodyAt(p *Pane, width, height, offset, horizontalOffset int) string {
 	content := expandTabs(p.Content)
 	switch p.Kind {
-	case "chat", "markdown":
+	case "chat":
+		return windowLines(strings.TrimRight(renderChatPane(p, width), "\n"), width, height, offset)
+	case "markdown":
 		return windowLines(strings.TrimRight(renderMarkdown(content, width), "\n"), width, height, offset)
 	case "terminal":
 		return renderPlainViewport(content, width, height, offset, horizontalOffset)
@@ -335,6 +337,36 @@ func paneBodyAt(p *Pane, width, height, offset, horizontalOffset int) string {
 	}
 }
 
+func renderChatMarkdown(content string, width int) string {
+	return renderChatMessages([]ChatMessage{{Role: "assistant", Content: content}}, width)
+}
+
+func renderChatPane(p *Pane, width int) string {
+	if len(p.Messages) == 0 {
+		return renderChatMarkdown(expandTabs(p.Content), width)
+	}
+	return renderChatMessages(p.Messages, width)
+}
+
+func renderChatMessages(messages []ChatMessage, width int) string {
+	var blocks []string
+	for _, message := range messages {
+		rendered := renderMarkdown(expandTabs(message.Content), width)
+		if message.Role != "user" {
+			blocks = append(blocks, strings.TrimRight(rendered, "\n"))
+			continue
+		}
+		label := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(paneMutedColor)).Render("You")
+		style := lipgloss.NewStyle().Width(width).Background(lipgloss.Color("#202A36"))
+		rows := []string{label}
+		for _, row := range strings.Split(strings.TrimRight(rendered, "\n"), "\n") {
+			rows = append(rows, style.Render(ansi.Strip(row)))
+		}
+		blocks = append(blocks, strings.Join(rows, "\n"))
+	}
+	return strings.Join(blocks, "\n")
+}
+
 // paneBodySource builds the un-scrolled body of a pane as rows of stationary
 // chrome plus full line content. It mirrors paneBodyAt exactly — same wrapping,
 // same line order — so screen coordinates, rendered output and selection
@@ -342,7 +374,14 @@ func paneBodyAt(p *Pane, width, height, offset, horizontalOffset int) string {
 func paneBodySource(p *Pane, width int) []bodyRow {
 	content := expandTabs(p.Content)
 	switch p.Kind {
-	case "chat", "markdown":
+	case "chat":
+		lines := wrapDisplayLines(strings.TrimRight(renderChatPane(p, width), "\n"), width)
+		rows := make([]bodyRow, len(lines))
+		for i, line := range lines {
+			rows[i] = bodyRow{text: line}
+		}
+		return rows
+	case "markdown":
 		lines := wrapDisplayLines(strings.TrimRight(renderMarkdown(content, width), "\n"), width)
 		rows := make([]bodyRow, len(lines))
 		for i, line := range lines {

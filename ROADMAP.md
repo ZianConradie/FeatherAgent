@@ -12,7 +12,7 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 ## Partially implemented
 
 - **Milestone 10B tasks 3–4, pane management/layout:** the implementation and new tests cover total visible-pane cap including chat/todo, queued ninth pane, eligible FIFO eviction/protection, deferred persistent panes with latest-content updates, populated-layout resizing, and chat position/area across terminal sizes. Broader integration/lifecycle behavior still needs validation; this does not complete Milestone 10B.
-- Status indicator and spinner exist, but persistent status behavior across all agent activity transitions needs further validation.
+- Status indicator and spinner activity lifecycle are implemented and regression-tested across agent transitions.
 - `/sessions` is interactive and resumes a selected session, but needs improved browsing: useful session summaries/previews and metadata, clearer selection/navigation, and validation with long session lists and restored histories.
 
 ## Outstanding Milestone 10B work and known bugs
@@ -26,8 +26,8 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 ## Planned features
 
 - `/goal` command — behavior TBD.
-- Persistent agent activity status and spinner, including consistent lifecycle transitions.
-- Distinct user and assistant message styling.
+
+
 - Streaming, collapsible reasoning blocks: stream reasoning separately from answer text; blocks auto-expand while streaming, then collapse at completion unless manually expanded. Use muted grey text, independently toggle each block, show duration-only collapsed headings, persist expanded/collapsed state per session, and preserve stable scrolling as streamed content changes. Displayed reasoning must never automatically enter model context.
 - Interactive provider and settings management.
 - Native Responses API adapter.
@@ -35,3 +35,8 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 - Improve descriptions and constraints for all tool schemas.
 - Token optimization and benchmarking; TUI performance work; release preparation.
 - Longer term: native graphical client, macOS/Windows compatibility, additional provider adapters, custom integration pane renderers, and semantic session search/document extraction if useful.
+
+## Implemented UI updates
+
+- User messages now display a small “You” label above the message and a subtle full-width contrasting background; assistant messages remain unboxed. Markdown wrapping, pane selection and scrolling, and restored session history use the same chat pipeline. Regression tests cover role distinction (including assistant text containing a standalone “You” line), structured restored history, multiline background coverage, retained Markdown and follow-tail scrolling.
+- The status bar no longer repeats the lowercase activity state. Useful notifications and errors remain visible; internal activity state tracking and spinner timing are retained. UI styling and activity-indicator work is complete; full verification is run with `GIT_PAGER=cat bash verify.sh`.

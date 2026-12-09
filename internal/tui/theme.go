@@ -18,6 +18,7 @@ var (
 	inputStyle       = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("62"))
 	overlayStyle     = lipgloss.NewStyle().Border(lipgloss.ThickBorder()).BorderForeground(lipgloss.Color(paneFocusColor))
 	paneContentStyle = lipgloss.NewStyle().Padding(0, 1)
+	userMessageStyle = lipgloss.NewStyle().Background(lipgloss.Color("#202A36"))
 	accentStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color(paneCyanColor))
 	headStyle        = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(paneCyanColor))
 	dimStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color(paneMutedColor))

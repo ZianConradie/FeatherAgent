@@ -59,6 +59,7 @@ type Model struct {
 	overlayApply   func(int)
 	overlayTitle   string
 	agentState     string
+	spinnerFrame   int
 	history        []string
 	historyAt      int
 	lastEsc        time.Time
@@ -109,11 +110,8 @@ func New(runtime *sessions.Runtime) *Model {
 	if runtime != nil {
 		model.snapshot = append([]agent.Message(nil), runtime.Agent.History...)
 		for _, message := range runtime.Agent.History {
-			switch message.Role {
-			case "user":
-				model.chat.WriteString("\n> " + message.Content + "\n\n")
-			case "assistant":
-				model.chat.WriteString(message.Content)
+			if message.Role == "user" || message.Role == "assistant" {
+				model.addChatMessage(message.Role, message.Content)
 			}
 		}
 		model.panes.Panes[ChatPaneID].Content = model.chat.String()
@@ -232,6 +230,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resizeNested()
 		return m, m.repositionInput()
 	case tickMsg:
+		if m.agentState == "THINKING" || m.agentState == "WORKING" {
+			m.spinnerFrame = (m.spinnerFrame + 1) % len(agentSpinnerFrames)
+		}
 		m.panes.Expire(time.Time(msg))
 		m.cleanupNested()
 		cmds := m.syncSubagents()
@@ -280,7 +281,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.turnResult, m.steering = nil, nil
 		if msg.result.Err != nil {
 			m.status = msg.result.Err.Error()
-			m.agentState = "FAILED"
+			if m.agentState != "CANCELLED" {
+				m.agentState = "FAILED"
+			}
 		} else {
 			m.status = "ready"
 			m.agentState = "COMPLETED"
@@ -682,7 +685,8 @@ func (m *Model) startTurn(text string) tea.Cmd {
 	m.turnEvents, m.turnResult = m.runtime.RunWithSteering(ctx, text, m.steering)
 	m.turnActive = true
 	m.status = "working"
-	m.appendChat("\n> " + text + "\n\n")
+	m.agentState = "THINKING"
+	m.addChatMessage("user", text)
 	return waitEvent(m.turnEvents)
 }
 
@@ -766,9 +770,28 @@ func (m *Model) askSideQuestion(question string) tea.Cmd {
 	}
 }
 
-func (m *Model) appendChat(text string) {
-	m.chat.WriteString(text)
+func (m *Model) addChatMessage(role, text string) {
 	pane := m.panes.Panes[ChatPaneID]
+	pane.Messages = append(pane.Messages, ChatMessage{Role: role, Content: text})
+	m.chat.WriteString("\n\n")
+	if role == "user" {
+		m.chat.WriteString("You\n")
+	}
+	m.chat.WriteString(text)
+	pane.Content = m.chat.String()
+	if m.chatFollow {
+		pane.Scroll = -1
+	}
+}
+
+func (m *Model) appendChat(text string) {
+	pane := m.panes.Panes[ChatPaneID]
+	if len(pane.Messages) == 0 || pane.Messages[len(pane.Messages)-1].Role != "assistant" {
+		m.addChatMessage("assistant", text)
+		return
+	}
+	pane.Messages[len(pane.Messages)-1].Content += text
+	m.chat.WriteString(text)
 	pane.Content = m.chat.String()
 	if m.chatFollow {
 		pane.Scroll = -1
@@ -809,6 +832,14 @@ func (m *Model) chatMaxScroll() int {
 
 func (m *Model) handleEvent(event agent.Event) {
 	switch event.Type {
+	case agent.EventStarted:
+		m.agentState = "THINKING"
+	case agent.EventPermissionAsked:
+		m.agentState = "WAITING"
+	case agent.EventPermissionDone:
+		if m.turnActive {
+			m.agentState = "THINKING"
+		}
 	case agent.EventTextDelta:
 		m.appendChat(event.Text)
 	case agent.EventContextSnapshot:
@@ -816,10 +847,10 @@ func (m *Model) handleEvent(event agent.Event) {
 	case agent.EventUsage:
 		// Usage is persisted by the tracker; /usage renders the aggregate.
 	case agent.EventAgentMessage:
-		m.appendChat("\n[agent message] " + event.Text + "\n")
+		m.addChatMessage("notice", "\n[agent message] "+event.Text+"\n")
 	case agent.EventContextCompacted:
 		m.snapshot = append([]agent.Message(nil), event.Messages...)
-		m.appendChat("\n[context compacted]\n")
+		m.addChatMessage("notice", "\n[context compacted]\n")
 	case agent.EventRetry:
 		m.status = event.Text
 	case agent.EventRecovery:
@@ -829,9 +860,11 @@ func (m *Model) handleEvent(event agent.Event) {
 	case agent.EventTodoUpdated:
 		m.applyTodo(event.Data)
 	case agent.EventClarification:
+		m.agentState = "WAITING"
 		// The broker request is the actionable event; this typed event keeps
 		// non-TUI clients able to observe that a clarification was requested.
 	case agent.EventToolStarted:
+		m.agentState = "WORKING"
 		if event.Call == nil || !paneCreatesNormalPane(event.ToolName, event.Call.Arguments) {
 			return
 		}
@@ -911,18 +944,21 @@ func (m *Model) handleEvent(event agent.Event) {
 			m.panes.Complete(m.callPanes[event.Call.ID], event.Output, event.Type == agent.EventToolFailed, nil)
 		}
 	case agent.EventCompleted:
+		m.agentState = "COMPLETED"
 		m.status = "turn complete"
 		m.clearClarification()
 	case agent.EventCancelled:
+		m.agentState = "CANCELLED"
 		m.status = "turn cancelled"
 		m.clearClarification()
 	case agent.EventFailed:
+		m.agentState = "FAILED"
 		if event.Err != nil {
 			m.status = event.Err.Error()
 		}
 		m.clearClarification()
 	case agent.EventSteerAdded:
-		m.appendChat("\n[steered] " + event.Text + "\n")
+		m.addChatMessage("notice", "\n[steered] "+event.Text+"\n")
 	}
 }
 
@@ -1051,7 +1087,17 @@ func (m *Model) View() string {
 			cost = fmt.Sprintf("cost $%.4f", totals.CostUSD)
 		}
 	}
-	status := statusStyle.Render(fmt.Sprintf(" %s · mode %s · permissions %s · context %d chars · %s · %s · panes %d/%d (%d tools) · queued %d ", modelName, mode, permissionMode, contextChars, cost, m.status, len(m.panes.Panes), m.panes.Max, m.panes.toolCount(), len(m.queued)))
+	notification := m.status
+	switch notification {
+	case "ready", "working", "turn complete", "turn cancelled":
+		notification = ""
+	}
+	if notification != "" {
+		notification = " · " + notification
+	}
+	details := statusStyle.Render(fmt.Sprintf("  %s · mode %s · permissions %s · context %d chars · %s · panes %d/%d (%d tools) · queued %d%s ", modelName, mode, permissionMode, contextChars, cost, len(m.panes.Panes), m.panes.capacityLimit(), m.panes.toolCount(), len(m.queued), notification))
+	status := lipgloss.JoinHorizontal(lipgloss.Left, agentStatusIndicator(m.agentState, m.spinnerFrame), details)
+
 	if value := m.input.Value(); strings.HasPrefix(value, "/") {
 		if matches := commandMatches(value); len(matches) > 0 {
 			status += "\n" + dimStyle.Render(strings.Join(matches, "  "))

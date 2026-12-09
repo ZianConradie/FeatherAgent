@@ -24,6 +24,11 @@ const (
 	PaneFailed
 )
 
+type ChatMessage struct {
+	Role    string
+	Content string
+}
+
 type Pane struct {
 	ID        layout.ID
 	Tool      string
@@ -31,6 +36,7 @@ type Pane struct {
 	Target    string
 	Kind      string
 	Content   string
+	Messages  []ChatMessage // structured chat blocks; kept separate for role-aware rendering
 	Command   string
 	WorkDir   string
 	Status    PaneStatus

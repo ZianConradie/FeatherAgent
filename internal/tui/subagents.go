@@ -313,7 +313,8 @@ func (m *Model) runAttached(text string) tea.Cmd {
 		m.status = err.Error()
 		return nil
 	}
-	m.appendChat("\n> " + text + "\n\n[message queued for the next model round]\n")
+	m.addChatMessage("user", text)
+	m.addChatMessage("notice", "[message queued for the next model round]")
 	m.status = "message queued"
 	return nil
 }
@@ -333,6 +334,6 @@ func (m *Model) steerAttached(guidance string) {
 		m.status = "steering queue full or subagent finished"
 		return
 	}
-	m.appendChat("\n[steered] " + guidance + "\n")
+	m.addChatMessage("notice", "\n[steered] "+guidance+"\n")
 	m.status = "steering queued for next model round"
 }

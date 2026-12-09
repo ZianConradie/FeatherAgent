@@ -307,11 +307,8 @@ func (m *Model) rebindRuntime(rt *sessions.Runtime) {
 	m.chat.Reset()
 	m.snapshot = append([]agent.Message(nil), rt.Agent.History...)
 	for _, message := range rt.Agent.History {
-		switch message.Role {
-		case "user":
-			m.chat.WriteString("\n> " + message.Content + "\n\n")
-		case "assistant":
-			m.chat.WriteString(message.Content)
+		if message.Role == "user" || message.Role == "assistant" {
+			m.addChatMessage(message.Role, message.Content)
 		}
 	}
 	if m.chat.Len() > 0 {

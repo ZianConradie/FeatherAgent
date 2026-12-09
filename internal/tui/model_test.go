@@ -5,8 +5,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tui/layout"
@@ -56,6 +58,23 @@ type staticTokenCounter int
 
 func (c staticTokenCounter) CountRequest(string, []agent.Message, []agent.ToolSpec) int {
 	return int(c)
+}
+
+func TestNewRestoresStructuredChatHistory(t *testing.T) {
+	runtime := &sessions.Runtime{Agent: agent.Runtime{History: []agent.Message{
+		{Role: "user", Content: "restored question\nsecond line"},
+		{Role: "assistant", Content: "restored answer"},
+	}}}
+	model := New(runtime)
+	pane := model.panes.Panes[ChatPaneID]
+	if len(pane.Messages) != 2 || pane.Messages[0] != (ChatMessage{Role: "user", Content: "restored question\nsecond line"}) || pane.Messages[1] != (ChatMessage{Role: "assistant", Content: "restored answer"}) {
+		t.Fatalf("restored structured messages = %+v", pane.Messages)
+	}
+	rendered := paneBody(pane, 70, 20, -1)
+	plain := ansi.Strip(rendered)
+	if !strings.Contains(plain, "You") || !strings.Contains(plain, "restored question") || !strings.Contains(plain, "restored answer") {
+		t.Fatalf("restored chat rendering lost role/content: %q", rendered)
+	}
 }
 
 func TestNewRestoresHistoryIntoChatPane(t *testing.T) {
@@ -224,7 +243,7 @@ func TestModelRendersStatusAndStreamsChatText(t *testing.T) {
 	model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	model.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: "**hello**"})
 	view := model.View()
-	for _, text := range []string{"hello", "mock", "context", "cost unknown", "ready", "panes 1/8 (0 tools)"} {
+	for _, text := range []string{"hello", "mock", "context", "cost unknown", "● READY", "panes 1/8 (0 tools)"} {
 		if !strings.Contains(view, text) {
 			t.Fatalf("view missing %q: %q", text, view)
 		}
@@ -434,5 +453,93 @@ func TestPaneFocusCyclingAndMouseSelection(t *testing.T) {
 	model.focusAt(1, 19)
 	if model.focus != ChatPaneID {
 		t.Fatalf("mouse focus = %q, want chat", model.focus)
+	}
+}
+
+func TestChatAssistantStandaloneYouLineIsNotStyledAsUser(t *testing.T) {
+	model := New(nil)
+	model.width, model.height = 80, 24
+	text := "Here is the transcript:\nYou\nsaid hello"
+	model.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: text})
+	pane := model.panes.Panes[ChatPaneID]
+	if len(pane.Messages) != 1 || pane.Messages[0].Role != "assistant" || pane.Messages[0].Content != text {
+		t.Fatalf("assistant message structure changed: %+v", pane.Messages)
+	}
+	rendered := paneBody(pane, 70, 20, -1)
+	if strings.Count(rendered, "You") != 1 {
+		t.Fatalf("standalone assistant You line was treated as a user label: %q", rendered)
+	}
+}
+
+func TestChatDistinguishesUserAndAssistantMarkdownAndRestoresHistory(t *testing.T) {
+	model := New(nil)
+	model.width, model.height = 100, 40
+	model.addChatMessage("user", "**hello**\n\nSecond paragraph")
+	model.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: "Assistant reply"})
+	pane := model.panes.Panes[ChatPaneID]
+	if !strings.Contains(pane.Content, "\nYou\n") || !strings.Contains(pane.Content, "**hello**") || !strings.Contains(pane.Content, "Assistant reply") {
+		t.Fatalf("chat content lost role/markdown: %q", pane.Content)
+	}
+	rendered := paneBody(pane, 70, 20, -1)
+	if !strings.Contains(rendered, "hello") || !strings.Contains(rendered, "Assistant") {
+		t.Fatalf("chat markdown missing: %q", rendered)
+	}
+	if !strings.Contains(rendered, "You") || strings.Contains(rendered, "[USER]") {
+		t.Fatalf("user label rendering incorrect: %q", rendered)
+	}
+	if len(pane.Messages) != 2 ||
+		pane.Messages[0].Role != "user" ||
+		pane.Messages[0].Content != "**hello**\n\nSecond paragraph" ||
+		pane.Messages[1].Role != "assistant" {
+		t.Fatalf("incorrect structured messages: %+v", pane.Messages)
+	}
+	if !strings.Contains(ansi.Strip(rendered), "Second paragraph") {
+		t.Fatal("multiline user message lost content")
+	}
+	plain := ansi.Strip(rendered)
+	lines := strings.Split(plain, "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "Second paragraph") && !strings.Contains(rendered, "Second paragraph") {
+			t.Fatal("multiline background styling lost second paragraph")
+		}
+		if strings.Contains(line, "Second paragraph") && i == 0 {
+			t.Fatal("multiline message unexpectedly collapsed onto one line")
+		}
+	}
+	if !strings.Contains(rendered, "\x1b[") {
+		t.Fatal("multiline user message has no styled background")
+	}
+	if pane.Scroll != -1 {
+		t.Fatalf("chat stopped following output: %d", pane.Scroll)
+	}
+}
+
+func TestAgentStatusTracksRuntimeEventsAndSpinner(t *testing.T) {
+	m := New(nil)
+	m.width, m.height = 100, 30
+	for _, tc := range []struct {
+		event agent.EventType
+		want  string
+	}{{agent.EventStarted, "THINKING"}, {agent.EventToolStarted, "WORKING"}, {agent.EventPermissionAsked, "WAITING"}, {agent.EventCompleted, "COMPLETED"}, {agent.EventFailed, "FAILED"}, {agent.EventCancelled, "CANCELLED"}} {
+		m.handleEvent(agent.Event{Type: tc.event})
+		if m.agentState != tc.want {
+			t.Fatalf("event %s state=%s want %s", tc.event, m.agentState, tc.want)
+		}
+	}
+	m.agentState = "THINKING"
+	before := m.spinnerFrame
+	_, _ = m.Update(tickMsg(time.Now()))
+	if m.spinnerFrame == before {
+		t.Fatal("spinner did not animate")
+	}
+	m.agentState = "READY"
+	m.status = "ready"
+	view := ansi.Strip(m.View())
+	if strings.Count(view, "● READY") != 1 || strings.Contains(view, " · ready") {
+		t.Fatalf("incorrect activity indicator: %q", view)
+	}
+	m.status = "selection copied"
+	if !strings.Contains(m.View(), "selection copied") {
+		t.Fatal("useful notification absent from view")
 	}
 }
