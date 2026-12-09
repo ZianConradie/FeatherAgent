@@ -30,6 +30,34 @@ func (t *EditFileTool) Spec() agent.ToolSpec {
 func (t *WriteFileTool) Spec() agent.ToolSpec {
 	return agent.ToolSpec{Name: "write_file", Description: "Create or fully replace a UTF-8 text file. Read the complete existing file before replacing it.", Parameters: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}`)}
 }
+
+// ProgressKeys returns the bounded set of file paths a successful mutation targets.
+func (t *EditFileTool) ProgressKeys(raw json.RawMessage) []string  { return fileProgressKey(t.FS, raw) }
+func (t *WriteFileTool) ProgressKeys(raw json.RawMessage) []string { return fileProgressKey(t.FS, raw) }
+func fileProgressKey(f *FileSystem, raw json.RawMessage) []string {
+	if f == nil {
+		return nil
+	}
+	var in struct {
+		Path string `json:"path"`
+	}
+	if json.Unmarshal(raw, &in) != nil {
+		return nil
+	}
+	path, err := f.resolve(in.Path)
+	if err != nil || protectedPath(path) {
+		return nil
+	}
+	keys := []string{"file:" + path}
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		keys = append(keys, "dir:"+dir)
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	return keys
+}
+
 func (t *ReadFileTool) Execute(ctx context.Context, r json.RawMessage) (string, error) {
 	return t.ExecuteWithEvents(ctx, r, nil)
 }

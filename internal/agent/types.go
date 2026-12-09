@@ -152,6 +152,17 @@ type StatefulTool interface {
 	CallIdentity(json.RawMessage) string
 }
 
+// ProgressTool identifies bounded state changes caused by a successful call.
+// Runtime uses these keys only to distinguish later calls that reference them.
+type ProgressTool interface {
+	ProgressKeys(json.RawMessage) []string
+}
+
+// ProgressObserver identifies state relevant to a call without reading it.
+type ProgressObserver interface {
+	ObserveProgressKeys(json.RawMessage) []string
+}
+
 type Result struct {
 	Text string
 	Err  error

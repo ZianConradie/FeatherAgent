@@ -84,6 +84,7 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 	messages = append(messages, Message{Role: "user", Content: input})
 	steer := steering
 	loopCounts := map[string]int{}
+	progressByKey := map[string]uint64{}
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -147,25 +148,15 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 		}
 		messages = append(messages, Message{Role: "assistant", Content: response, ToolCalls: calls})
 		for _, call := range calls {
-			signature := call.Name + "\x00" + string(call.Arguments)
-			// Tools whose identical arguments observe changing external state
-			// (like the file a read_file call is about to read) contribute their
-			// own identity, so a reread after that state changed is not counted
-			// as the same call while loops over unchanged state still are.
-			if tool, ok := registry.Get(call.Name); ok {
-				if stateful, ok := tool.(StatefulTool); ok {
-					signature += "\x00" + stateful.CallIdentity(call.Arguments)
-				}
-			}
+			signature := loopSignature(call, registry, progressByKey)
 			loopCounts[signature]++
-		}
-		for signature, count := range loopCounts {
-			if count > 3 {
-				data, _ := json.Marshal(map[string]any{"signature": signature, "count": count})
+			if loopCounts[signature] > 3 {
+				data, _ := json.Marshal(map[string]any{"signature": signature, "count": loopCounts[signature]})
 				emit(Event{Type: EventRecovery, Text: "repeated identical tool calls detected; stopping before executing another", Data: data})
 				return "", fmt.Errorf("repeated identical tool call %q more than three times", signature)
 			}
 		}
+
 		toolMessages := make([]Message, 0, len(calls))
 		for i, call := range calls {
 			if err := ctx.Err(); err != nil {
@@ -251,6 +242,11 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 					return "", ctx.Err()
 				}
 			} else {
+				if progress, ok := tool.(ProgressTool); ok {
+					for _, key := range progress.ProgressKeys(call.Arguments) {
+						progressByKey[key]++
+					}
+				}
 				callCopy := call
 				if !emit(Event{Type: EventToolCompleted, Call: &callCopy, ToolName: call.Name, Output: output}) {
 					return "", ctx.Err()
@@ -330,4 +326,19 @@ func ValidateToolArguments(raw json.RawMessage) error {
 		return errors.New("tool arguments must be a JSON object")
 	}
 	return nil
+}
+
+func loopSignature(call ToolCall, registry *Registry, progressByKey map[string]uint64) string {
+	signature := call.Name + "\x00" + string(call.Arguments)
+	if tool, ok := registry.Get(call.Name); ok {
+		if stateful, ok := tool.(StatefulTool); ok {
+			signature += "\x00" + stateful.CallIdentity(call.Arguments)
+		}
+		if relevant, ok := tool.(ProgressObserver); ok {
+			for _, key := range relevant.ObserveProgressKeys(call.Arguments) {
+				signature += fmt.Sprintf("\x00progress:%s:%d", key, progressByKey[key])
+			}
+		}
+	}
+	return signature
 }

@@ -34,8 +34,26 @@ type TerminalTool struct {
 	TokenCount func(string) int
 }
 
+func (t *TerminalTool) ObserveProgressKeys(raw json.RawMessage) []string {
+	var in struct {
+		WorkDir string `json:"workdir"`
+	}
+	if json.Unmarshal(raw, &in) != nil {
+		return nil
+	}
+	path := in.WorkDir
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(t.WorkDir, path)
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil
+	}
+	return []string{"dir:" + path}
+}
+
 func (t *TerminalTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "terminal", Description: "Run a command in the session working directory. Use process for background sessions.", Parameters: json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer","default":120},"workdir":{"type":"string"},"pty":{"type":"boolean","default":false}},"required":["command"]}`)}
+	return agent.ToolSpec{Name: "terminal", Description: "Run a command in the session working directory. Use process for background sessions.", Parameters: json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","minLength":1,"description":"Complete, non-empty shell command to execute."},"timeout":{"type":"integer","default":120,"minimum":1,"maximum":86400,"description":"Timeout in seconds, NOT milliseconds."},"workdir":{"type":"string"},"pty":{"type":"boolean","default":false}},"required":["command"]}`)}
 }
 
 func (t *TerminalTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
@@ -59,7 +77,7 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 		return "", err
 	}
 	if strings.TrimSpace(in.Command) == "" {
-		return "", errors.New("command is required")
+		return "", errors.New("The command argument is empty. Retry with a complete, non-empty shell command.")
 	}
 	if in.Timeout == 0 {
 		in.Timeout = 120

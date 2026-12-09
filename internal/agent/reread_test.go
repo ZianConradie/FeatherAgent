@@ -3,6 +3,7 @@ package agent_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,6 +140,120 @@ func TestStatefulToolCallsStillStopWhenStateIsUnchanged(t *testing.T) {
 	if len(order) != 3 {
 		t.Fatalf("tool executions = %v, want exactly three before the stop", order)
 	}
+}
+
+func TestAlternatingCallsWithoutProgressStop(t *testing.T) {
+	order := []string{}
+	mk := func(name string) *agent.ToolCall {
+		return &agent.ToolCall{ID: name, Name: name, Arguments: json.RawMessage(`{}`)}
+	}
+	var steps [][]agent.StreamEvent
+	for i := 0; i < 8; i++ {
+		name := "alpha"
+		if i%2 == 1 {
+			name = "beta"
+		}
+		steps = append(steps, []agent.StreamEvent{{ToolCall: mk(name)}, {Finish: true}})
+	}
+	registry, err := agent.NewRegistry(statefulTool{name: "alpha", order: &order, identity: "same"}, statefulTool{name: "beta", order: &order, identity: "same"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, results := (&agent.Runtime{Provider: &scriptProvider{steps: steps}, Registry: registry}).Run(context.Background(), "loop")
+	for range events {
+	}
+	result := <-results
+	if result.Err == nil || !strings.Contains(result.Err.Error(), "repeated identical tool call") {
+		t.Fatalf("result = %+v", result)
+	}
+	if len(order) != 6 {
+		t.Fatalf("executions = %d, want six", len(order))
+	}
+}
+
+func TestTerminalRepeatedAfterSourceChangesSucceeds(t *testing.T) {
+	root := t.TempDir()
+	manager := tools.NewProcessManager()
+	defer manager.Close()
+	terminal := &tools.TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
+	registry, err := agent.NewRegistry(terminal, sourceChangeTool{root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const args = `{"command":"cat source.txt"}`
+	if err := os.WriteFile(filepath.Join(root, "source.txt"), []byte("v0"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var steps [][]agent.StreamEvent
+	for i := 0; i < 4; i++ {
+		if i > 0 {
+			steps = append(steps, toolStep(fmt.Sprintf("edit-%d", i), "change_source", fmt.Sprintf(`{"version":%d}`, i)))
+		}
+		steps = append(steps, toolStep(fmt.Sprintf("run-%d", i), "terminal", args))
+	}
+	steps = append(steps, []agent.StreamEvent{{TextDelta: "done"}, {Finish: true}})
+	events, results := (&agent.Runtime{Provider: &scriptProvider{steps: steps}, Registry: registry}).Run(context.Background(), "run after edits")
+	var completed int
+	for e := range events {
+		if e.Type == agent.EventToolCompleted && e.ToolName == "terminal" {
+			completed++
+		}
+	}
+	result := <-results
+	if result.Err != nil || completed != 4 {
+		t.Fatalf("result=%+v terminal completions=%d", result, completed)
+	}
+}
+
+func mustFS(t *testing.T, root string) *tools.FileSystem {
+	t.Helper()
+	fs, err := tools.NewFileSystem(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fs
+}
+
+func TestTerminalIdenticalCallWithoutProgressStops(t *testing.T) {
+	root := t.TempDir()
+	manager := tools.NewProcessManager()
+	defer manager.Close()
+	registry, err := agent.NewRegistry(&tools.TerminalTool{WorkDir: root, Manager: manager, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var steps [][]agent.StreamEvent
+	for i := 0; i < 4; i++ {
+		steps = append(steps, toolStep(fmt.Sprintf("run-%d", i), "terminal", `{"command":"true"}`))
+	}
+	events, results := (&agent.Runtime{Provider: &scriptProvider{steps: steps}, Registry: registry}).Run(context.Background(), "loop")
+	completed := 0
+	for e := range events {
+		if e.Type == agent.EventToolCompleted && e.ToolName == "terminal" {
+			completed++
+		}
+	}
+	result := <-results
+	if result.Err == nil || !strings.Contains(result.Err.Error(), "repeated identical tool call") || completed != 3 {
+		t.Fatalf("result=%+v terminal completions=%d", result, completed)
+	}
+}
+
+type sourceChangeTool struct{ root string }
+
+func (t sourceChangeTool) ProgressKeys(json.RawMessage) []string {
+	return []string{"dir:" + t.root}
+}
+
+func (t sourceChangeTool) Spec() agent.ToolSpec {
+	return agent.ToolSpec{Name: "change_source", Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+func (t sourceChangeTool) Execute(_ context.Context, args json.RawMessage) (string, error) {
+	var v struct {
+		Version int `json:"version"`
+	}
+	_ = json.Unmarshal(args, &v)
+	return "", os.WriteFile(filepath.Join(t.root, "source.txt"), []byte(fmt.Sprintf("v%d", v.Version)), 0600)
 }
 
 // statefulTool reports a fixed call identity, modelling a tool whose external
