@@ -627,7 +627,7 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		m.overlay = mcpOverlay(m.runtime)
 	case strings.HasPrefix(text, "/mcp enable "):
 		name := strings.TrimSpace(strings.TrimPrefix(text, "/mcp enable "))
-		if err := setMCPIntegration(m.runtime, name, false); err != nil {
+		if err := setMCPIntegration(m.runtime, name, true); err != nil {
 			m.status = err.Error()
 		} else {
 			m.contextTokensValid = false
@@ -635,7 +635,7 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		}
 	case strings.HasPrefix(text, "/mcp disable "):
 		name := strings.TrimSpace(strings.TrimPrefix(text, "/mcp disable "))
-		if err := setMCPIntegration(m.runtime, name, true); err != nil {
+		if err := setMCPIntegration(m.runtime, name, false); err != nil {
 			m.status = err.Error()
 		} else {
 			m.contextTokensValid = false

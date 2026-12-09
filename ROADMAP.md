@@ -14,6 +14,7 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 - Milestone 10B task 8 is implemented: `/providers` and `/settings` are interactive overlays with arrow-key navigation, Enter to edit or run an action, and Escape to cancel. Providers can be added, edited (name, base URL, API key environment variable) and removed; credential values are never read or displayed, and removal is refused when a model profile references the provider. Settings cover the context window, token/cost budgets, web and RTK options, permission mode and subagent concurrency, validate before saving, and mark each value as immediately applied or restart-required. Saves are atomic, target the project config layer, and preserve unrelated keys. Regression tests cover persistence, validation, provider reference protection, secret non-disclosure and mutation blocking.
 - Configuration scope is fixed: project-level provider edits never rewrite global configuration, unchanged inherited providers are not copied into the project layer, and removing an inherited provider is refused instead of deleting it globally. Configuration mutations (settings saves and provider add/edit/remove) are blocked while the parent turn or any subagent is active; regression tests cover both cases.
 - Milestone 10B task 9 is implemented: `/sessions` is a searchable, scrollable browser showing session IDs, titles, local timestamps, working directories and conversation previews. Typing filters titles, paths and previews; arrows, PgUp/PgDn, Home and End navigate; the selected row is highlighted; and resumption still goes through the existing session-switch guards, so browsing remains available during active work while Enter is blocked with a clear notification. Regression tests cover metadata and preview search, scrolling/highlighting, and guarded resumption.
+- Milestone 10B task 10 automated integration coverage is in place: real session turns are streamed, cancelled and steered through the session store with resume checks; permission approval and denial run end-to-end through the TUI overlay and a real runtime tool; queued messages start a real runtime turn; `/mcp enable|disable` loads and unloads dynamic tools; pane capacity, queue admission and resize are driven through tool events; subagent spawn/completion recovery attaches nested clients and finalizes panes; and the delegate/message tools are covered across the worker lifecycle. A reproducible bug where `/mcp enable` and `/mcp disable` toggled the opposite state was fixed.
 
 ## Partially implemented
 
@@ -22,8 +23,18 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 
 ## Outstanding Milestone 10B work and known bugs
 
-- Finish remaining tasks and verify all end-to-end workflows; see `OVERNIGHT_REPORT.md` for contemporaneous notes. Tasks 1, 2, 5 and 7 are implemented; tasks 3–4 are in progress and remaining tasks require completion/verification.
-- Integration-test backlog: real-provider smoke tests; setup, credentials and installed-distribution flows; session resume/browser; permissions and approval prompts; MCP enable/load/disable and dynamic tools; subagent lifecycle and nested panes; process handoff; streaming/cancellation; terminal/filesystem changes; pane queue/eviction under tool completion; and wide/narrow terminal resizing. Keep tests isolated from real credentials where possible.
+- Finish remaining tasks and verify all end-to-end workflows; see `OVERNIGHT_REPORT.md` for contemporaneous notes. Tasks 1, 2, 5, 7, 8, 9 and the automated portion of task 10 are implemented; tasks 3–4 remain in progress and task 10 still needs manual/real-provider verification.
+- Remaining tests that genuinely require manual interaction or real providers:
+  - Real-provider smoke tests (OpenAI-compatible): streaming, tool calls, exposed reasoning, retries/rate limits, usage and cost reporting.
+  - Installed distribution and setup wizard in a real shell, including `credentials.sh` permissions and restart behavior.
+  - Interactive TUI in a real terminal: mouse selection and clipboard, Ctrl+Shift+C interception vs the Alt+C fallback, alt-screen behavior and real terminal resizing.
+  - Real terminal escape-sequence decoding (modifyOtherKeys/CSI-u) and paste handling.
+  - Local stdio MCP servers with real process launches and trust authorization, plus HTTP MCP against live endpoints.
+  - Live web search and fetch behavior, including redirects, scheme-less destinations and network failures.
+  - Cancellation and mid-stream disconnects against a real provider with realistic latency.
+  - Subagent orchestration with live models, nested steering and process handoff.
+  - Long-session automatic compaction against a real model and large contexts.
+  - Platform-specific behavior on macOS and Windows.
 - Resolve web-search redirect and scheme-less result destination behavior as needed.
 - Ctrl+Shift+C can be intercepted by terminal emulators; Alt+C is the fallback. Selection auto-scroll requires continued pointer movement at an edge.
 - Credentials parsing intentionally handles only `export NAME=value`; distribution and real-provider smoke-test limitations from 10A remain.
