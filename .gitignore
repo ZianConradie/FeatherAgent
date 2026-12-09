@@ -39,3 +39,10 @@ id_ed25519
 *.out
 /dist/
 /build/
+
+# Local credentials and temporary artifacts
+**/credentials.sh
+.featheragent/compaction/
+/internal/tui/fix_temp
+/*.patched.txt
+/*.tmp.md

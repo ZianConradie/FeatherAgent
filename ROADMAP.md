@@ -66,6 +66,14 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 
 Release-specific verification moved out of 10B. These are not open 10B implementation tasks.
 
+- Release artifacts: `CHANGELOG.md` for v0.1.0, `dist/featheragent-arch-x86_64.tar.gz` and its `dist/featheragent-arch-x86_64.tar.gz.sha256` checksum.
+- Release notes: this changelog documents implemented work and explicitly leaves real-provider, live-terminal, live-MCP, live-web, live-cancellation, live-subagent, long-session compaction, additional-shell upgrade paths, and macOS/Windows behavior as pending.
+- Repository readiness: full offline verification suite passed (`GIT_PAGER=cat bash verify.sh`), `go vet`, `go build`, `go test ./... -count=1` and `go test ./... -race` repeated with no failures, `gofmt`/`git diff --check` clean, no committed credentials, no hardcoded development paths, and no debug-only runtime code paths.
+- Distribution checked from current source: archive contents, executable permissions, bundled RTK and DDGS environment, launcher self-resolution, installer behavior, and install/reinstall preservation of configuration, credentials and payload files were verified in isolated prefixes.
+- User idle observations recorded in `TUI_BENCHMARK.md` as short-duration measurements, not long-term memory stability proof.
+
+Remaining 10E pending items:
+
 - Real-provider smoke tests (OpenAI-compatible): streaming, tool calls, exposed reasoning, retries/rate limits, usage and cost reporting.
 - Real terminal escape-sequence decoding (modifyOtherKeys/CSI-u), paste handling, Ctrl+Shift+C interception vs the Alt+C fallback, alt-screen behavior and mouse edge auto-scroll.
 - Live HTTP MCP endpoints and additional real stdio MCP process/authorization edge cases.
@@ -75,6 +83,7 @@ Release-specific verification moved out of 10B. These are not open 10B implement
 - Long-session automatic compaction against a real model and large contexts.
 - Installed-distribution upgrade paths and setup-wizard restart/permission edge cases in additional real shells.
 - Platform-specific behavior on macOS and Windows.
+- Final release-tag/sign/notes workflow for the actual publish step and reviewer confirmation that release notes, install diagnostics and supported-platform wording are ready.
 
 ## Planned features
 

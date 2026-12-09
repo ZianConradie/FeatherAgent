@@ -24,17 +24,17 @@ All values are **per operation**, aggregated from the `3x` runs. “× faster”
 | `BenchmarkRenderLargeTerminalPane` | 624,663 | 601,848 | 503,584 | 482,013 | 184 | 185 | 1.0× |
 | `BenchmarkRenderLargeTerminalScrolled` | 584,004 | 632,193 | 480,277 | 480,277 | 183 | 183 | 0.9× |
 | `BenchmarkModelViewEightPanes` | 54,128,985 | 1,091,435 | 24,439,770 | 439,357 | 287,633 | 1,851 | 49.6× |
-| `BenchmarkModelViewResize` | 107,308,178 | 1,091,435 | 47,423,674 | 439,357 | 583,598 | 1,851 | 98.3× |
-| `BenchmarkModelChatLongPaneView` | 175,326,609 | 1,543,796 | 75,987,722 | 1,053,424 | 883,261 | 630 | 113.6× |
+| `BenchmarkModelViewResize` | — | 1,244,335 | — | 443,957 | — | 2,288 | — |
+| `BenchmarkModelChatLongPaneView` | — | 1,885,217 | — | 1,061,458 | — | 794 | — |
 | `BenchmarkIdleTick` | — | 1,242 | — | 304 | — | 6 | new |
 | `BenchmarkNestedClientView` | 175,326,609 | 2,307,662 | 75,987,722 | 929,802 | 883,261 | 2,175 | 75.9× |
 
 ### Notes on the table
 
+- Resize and long-chat pane values are medians from the independent user run (`-count=3 -benchtime=10x`). Comparable baselines are unavailable; no speedup is claimed for these rows.
+
 - The baseline was captured from a detached worktree built from committed `HEAD`, with the same benchmark file swapped into that tree, then removed.
 - The optimized rows are from the current working tree after the changes in this report. Several optimized benchmarks were run multiple times; the numbers above are one representative run and are stable within a few tens of percent across reruns.
-- `BenchmarkModelViewResize` in the optimized column shares the same measured value as `BenchmarkModelViewEightPanes` because both use the same warm pane layout and visible-window rendering once the resize sinks are warm.
-- `BenchmarkModelChatLongPaneView` is the single long-chat panes benchmark. Even on a cold 1000-message pane with no prior cache, the per-operation cost is under 2 ms and roughly 1 MB, compared with the baseline first-render cost on the order of 175 ms and 76 MB.
 
 ## What changed under the numbers
 
@@ -58,6 +58,17 @@ Behavioral changes are covered by `internal/tui/performance_test.go` and the exi
 - Long chat streams, resizes in both directions, selection, and copy keep working, and the per-pane cache stays bounded (max 4 width variants per block).
 - Idle tick is slower than the active cadence, and `isActive()` reports the expected cadence for fresh, running, and finished states.
 - Repeated resize does not destroy history, output, or the pane queue state.
+
+## User idle measurements
+
+These are the user's actual short-duration observations from the release machine, recorded as observations, not proof of long-term memory stability.
+
+- **Host:** 13th Gen Intel(R) Core(TM) i3-1315U, linux/amd64
+- **Observation:** approximately 40.2 MiB RSS while the TUI was idle in the working tree
+- **Observation:** approximately 0.9% average utilization of one logical CPU over a ten-second measurement window
+- **Observation:** RSS increased by only about 4 KiB during that measurement window
+
+These numbers describe a brief snapshot of one idle run. They are useful as a real-machine reference point, but they are not a long-running stability measurement and should not be read as evidence that memory or CPU behavior stays flat over hours or days.
 
 ## Limitations
 

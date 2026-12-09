@@ -1,0 +1,47 @@
+# Changelog
+
+All notable changes for FeatherAgent are documented here.
+
+## v0.1.0 (pre-alpha) — Milestone 10
+
+First public release candidate, built on the Milestone 1–9 runtime and the Milestone 10A/B deployment and live-testing fixes.
+
+### Readiness status
+
+This release was prepared from branch `milestone-10b-overnight`, commit `e424d12` (“perf: optimize TUI rendering and adaptive pane layout”). The ancestor of the publishable history is `origin/main` head `fe29c33` (“feat: complete milestone 10A - installation and setup”).
+
+### Implemented
+
+- Core runtime, OpenAI-compatible provider, YAML configuration and JSONL sessions (Milestones 1–2).
+- Terminal, file and process tools with cancellation, budgeting, deduplication and sandbox prep (Milestone 3).
+- Fullscreen tiling TUI with recursive BSP layout, chat anchoring, eight-pane capacity, tool renderers, input history, mouse selection/copy, slash overlays and keyboard/mouse navigation (Milestone 4).
+- Plan/Manual/Auto/Bypass permissions, local RTK compression, fail-closed Bubblewrap sandbox prep, and disabled Plan-mode terminal execution pending sandbox hardening (Milestone 5).
+- Reactive/manual context compaction, session search, `/usage` analytics, token/cost budgets, retry/overflow/repeat detection, and `cl100k_base` fallback token counting (Milestone 6).
+- DDGS web search and safe page extraction, on-demand memory, Agent Skills, persistent todos, and interactive clarification (Milestone 7).
+- Configurable subagents with independent contexts, delegate/message messaging, nested client rendering, parent/child messaging and worker lifecycle (Milestone 8).
+- User integration directories, lazy `load_tool`, MCP stdio and Streamable HTTP transports, permission enforcement and turn-scoped dynamic tools (Milestone 9).
+- One-command development setup, interactive `featheragent setup` wizard, self-contained Arch Linux x86-64 distribution, installer, launcher, credential-file loading, trusted DDGS discovery, restored-session rendering, dynamic layout/chat invariants, pane lifecycle cleanup, rendering fixes, interactive permission/session/model/provider/settings overlays, activity indicator, and copy/selection fixes (Milestones 10A/B).
+- Deterministic token benchmark suite and static overhead reductions (Milestone 10C).
+- Deterministic TUI benchmark suite and regressions for chat/Markdown caching, viewport-only rendering, adaptive pane capacity, queue-on-shrink/grow-to-admit, and idle-tick reduction (Milestone 10D).
+
+### Known limitations
+
+- Pre-alpha. Targeted at Arch Linux x86-64 only. macOS/Windows packaging is deferred.
+- Real-provider smoke tests, live terminal escape-sequence behavior, live HTTP/stdio MCP edge cases, live web redirect/SSRF behavior, live cancellation/mobile disconnects, live subagent orchestration, and long-session compaction against real providers are pending.
+- Plan-mode terminal execution remains disabled pending sandbox hardening; filesystem Unix sockets outside the private `/run` are not isolated.
+- The bundled DDGS environment works only when its interpreter and pinned packages run on the target machine; otherwise the installer rebuilds it from pinned requirements, which needs network access.
+- Ctrl+Shift+C can be intercepted by some terminal emulators; Alt+C is the portable copy fallback.
+- Web-search URL absolutization is still pending; DDGS may return scheme-less or redirect-href URLs.
+- `credentials.sh` is parsed only for `export NAME=value` lines.
+- Verification used a local mock provider and deterministic harnesses; no paid API credits were consumed during release preparation.
+
+### Verification
+
+Release preparation ran the complete offline verification suite (`gofmt`, `go vet`, `go build`, `go test -count=1`, `go test -race`, and `git diff --check`), repeated the race-enabled suite, and added regression coverage for the behavioral changes in Milestones 10B, 10C and 10D. Real-provider and platform-specific items remain explicitly pending.
+
+### Release artifacts
+
+- `dist/featheragent-arch-x86_64.tar.gz`
+- `dist/featheragent-arch-x86_64.tar.gz.sha256`
+
+See `RELEASE_CHECKLIST.md` for the underlying readiness notes and remaining pending items.

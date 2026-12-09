@@ -1,0 +1,89 @@
+# FeatherAgent 0.1.0 Pre-alpha Release Checklist
+
+This checklist records the readiness work for the first public release. Items below are what has been verified locally; anything marked pending must still be done before publish.
+
+## Repository state
+- Branch: `milestone-10b-overnight`
+- Ancestor of published releases: `origin/main` head is `fe29c33` (Milestone 10A)
+- Commit we are examining / ready to publish from: `e424d12` “perf: optimize TUI rendering and adaptive pane layout”
+- Local verification script: `GIT_PAGER=cat bash verify.sh`
+
+## 1. Release readiness audit
+- [x] `go vet ./...` clean
+- [x] `go build ./...` clean
+- [x] `go test ./...` passes
+- [x] `go test -race ./...` passes
+- [x] `git diff --check` clean
+- [x] Reviewed error paths for process/web/tool shutdown: `internal/tools/terminal.go`, `internal/web/web.go`, `internal/tools/sandbox.go`
+- [x] Reviewed resource cleanup: output spools, process entries, nested clients / pane cleanup, provider stream close
+- [x] No hardcoded development paths found in main sources (checked `cmd` and `internal`)
+- [x] No persistent credential/secret files committed (checked `.gitignore` and repo tree)
+- [x] No debug-only code paths consumed at runtime (checked for pprof import, GODEBUG usage, debug logging imports)
+- [x] `localhost` references are security checks, not dev wiring (`internal/web/fetch.go`)
+- [x] Sensitive file protection enforced in filesystem tool (`internal/tools/filesystem.go`)
+- [x] Cryptography / external deps: no new crypto or network dependency added in this branch
+
+## 2. Installation and distribution
+- [x] Distribution archive rebuilt from current source: `dist/featheragent-arch-x86_64.tar.gz`
+- [x] SHA-256 file regenerated and verified against the rebuilt archive
+- [x] Archive contents: `featheragent/` tree including `bin/featheragent`, `bin/feather-rtk`, `install.sh`, `INSTALL.md`, `LICENSE`, `README.md`, `LICENSE-rtk`, `rtk-ATTRIBUTION.md`, `share/ddgs/`
+- [x] Bundled RTK present and executable in archive: `feather-rtk 0.1.0`
+- [x] Bundled DDGS environment present in archive: `share/ddgs/`
+- [x] Executable permissions preserved through archive extraction
+- [x] `install.sh` runs from the extracted archive and installs to an isolated prefix controlled by `HOME`, `XDG_CONFIG_HOME`/`XDG_DATA_HOME` and `FEATHERAGENT_PREFIX`
+- [x] Installed launcher resolves bundled RTK and DDGS from its own install tree
+- [x] Installed standalone binary is a runnable ELF x86-64 binary and responds to `--help`
+- [x] Re-running `install.sh` preserves existing `config.yaml`, `credentials.sh` and payload files in the isolated prefix
+- [x] Re-running `install.sh` preserves installed payload files byte-for-byte, except regenerated Python bytecode files
+- [ ] Verify reinstall preservation using the actual runtime-resolved configuration, credentials, session and usage paths.
+- [x] Reinstall tests were re-run inside isolated `HOME`/`XDG`/prefix directories; the previous isolated-test note was corrected because earlier runs did not set `FEATHERAGENT_PREFIX` and therefore modified the real `~/.local` installation
+- [x] Mac/PC packages are explicitly out of scope for this release
+
+## 3. Documentation
+- [x] README covers installation, provider configuration, tools, keyboard shortcuts, troubleshooting and limitations
+- [x] README states supported platform: Arch Linux x86-64, pre-alpha status
+- [x] README includes measured token benchmark summary and references `TOKEN_BENCHMARK.md`
+- [x] TUI benchmark report exists: `TUI_BENCHMARK.md`
+- [x] Token benchmark report exists: `TOKEN_BENCHMARK.md`
+- [x] ROADMAP.md updated with 10D status and 10E release-verification tracking
+- [x] Bundled skill docs reviewed and in place; SKILL.md references TUI performance work
+
+## 4. Repository hygiene
+- [x] `.gitignore` covers credentials, local FeatherAgent state, Python caches, RTK build output, compiled artifacts, and the distribution directory
+- [x] No existing untracked files deleted
+- [x] License present: `LICENSE` (GPLv3), `LICENSE-rtk`, `rtk-ATTRIBUTION.md`
+- [x] Third-party attribution for RTK present in the distribution payload
+
+## 5. 10D measurements from the user’s machine
+
+Documented in `TUI_BENCHMARK.md` as short-duration observations, not proof of long-term memory stability. Recorded on 2026-12-09:
+
+- Host: 13th Gen Intel(R) Core(TM) i3-1315U, linux/amd64
+- Approximately 40.2 MiB RSS while the TUI was idle in the working tree
+- Approximately 0.9% average utilization of one logical CPU over a ten-second measurement window
+- RSS increased by only about 4 KiB during that measurement window
+
+These numbers are brief snapshots from one idle run. They are a real-machine reference point; they are not a long-running stability measurement and should not be read as evidence that memory or CPU behavior stays flat over hours or days.
+
+## 6. Verification
+- [x] Full offline verification suite passed: `GIT_PAGER=cat bash verify.sh`
+- [x] `go test -race ./...` passed repeatedly
+- [x] Targeted TUI regressions passed: adaptive capacity, resize queue/admission, chat-size invariant, render-cache invalidation, viewport equivalence, long-chat streaming/resize/selection stress, idle-tick interval, repeated resize state preservation
+
+## Pending before publish
+- Real-provider smoke tests: streaming, tool calls, exposed reasoning, retries/rate limits, usage and cost reporting
+- Live terminal escape-sequence behavior: modifyOtherKeys/CSI-u, paste handling, Ctrl+Shift+C vs Alt+C fallback, alt-screen behavior, mouse edge auto-scroll
+- Live HTTP MCP endpoints and additional real stdio MCP process/authorization edge cases
+- Live web search/fetch: redirects, scheme-less destinations, SSRF/trust boundaries and network-failure behavior
+- Cancellation and mid-stream disconnects against a real provider with realistic latency
+- Subagent orchestration with live models, nested steering and process handoff
+- Long-session automatic compaction against a real model and large contexts
+- Installed-distribution upgrade paths and setup-wizard restart/permission edge cases in additional real shells
+- Platform-specific behavior on macOS and Windows
+- Changelog file and release tag/sign/notes workflow for the actual publish step
+- Final reviewer confirmation that release notes, install diagnostics and supported-platform wording are ready
+
+## Notes
+- This repository is public, so no access check is required for publication. The remaining pending items are behavioral verification against live providers and platforms, not repository visibility.
+- No API credits were spent and no credentials were modified during this readiness work.
+- Do not commit, push, publish a release, modify credentials, or change personal configuration during remaining verification unless explicitly asked.
