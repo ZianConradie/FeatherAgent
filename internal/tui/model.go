@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -50,6 +51,10 @@ type Model struct {
 	turnEvents <-chan agent.Event
 	turnResult <-chan agent.Result
 	snapshot   []agent.Message
+	// contextTokens caches the estimated prompt/context token count so status
+	// refreshes do not re-tokenize the whole conversation.
+	contextTokens      int
+	contextTokensValid bool
 
 	status         string
 	overlay        string
@@ -107,7 +112,7 @@ func New(runtime *sessions.Runtime) *Model {
 	input.Focus()
 	model := &Model{runtime: runtime, input: input, panes: NewPaneManager(80, 24), focus: ChatPaneID, callPanes: make(map[string]layout.ID), status: "ready", agentState: "READY", historyAt: -1, chatFollow: true, nested: map[string]*Model{}, nestedPane: map[string]layout.ID{}, nestedEvents: map[string]<-chan agent.Event{}, nestedIDs: map[layout.ID]string{}}
 	if runtime != nil {
-		model.snapshot = append([]agent.Message(nil), runtime.Agent.History...)
+		model.setSnapshot(runtime.Agent.History)
 		model.restoreChatBlocks(runtime)
 		if len(model.panes.Panes[ChatPaneID].Blocks) > 0 {
 			model.panes.Panes[ChatPaneID].Scroll = -1
@@ -302,7 +307,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if msg.result.Removed == 0 {
 			m.overlay = "Compaction skipped: no older context to summarize."
 		} else {
-			m.snapshot = append([]agent.Message(nil), msg.result.Context...)
+			m.setSnapshot(msg.result.Context)
 			m.overlay = "Context compacted\n\n" + msg.result.Summary
 		}
 		return m, nil
@@ -611,6 +616,7 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		if err := setMCPIntegration(m.runtime, name, false); err != nil {
 			m.status = err.Error()
 		} else {
+			m.contextTokensValid = false
 			m.overlay = mcpOverlay(m.runtime)
 		}
 	case strings.HasPrefix(text, "/mcp disable "):
@@ -618,6 +624,7 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		if err := setMCPIntegration(m.runtime, name, true); err != nil {
 			m.status = err.Error()
 		} else {
+			m.contextTokensValid = false
 			m.overlay = mcpOverlay(m.runtime)
 		}
 	case text == "/skills" || strings.HasPrefix(text, "/skills "):
@@ -667,6 +674,10 @@ func (m *Model) handleInput(text string) tea.Cmd {
 }
 
 func (m *Model) startTurn(text string) tea.Cmd {
+	// Completed and failed panes belong to the turn that just ended. Clear
+	// them before the new user turn adds its own activity, and let queued
+	// messages wait until they actually start.
+	m.clearCompletedPanes()
 	if m.attached != nil {
 		return m.runAttached(text)
 	}
@@ -717,6 +728,9 @@ func (m *Model) contextWindow() int {
 }
 
 func (m *Model) contextTokenCount() int {
+	if m.contextTokensValid {
+		return m.contextTokens
+	}
 	if m.runtime == nil || m.runtime.Agent.Tokens == nil {
 		return 0
 	}
@@ -724,7 +738,33 @@ func (m *Model) contextTokenCount() int {
 	if m.runtime.Agent.Registry != nil {
 		tools = m.runtime.Agent.Registry.Specs()
 	}
-	return m.runtime.Agent.Tokens.CountRequest("", m.snapshot, tools)
+	m.contextTokens = m.runtime.Agent.Tokens.CountRequest("", m.snapshot, tools)
+	m.contextTokensValid = true
+	return m.contextTokens
+}
+
+// setSnapshot replaces the context snapshot and invalidates the cached token
+// estimate. Snapshot changes are the only time the full context needs to be
+// tokenized again.
+func (m *Model) setSnapshot(messages []agent.Message) {
+	m.snapshot = append([]agent.Message(nil), messages...)
+	m.contextTokens = 0
+	m.contextTokensValid = false
+}
+
+// clearCompletedPanes removes panes left over from the previous turn while
+// preserving running work, subagents, the chat pane and persistent panes.
+func (m *Model) clearCompletedPanes() {
+	if m.panes == nil {
+		return
+	}
+	for _, id := range m.panes.ClearCompleted() {
+		for call, pane := range m.callPanes {
+			if pane == id {
+				delete(m.callPanes, call)
+			}
+		}
+	}
 }
 
 func (m *Model) askSideQuestion(question string) tea.Cmd {
@@ -1000,13 +1040,13 @@ func (m *Model) handleEvent(event agent.Event) {
 	case agent.EventReasoningDone, agent.EventReasoningBlockDone:
 		m.finishReasoning()
 	case agent.EventContextSnapshot:
-		m.snapshot = append([]agent.Message(nil), event.Messages...)
+		m.setSnapshot(event.Messages)
 	case agent.EventUsage:
 		// Usage is persisted by the tracker; /usage renders the aggregate.
 	case agent.EventAgentMessage:
 		m.addChatMessage("notice", "\n[agent message] "+event.Text+"\n")
 	case agent.EventContextCompacted:
-		m.snapshot = append([]agent.Message(nil), event.Messages...)
+		m.setSnapshot(event.Messages)
 		m.addChatMessage("notice", "\n[context compacted]\n")
 	case agent.EventRetry:
 		m.status = event.Text
@@ -1237,10 +1277,6 @@ func (m *Model) View() string {
 	if m.permissions != nil {
 		permissionMode = m.permissions.Mode().String()
 	}
-	contextChars := 0
-	for _, message := range m.snapshot {
-		contextChars += len(message.Content)
-	}
 	cost := "cost unknown"
 	if tracker := m.runtimeUsage(); tracker != nil {
 		totals := tracker.Snapshot(time.Now()).Session
@@ -1256,7 +1292,9 @@ func (m *Model) View() string {
 	if notification != "" {
 		notification = " · " + notification
 	}
-	details := statusStyle.Render(fmt.Sprintf("  %s · mode %s · permissions %s · context %d chars · %s · panes %d/%d (%d tools) · queued %d%s ", modelName, mode, permissionMode, contextChars, cost, len(m.panes.Panes), m.panes.capacityLimit(), m.panes.toolCount(), len(m.queued), notification))
+	details := statusStyle.Render(fmt.Sprintf("  %s · mode %s · permissions %s · ", modelName, mode, permissionMode)) +
+		m.contextUsageStyle().Render(m.contextUsageLabel()) +
+		statusStyle.Render(fmt.Sprintf(" · %s · panes %d/%d (%d tools) · queued %d%s ", cost, len(m.panes.Panes), m.panes.capacityLimit(), m.panes.toolCount(), len(m.queued), notification))
 	status := lipgloss.JoinHorizontal(lipgloss.Left, agentStatusIndicator(m.agentState, m.spinnerFrame), details)
 
 	if value := m.input.Value(); strings.HasPrefix(value, "/") {
@@ -1282,10 +1320,54 @@ func (m *Model) contextUsageLabel() string {
 	used := m.contextTokenCount()
 	window := m.contextWindow()
 	if window <= 0 {
-		return fmt.Sprintf("context %.1fk", float64(used)/1000)
+		return fmt.Sprintf("context %s tokens", contextTokenLabel(used))
 	}
-	return fmt.Sprintf("context %.1fk/%.1fk (%.1f%%)",
-		float64(used)/1000,
-		float64(window)/1000,
-		float64(used)*100/float64(window))
+	percent := int(math.Round(float64(used) * 100 / float64(window)))
+	return fmt.Sprintf("context %s/%s tokens (%d%%)", contextTokenLabel(used), contextTokenLabel(window), percent)
+}
+
+// contextTokenLabel shortens token counts for the status bar, keeping the
+// familiar whole-thousand form shown by /usage.
+func contextTokenLabel(value int) string {
+	if value < 1000 {
+		return fmt.Sprintf("%d", value)
+	}
+	return fmt.Sprintf("%.0fk", float64(value)/1000)
+}
+
+type contextUsageLevel int
+
+const (
+	contextUsageNormal contextUsageLevel = iota
+	contextUsageWarning
+	contextUsageCritical
+)
+
+// contextUsageLevel classifies the current context pressure for the status
+// bar: default up to 75%, warning above 75%, critical above 90%.
+func (m *Model) contextUsageLevel() contextUsageLevel {
+	used, window := m.contextTokenCount(), m.contextWindow()
+	if window <= 0 || used <= 0 {
+		return contextUsageNormal
+	}
+	percent := float64(used) * 100 / float64(window)
+	switch {
+	case percent > 90:
+		return contextUsageCritical
+	case percent > 75:
+		return contextUsageWarning
+	default:
+		return contextUsageNormal
+	}
+}
+
+func (m *Model) contextUsageStyle() lipgloss.Style {
+	switch m.contextUsageLevel() {
+	case contextUsageCritical:
+		return contextUsageCriticalStyle
+	case contextUsageWarning:
+		return contextUsageWarningStyle
+	default:
+		return statusStyle
+	}
 }

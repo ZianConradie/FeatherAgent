@@ -60,6 +60,16 @@ func (c staticTokenCounter) CountRequest(string, []agent.Message, []agent.ToolSp
 	return int(c)
 }
 
+type countingTokenCounter struct {
+	calls int
+	value int
+}
+
+func (c *countingTokenCounter) CountRequest(string, []agent.Message, []agent.ToolSpec) int {
+	c.calls++
+	return c.value
+}
+
 func TestNewRestoresStructuredChatHistory(t *testing.T) {
 	runtime := &sessions.Runtime{Agent: agent.Runtime{History: []agent.Message{
 		{Role: "user", Content: "restored question\nsecond line"},
@@ -101,8 +111,72 @@ func TestNewRestoresHistoryIntoChatPane(t *testing.T) {
 func TestContextUsageLabelReportsTokensAndPercent(t *testing.T) {
 	model := New(&sessions.Runtime{Agent: agent.Runtime{ContextWindow: 128000, Tokens: staticTokenCounter(32000)}})
 	label := model.contextUsageLabel()
-	if !strings.Contains(label, "32.0k") || !strings.Contains(label, "128.0k") || !strings.Contains(label, "25.0%") {
+	if label != "context 32k/128k tokens (25%)" {
 		t.Fatalf("context usage label = %q", label)
+	}
+	model.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	if view := model.View(); !strings.Contains(view, label) || strings.Contains(view, " chars") {
+		t.Fatalf("status bar did not use context token usage %q: %q", label, view)
+	}
+}
+
+func TestContextUsageCacheAndCompactionInvalidation(t *testing.T) {
+	counter := &countingTokenCounter{value: 32000}
+	model := New(&sessions.Runtime{Agent: agent.Runtime{ContextWindow: 200000, Tokens: counter}})
+	if label := model.contextUsageLabel(); label != "context 32k/200k tokens (16%)" {
+		t.Fatalf("initial label = %q", label)
+	}
+	if counter.calls != 1 {
+		t.Fatalf("initial token counts = %d, want 1", counter.calls)
+	}
+	model.contextUsageLabel()
+	model.contextUsageLabel()
+	if counter.calls != 1 {
+		t.Fatalf("cached label re-tokenized context %d times", counter.calls)
+	}
+	if model.contextUsageLevel() != contextUsageNormal {
+		t.Fatalf("32k/200k level = %v, want normal", model.contextUsageLevel())
+	}
+
+	counter.value = 160000
+	model.handleEvent(agent.Event{Type: agent.EventContextCompacted, Messages: []agent.Message{{Role: "system", Content: "automatic summary"}}})
+	if label := model.contextUsageLabel(); label != "context 160k/200k tokens (80%)" {
+		t.Fatalf("automatic compaction label = %q", label)
+	}
+	if counter.calls != 2 {
+		t.Fatalf("automatic compaction token counts = %d, want 2", counter.calls)
+	}
+	if model.contextUsageLevel() != contextUsageWarning {
+		t.Fatalf("160k/200k level = %v, want warning", model.contextUsageLevel())
+	}
+
+	counter.value = 185000
+	model.handleEvent(agent.Event{Type: agent.EventContextSnapshot, Messages: []agent.Message{{Role: "system", Content: "updated snapshot"}}})
+	if label := model.contextUsageLabel(); label != "context 185k/200k tokens (93%)" {
+		t.Fatalf("updated snapshot label = %q", label)
+	}
+	if counter.calls != 3 {
+		t.Fatalf("snapshot token counts = %d, want 3", counter.calls)
+	}
+	if model.contextUsageLevel() != contextUsageCritical {
+		t.Fatalf("185k/200k level = %v, want critical", model.contextUsageLevel())
+	}
+
+	counter.value = 40000
+	updated, _ := model.Update(compactMsg{result: agent.CompactionResult{
+		Summary: "manual summary",
+		Context: []agent.Message{{Role: "system", Content: "manual summary"}},
+		Removed: 1,
+	}})
+	model = updated.(*Model)
+	if label := model.contextUsageLabel(); label != "context 40k/200k tokens (20%)" {
+		t.Fatalf("manual compaction label = %q", label)
+	}
+	if counter.calls != 4 {
+		t.Fatalf("manual compaction token counts = %d, want 4", counter.calls)
+	}
+	if model.contextUsageLevel() != contextUsageNormal {
+		t.Fatalf("40k/200k level = %v, want normal", model.contextUsageLevel())
 	}
 }
 
@@ -243,11 +317,96 @@ func TestModelRendersStatusAndStreamsChatText(t *testing.T) {
 	model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	model.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: "**hello**"})
 	view := model.View()
-	for _, text := range []string{"hello", "mock", "context", "cost unknown", "● READY", "panes 1/8 (0 tools)"} {
+	for _, text := range []string{"hello", "mock", "context 0 tokens", "cost unknown", "● READY", "panes 1/8 (0 tools)"} {
 		if !strings.Contains(view, text) {
 			t.Fatalf("view missing %q: %q", text, view)
 		}
 	}
+	if strings.Contains(view, " chars") {
+		t.Fatalf("view still shows character count: %q", view)
+	}
+}
+
+func TestStartTurnClearsCompletedPanesAndQueuedOrdinaryPanes(t *testing.T) {
+	model := New(&sessions.Runtime{})
+	model.panes.Add(Pane{ID: "done", Tool: "read_file", Kind: "code"})
+	model.panes.Complete("done", "completed output", false, nil)
+	model.panes.Add(Pane{ID: "failed", Tool: "terminal", Kind: "terminal"})
+	model.panes.Complete("failed", "failed output", true, nil)
+	model.panes.Add(Pane{ID: "running", Tool: "terminal", Kind: "terminal"})
+	model.panes.Add(Pane{ID: "subagent", Tool: "subagent", Kind: "subagent"})
+	model.panes.Complete("subagent", "finished subagent", false, nil)
+	model.panes.AddPersistent(Pane{ID: "todo", Tool: "todo", Kind: "todo", Content: "tasks"})
+	model.panes.Queue = append(model.panes.Queue,
+		PaneRequest{Pane: Pane{ID: "queued-done", Tool: "read_file", Kind: "code", Status: PaneCompleted}},
+		PaneRequest{Pane: Pane{ID: "queued-failed", Tool: "terminal", Kind: "terminal", Status: PaneFailed}},
+		PaneRequest{Pane: Pane{ID: "queued-running", Tool: "terminal", Kind: "terminal", Status: PaneRunning}},
+		PaneRequest{Pane: Pane{ID: "queued-subagent", Tool: "subagent", Kind: "subagent", Status: PaneRunning}},
+	)
+	model.callPanes["call-done"] = "done"
+
+	if cmd := model.startTurn("next turn"); cmd == nil {
+		t.Fatal("startTurn did not begin a turn")
+	}
+	for _, id := range []layout.ID{"done", "failed"} {
+		if model.panes.Panes[id] != nil {
+			t.Fatalf("completed pane %q survived the new turn", id)
+		}
+	}
+	if _, ok := model.callPanes["call-done"]; ok {
+		t.Fatal("call pane mapping survived pane cleanup")
+	}
+	for _, id := range []layout.ID{ChatPaneID, "running", "subagent", "todo", "queued-running"} {
+		if model.panes.Panes[id] == nil {
+			t.Fatalf("pane %q was removed", id)
+		}
+	}
+	for _, request := range model.panes.Queue {
+		switch request.Pane.ID {
+		case "queued-done", "queued-failed":
+			t.Fatalf("queued completed or failed pane %q survived the new turn", request.Pane.ID)
+		case "queued-subagent", "queued-running":
+			// Running work and subagent clients remain valid.
+		}
+	}
+	if !model.panes.Tree.Contains(ChatPaneID, model.panes.Width, model.panes.Height) {
+		t.Fatal("chat pane left the layout after cleanup")
+	}
+	model.turnCancel()
+	for range model.turnEvents {
+	}
+	<-model.turnResult
+}
+
+func TestQueuedUserMessageDefersPaneCleanupUntilTurnBegins(t *testing.T) {
+	model := New(&sessions.Runtime{})
+	model.panes.Add(Pane{ID: "done", Tool: "read_file", Kind: "code"})
+	model.panes.Complete("done", "completed output", false, nil)
+	model.turnActive = true
+
+	model.handleInput("queued next turn")
+	if model.panes.Panes["done"] == nil {
+		t.Fatal("queued message cleaned panes before its turn began")
+	}
+	if len(model.queued) != 1 {
+		t.Fatalf("queued messages = %v", model.queued)
+	}
+
+	updated, _ := model.Update(resultMsg{result: agent.Result{Text: "done"}})
+	model = updated.(*Model)
+	if model.panes.Panes["done"] != nil {
+		t.Fatal("completed pane survived the queued turn beginning")
+	}
+	if len(model.queued) != 0 || !model.turnActive {
+		t.Fatalf("queued turn state = queued %v active %v", model.queued, model.turnActive)
+	}
+	if model.turnCancel == nil || model.turnEvents == nil || model.turnResult == nil {
+		t.Fatal("queued turn did not start its runtime")
+	}
+	model.turnCancel()
+	for range model.turnEvents {
+	}
+	<-model.turnResult
 }
 
 func TestNestedClientSimulationHasIndependentPaneLifecycle(t *testing.T) {

@@ -82,13 +82,16 @@ func TestClearCompletedKeepsChatPersistentRunningAndSubagent(t *testing.T) {
 	manager.Add(Pane{ID: "sub", Tool: "subagent", Kind: "subagent"})
 	manager.Complete("sub", "done", false, nil)
 	manager.AddPersistent(Pane{ID: "todo", Tool: "todo", Kind: "todo", Content: "tasks"})
-	manager.Queue = append(manager.Queue, PaneRequest{Pane: Pane{ID: "queued", Tool: "read_file", Kind: "code", Status: PaneRunning}})
+	manager.Queue = append(manager.Queue,
+		PaneRequest{Pane: Pane{ID: "queued", Tool: "read_file", Kind: "code", Status: PaneCompleted}},
+		PaneRequest{Pane: Pane{ID: "queued-running", Tool: "terminal", Kind: "terminal", Status: PaneRunning}},
+	)
 
 	removed := manager.ClearCompleted()
 	if len(removed) != 1 || removed[0] != "done" {
 		t.Fatalf("removed panes = %v, want only done", removed)
 	}
-	for _, id := range []layout.ID{ChatPaneID, "bg", "sub", "todo"} {
+	for _, id := range []layout.ID{ChatPaneID, "bg", "sub", "todo", "queued-running"} {
 		if manager.Panes[id] == nil {
 			t.Fatalf("pane %q was removed", id)
 		}
@@ -98,7 +101,7 @@ func TestClearCompletedKeepsChatPersistentRunningAndSubagent(t *testing.T) {
 	}
 	for _, request := range manager.Queue {
 		if request.Pane.ID == "queued" {
-			t.Fatal("queued ordinary pane survived the new turn")
+			t.Fatal("queued completed pane survived the new turn")
 		}
 	}
 	if !manager.Tree.Contains(ChatPaneID, manager.Width, manager.Height) {

@@ -8,6 +8,7 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 - Milestone 10A: install and first-run setup as documented in README.
 - Documented 10B foundations: credential-file loading, trusted DDGS discovery, restored-session rendering, dynamic BSP layout and chat anchoring, pane lifecycle cleanup, rendering fixes, interactive permission controls, activity indicator, and session/model/provider/settings commands.
 - Milestone 10B tasks 1, 2 and 5 are implemented. Task 1 preserves combined command output and exit status; task 2 covers credential loading/trusted DDGS discovery; task 5 filters destinations to absolute HTTP(S) URLs.
+- Live automatic compaction was verified: approximately 400k characters of context were reduced to 40k characters (about a 90% reduction), and the TUI context usage indicator refreshed from the compacted context.
 
 ## Partially implemented
 
@@ -25,6 +26,7 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 
 ## Planned features
 
+- Milestone 10D: responsive pane limits for nested subagent clients, so child pane capacity and layout adapt to the terminal and pane size.
 - `/goal` command — behavior TBD.
 
 
@@ -42,3 +44,4 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 - The status bar no longer repeats the lowercase activity state. Useful notifications and errors remain visible; internal activity state tracking and spinner timing are retained. UI styling and activity-indicator work is complete; full verification is run with `GIT_PAGER=cat bash verify.sh`.
 
 - Milestone 10B task 7 is implemented: provider-exposed reasoning deltas and summaries render chronologically as independent muted blocks; only explicitly exposed reasoning is displayed, blocks expand during streaming, collapse with measured-duration headings, toggle by clicking, and reasoning stays excluded from model context. Persisted `reasoning_block` records restore with their complete content, duration and chronological position, and persisted records are the authoritative display history so startup and session switching no longer duplicate chat. Reasoning is finalized and persisted before later assistant text or tool calls and on cancellation, failure and interrupted streams. Streaming no longer re-renders the whole chat at a fixed width, and viewport anchoring uses the real pane width while preserving visible content. Regression coverage includes actual session restoration, multiple reasoning blocks interleaved with assistant text, duplicate prevention, failure/cancellation persistence, rendering width and scroll anchoring; providers with no exposed reasoning continue unchanged.
+- A new user turn now clears completed and failed tool panes and discards queued completed or failed panes while preserving running tools, subagent clients, the chat pane and persistent todo panes; queued user messages defer that cleanup until their turn actually starts. The status bar shows cached estimated token usage against the configured context window (`context 67k/200k tokens (34%)`), colored yellow above 75% and red above 90%, and the cache invalidates on snapshot and compaction changes. Regression tests cover pane cleanup, queued-turn timing, cache reuse, compaction invalidation and warning thresholds.

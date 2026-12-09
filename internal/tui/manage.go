@@ -304,7 +304,7 @@ func (m *Model) rebindRuntime(rt *sessions.Runtime) {
 	}
 	m.runtime = rt
 	m.panes = NewPaneManager(m.width, max(1, m.height-7))
-	m.snapshot = append([]agent.Message(nil), rt.Agent.History...)
+	m.setSnapshot(rt.Agent.History)
 	m.restoreChatBlocks(rt)
 	if pane := m.panes.Panes[ChatPaneID]; len(pane.Blocks) > 0 {
 		pane.Scroll = -1

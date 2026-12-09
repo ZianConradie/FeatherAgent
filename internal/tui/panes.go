@@ -221,8 +221,8 @@ func (m *PaneManager) Append(id layout.ID, content string) {
 
 // ClearCompleted removes ordinary panes left over from a previous turn while
 // preserving the chat pane, persistent panes (todos and clarifications),
-// subagent clients and panes that are still running. Queued panes that never
-// started are dropped too; active background work is left untouched.
+// subagent clients and panes that are still running. Queued completed or
+// failed panes are dropped; queued running work keeps waiting for a slot.
 func (m *PaneManager) ClearCompleted() []layout.ID {
 	var removed []layout.ID
 	for id, pane := range m.Panes {
@@ -233,11 +233,9 @@ func (m *PaneManager) ClearCompleted() []layout.ID {
 		removed = append(removed, id)
 	}
 	if len(m.Queue) > 0 {
-		// Queued ordinary panes never started and belong to the turn being
-		// closed out. Subagent clients and persistent panes keep waiting.
 		kept := m.Queue[:0]
 		for _, request := range m.Queue {
-			if request.Pane.Persistent || request.Pane.Kind == "subagent" {
+			if request.Pane.Persistent || request.Pane.Kind == "subagent" || request.Pane.Status == PaneRunning {
 				kept = append(kept, request)
 			}
 		}

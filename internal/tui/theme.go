@@ -34,6 +34,11 @@ var (
 	diffContextStyle = lipgloss.NewStyle().Foreground(lipgloss.Color(paneTextColor))
 	lineNumberStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color(paneMutedColor))
 	statusStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color(paneCyanColor))
+
+	// Context usage keeps the default status color until it passes 75% of the
+	// configured window, then warns in yellow and turns red past 90%.
+	contextUsageWarningStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("#FACC15"))
+	contextUsageCriticalStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#F87171"))
 )
 
 // Agent status indicator styles: each state is color-coded and the label is
