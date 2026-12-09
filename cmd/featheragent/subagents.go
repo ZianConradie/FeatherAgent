@@ -111,7 +111,7 @@ func buildSubagentManager(cfg config.Config, workDir, sessionID string, interact
 				terminalTool.TokenCount = counter.CountText
 			}
 		}
-		todo, err := tools.NewTodoToolFor(workDir, sessionID+"-"+id)
+		todo, err := tools.NewTodoToolFor(workDir, manager.SessionID()+"-"+id)
 		if err != nil {
 			return subagents.WorkerDeps{}, err
 		}
@@ -136,7 +136,7 @@ func buildSubagentManager(cfg config.Config, workDir, sessionID string, interact
 			}
 		}
 		if store != nil {
-			if err := registry.Register(&tools.SessionSearchTool{Store: store, CurrentSession: sessionID, ProjectDir: workDir}); err != nil {
+			if err := registry.Register(&tools.SessionSearchTool{Store: store, CurrentSession: manager.SessionID(), ProjectDir: workDir}); err != nil {
 				return subagents.WorkerDeps{}, err
 			}
 		}

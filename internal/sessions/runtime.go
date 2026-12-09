@@ -31,6 +31,19 @@ func Resume(store *Store, id string, runtime agent.Runtime) (*Runtime, error) {
 		return nil, err
 	}
 	runtime.History = session.Messages
+	// Session-scoped tools that own durable sidecar state are rebound here so
+	// every resume path restores only this session's state.
+	if runtime.Registry != nil {
+		if binder, ok := runtime.Registry.Get("todo"); ok {
+			if scoped, ok := binder.(interface {
+				BindSession(workDir, owner string, persisted []byte) error
+			}); ok {
+				if err := scoped.BindSession(session.Metadata.WorkingDir, session.Metadata.ID, LatestTodo(session.Records)); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
 	return &Runtime{Agent: runtime, Store: store, Session: session.Metadata}, nil
 }
 

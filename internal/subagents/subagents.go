@@ -137,7 +137,16 @@ func NewManager(options Options) *Manager {
 }
 
 func (m *Manager) Context() context.Context { return m.ctx }
-func (m *Manager) SessionID() string        { return m.sessionID }
+func (m *Manager) SessionID() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sessionID
+}
+func (m *Manager) SetSessionID(sessionID string) {
+	m.mu.Lock()
+	m.sessionID = sessionID
+	m.mu.Unlock()
+}
 func (m *Manager) SetPersist(persist func(PersistedEvent) error) {
 	m.mu.Lock()
 	m.persist = persist

@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/featheragent/featheragent/internal/interaction"
+	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/tui/layout"
 )
@@ -54,6 +55,32 @@ func (m *Model) restoreTodo() {
 		return
 	}
 	m.renderTodo(snapshot.Snapshot())
+}
+
+// bindTodoSession points the todo tool at the runtime's session owner before
+// any restoration. The durable todo_updated record is the fallback for older
+// sessions that predate owner-scoped sidecar files.
+func (m *Model) bindTodoSession(rt *sessions.Runtime) error {
+	if rt == nil || rt.Agent.Registry == nil {
+		return nil
+	}
+	tool, ok := rt.Agent.Registry.Get("todo")
+	if !ok {
+		return nil
+	}
+	binder, ok := tool.(interface {
+		BindSession(workDir, owner string, persisted []byte) error
+	})
+	if !ok {
+		return nil
+	}
+	var persisted []byte
+	if rt.Store != nil {
+		if session, err := rt.Store.Load(rt.Session.ID); err == nil {
+			persisted = sessions.LatestTodo(session.Records)
+		}
+	}
+	return binder.BindSession(m.workingDir(), rt.Session.ID, persisted)
 }
 
 func (m *Model) applyTodo(data json.RawMessage) {

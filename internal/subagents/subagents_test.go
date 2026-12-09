@@ -318,6 +318,10 @@ func TestParallelWorkersShareBudgetWithoutIndependentReset(t *testing.T) {
 
 func TestTodoOwnershipUsesIndependentFiles(t *testing.T) {
 	root := t.TempDir()
+	parent, err := tools.NewTodoToolFor(root, "session-a")
+	if err != nil {
+		t.Fatal(err)
+	}
 	one, err := tools.NewTodoToolFor(root, "session-a-agent-1")
 	if err != nil {
 		t.Fatal(err)
@@ -326,13 +330,16 @@ func TestTodoOwnershipUsesIndependentFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if one.Path == two.Path {
-		t.Fatalf("todo paths are shared: %s", one.Path)
+	if one.Path == two.Path || parent.Path == one.Path || parent.Path == two.Path {
+		t.Fatalf("todo paths are shared: parent=%s one=%s two=%s", parent.Path, one.Path, two.Path)
 	}
 	if _, err := one.Execute(context.Background(), json.RawMessage(`{"todos":[{"content":"one","status":"pending"}]}`)); err != nil {
 		t.Fatal(err)
 	}
 	if got := two.Snapshot(); len(got.Items) != 0 {
 		t.Fatalf("second agent saw another agent's todo: %+v", got)
+	}
+	if got := parent.Snapshot(); len(got.Items) != 0 {
+		t.Fatalf("parent saw a subagent's todo: %+v", got)
 	}
 }

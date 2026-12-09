@@ -82,6 +82,66 @@ func TestResumeRestoresMessagesForNextRuntimeTurn(t *testing.T) {
 	}
 }
 
+func TestResumeRebindsSessionScopedTodoState(t *testing.T) {
+	store := NewStore(t.TempDir())
+	workDir := t.TempDir()
+	first, err := store.Create(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.Create(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte(`{"revision":2,"items":[]}`)
+	if err := store.Append(first.ID, Record{Type: "todo_updated", Content: string(payload)}); err != nil {
+		t.Fatal(err)
+	}
+	binder := &todoBinderTool{}
+	registry, err := agent.NewRegistry(binder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resume(store, first.ID, agent.Runtime{Registry: registry}); err != nil {
+		t.Fatal(err)
+	}
+	if binder.owner != first.ID || binder.workDir != workDir || string(binder.persisted) != string(payload) {
+		t.Fatalf("first bind = owner %q workDir %q persisted %q", binder.owner, binder.workDir, binder.persisted)
+	}
+	binder = &todoBinderTool{}
+	registry, err = agent.NewRegistry(binder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resume(store, second.ID, agent.Runtime{Registry: registry}); err != nil {
+		t.Fatal(err)
+	}
+	if binder.owner != second.ID || len(binder.persisted) != 0 {
+		t.Fatalf("second bind leaked state: owner %q persisted %q", binder.owner, binder.persisted)
+	}
+}
+
+type todoBinderTool struct {
+	workDir   string
+	owner     string
+	persisted []byte
+}
+
+func (t *todoBinderTool) Spec() agent.ToolSpec {
+	return agent.ToolSpec{Name: "todo", Description: "test binder", Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+
+func (t *todoBinderTool) Execute(context.Context, json.RawMessage) (string, error) {
+	return "", nil
+}
+
+func (t *todoBinderTool) BindSession(workDir, owner string, persisted []byte) error {
+	t.workDir = workDir
+	t.owner = owner
+	t.persisted = append([]byte(nil), persisted...)
+	return nil
+}
+
 func TestReasoningPersistedOnceOutsideModelMessages(t *testing.T) {
 	store := NewStore(t.TempDir())
 	meta, err := store.Create(t.TempDir())
@@ -212,6 +272,7 @@ func TestReasoningPersistedWhenStreamIsCancelled(t *testing.T) {
 	}
 	rt := &Runtime{Agent: agent.Runtime{Provider: cancelReasoningProvider{}}, Store: store, Session: meta}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	events, results := rt.Run(ctx, "question")
 	for event := range events {
 		if event.Type == agent.EventReasoningDelta {

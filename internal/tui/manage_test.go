@@ -2,6 +2,7 @@ package tui
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/skills"
 	"github.com/featheragent/featheragent/internal/subagents"
+	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/usage"
 )
 
@@ -134,6 +136,186 @@ func TestOpenSessionsOverlayShowsEmptyWhenNoSessions(t *testing.T) {
 	}
 }
 
+func TestSessionSwitchingBlockedDuringActiveTurn(t *testing.T) {
+	t.Chdir(t.TempDir())
+	store := sessions.NewStore(t.TempDir())
+	workDir := t.TempDir()
+	first, err := store.Create(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	todo, err := tools.NewTodoToolFor(workDir, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := agent.NewRegistry(todo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := subagents.NewManager(subagents.Options{SessionID: first.ID})
+	rt := &sessions.Runtime{Agent: agent.Runtime{Model: "mock", Registry: registry}, Store: store, Session: first, Subagents: manager}
+	model := New(rt)
+	model.turnActive = true
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	todoPath := todo.Path
+
+	model.startNewSession()
+	if model.runtime != rt || model.runtime.Session.ID != first.ID {
+		t.Fatalf("blocked /new rebound the runtime: %+v", model.runtime.Session)
+	}
+	if !strings.Contains(model.status, "blocked") || !strings.Contains(model.status, "turn") {
+		t.Fatalf("blocked /new status = %q", model.status)
+	}
+	if todo.Path != todoPath {
+		t.Fatalf("blocked /new rebound todo ownership: %s -> %s", todoPath, todo.Path)
+	}
+	if manager.SessionID() != first.ID {
+		t.Fatalf("blocked /new rebound subagent session: %q", manager.SessionID())
+	}
+	metas, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(metas) != 2 {
+		t.Fatalf("blocked /new created a session record: %d sessions", len(metas))
+	}
+
+	model.resumeSession(second.ID)
+	if model.runtime != rt || model.runtime.Session.ID != first.ID {
+		t.Fatalf("blocked resume rebound the runtime: %+v", model.runtime.Session)
+	}
+	if !strings.Contains(model.status, "blocked") {
+		t.Fatalf("blocked resume status = %q", model.status)
+	}
+	if todo.Path != todoPath || manager.SessionID() != first.ID {
+		t.Fatalf("blocked resume rebind: todo=%s subagent session=%q", todo.Path, manager.SessionID())
+	}
+	if now, err := os.Getwd(); err != nil || now != cwd {
+		t.Fatalf("blocked resume changed working directory: %q -> %q (%v)", cwd, now, err)
+	}
+}
+
+func TestSessionSwitchingBlockedWhileSubagentsActive(t *testing.T) {
+	t.Chdir(t.TempDir())
+	store := sessions.NewStore(t.TempDir())
+	first, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := subagents.NewManager(subagents.Options{
+		Profiles:      map[string]subagents.Profile{"worker": {Description: "worker"}},
+		MaxConcurrent: 1,
+		SessionID:     first.ID,
+		Factory: func(subagents.Profile, string) (subagents.WorkerDeps, error) {
+			return subagents.WorkerDeps{Runtime: agent.Runtime{Provider: blockingProvider{}}}, nil
+		},
+	})
+	t.Cleanup(func() { _ = manager.Close() })
+	rt := &sessions.Runtime{Agent: agent.Runtime{Model: "mock"}, Store: store, Session: first, Subagents: manager}
+	model := New(rt)
+	worker, err := manager.Delegate("worker", "blocked switch task", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(worker.Cancel)
+	if manager.Active() != 1 {
+		t.Fatalf("active subagents = %d, want 1", manager.Active())
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	model.startNewSession()
+	if model.runtime != rt || model.runtime.Session.ID != first.ID {
+		t.Fatalf("blocked /new rebound the runtime: %+v", model.runtime.Session)
+	}
+	if !strings.Contains(model.status, "blocked") || !strings.Contains(model.status, "subagent") {
+		t.Fatalf("blocked /new status = %q", model.status)
+	}
+	metas, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(metas) != 2 {
+		t.Fatalf("blocked /new created a session record: %d sessions", len(metas))
+	}
+
+	model.resumeSession(second.ID)
+	if model.runtime != rt || model.runtime.Session.ID != first.ID {
+		t.Fatalf("blocked resume rebound the runtime: %+v", model.runtime.Session)
+	}
+	if !strings.Contains(model.status, "blocked") {
+		t.Fatalf("blocked resume status = %q", model.status)
+	}
+	if manager.SessionID() != first.ID {
+		t.Fatalf("blocked resume rebound subagent session: %q", manager.SessionID())
+	}
+	if now, err := os.Getwd(); err != nil || now != cwd {
+		t.Fatalf("blocked resume changed working directory: %q -> %q (%v)", cwd, now, err)
+	}
+}
+
+func TestSessionSwitchingAllowedWhenIdle(t *testing.T) {
+	store := sessions.NewStore(t.TempDir())
+	workDir := t.TempDir()
+	first, err := store.Create(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.Create(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	todo, err := tools.NewTodoToolFor(workDir, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := agent.NewRegistry(todo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := subagents.NewManager(subagents.Options{SessionID: first.ID})
+	rt := &sessions.Runtime{Agent: agent.Runtime{Model: "mock", Registry: registry}, Store: store, Session: first, Subagents: manager}
+	model := New(rt)
+
+	model.startNewSession()
+	if model.runtime == rt || model.runtime.Session.ID == first.ID {
+		t.Fatal("/new did not create and bind a new session")
+	}
+	if model.status != "ready" {
+		t.Fatalf("/new status = %q", model.status)
+	}
+	if manager.SessionID() != model.runtime.Session.ID {
+		t.Fatalf("/new subagent session = %q, want %q", manager.SessionID(), model.runtime.Session.ID)
+	}
+	if todo.Path != filepath.Join(workDir, ".featheragent", "todos", model.runtime.Session.ID+".json") {
+		t.Fatalf("/new todo ownership = %q", todo.Path)
+	}
+
+	model.resumeSession(second.ID)
+	if model.runtime.Session.ID != second.ID {
+		t.Fatalf("resume session = %q, want %q", model.runtime.Session.ID, second.ID)
+	}
+	if model.status != "ready" {
+		t.Fatalf("resume status = %q", model.status)
+	}
+	if manager.SessionID() != second.ID {
+		t.Fatalf("resume subagent session = %q, want %q", manager.SessionID(), second.ID)
+	}
+}
+
 func TestStartNewSessionCopiesRuntimeBindings(t *testing.T) {
 	store := sessions.NewStore(t.TempDir())
 	model := New(nil)
@@ -206,4 +388,32 @@ func TestSessionsOverlayLinesHighlightsSelectedRow(t *testing.T) {
 
 func containsHighlightedLine(line, expected string) bool {
 	return strings.Contains(line, expected)
+}
+
+func TestRebindRuntimeScopesSubagentsToTheSelectedSession(t *testing.T) {
+	workDir := t.TempDir()
+	store := sessions.NewStore(t.TempDir())
+	firstMeta, err := store.Create(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondMeta, err := store.Create(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := subagents.NewManager(subagents.Options{SessionID: firstMeta.ID})
+	first := &sessions.Runtime{Agent: agent.Runtime{Model: "mock"}, Store: store, Session: firstMeta, Subagents: manager}
+	model := New(first)
+	if manager.SessionID() != firstMeta.ID {
+		t.Fatalf("initial subagent session = %q", manager.SessionID())
+	}
+	second, err := sessions.Resume(store, secondMeta.ID, first.Agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Subagents = manager
+	model.rebindRuntime(second)
+	if manager.SessionID() != secondMeta.ID {
+		t.Fatalf("switched subagent session = %q, want %q", manager.SessionID(), secondMeta.ID)
+	}
 }

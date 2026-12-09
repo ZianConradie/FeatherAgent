@@ -125,7 +125,11 @@ func New(runtime *sessions.Runtime) *Model {
 		if manager, ok := runtime.Subagents.(*subagents.Manager); ok {
 			model.subagents = manager
 		}
-		model.restoreTodo()
+		if err := model.bindTodoSession(runtime); err != nil {
+			model.status = "todo restore failed: " + err.Error()
+		} else {
+			model.restoreTodo()
+		}
 	}
 	return model
 }

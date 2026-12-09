@@ -64,6 +64,78 @@ func TestTodoReplaceMergePersistAndRecover(t *testing.T) {
 	}
 }
 
+func TestTodoSessionsInSameDirectoryAreIsolatedAndRestored(t *testing.T) {
+	root := t.TempDir()
+	one, err := NewTodoToolFor(root, "session-one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := NewTodoToolFor(root, "session-two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.Path == two.Path {
+		t.Fatalf("session todo paths are shared: %s", one.Path)
+	}
+	if one.Path == filepath.Join(root, ".featheragent", "todos.json") {
+		t.Fatalf("session todo fell back to the shared legacy file: %s", one.Path)
+	}
+	if _, err := one.Execute(context.Background(), json.RawMessage(`{"todos":[{"id":"a","content":"only one","status":"in_progress"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := two.Snapshot(); len(got.Items) != 0 {
+		t.Fatalf("second session saw first session's todo: %+v", got)
+	}
+	reloaded, err := NewTodoToolFor(root, "session-one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(); len(got.Items) != 1 || got.Items[0].Content != "only one" {
+		t.Fatalf("session todo was not restored: %+v", got)
+	}
+	if got, err := two.Execute(context.Background(), json.RawMessage(`{}`)); err != nil || !strings.Contains(got, "completed: 0/0") {
+		t.Fatalf("second session todo changed: %q, %v", got, err)
+	}
+}
+
+func TestTodoBindSessionRecoversSessionRecordFallback(t *testing.T) {
+	root := t.TempDir()
+	persisted, err := json.Marshal(TodoState{Revision: 4, Items: []TodoItem{
+		{ID: "old", Content: "recovered task", Status: TodoPending},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool, err := NewTodoToolFor(root, "legacy-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tool.BindSession(root, "legacy-session", persisted); err != nil {
+		t.Fatal(err)
+	}
+	if got := tool.Snapshot(); got.Revision != 4 || len(got.Items) != 1 || got.Items[0].Content != "recovered task" {
+		t.Fatalf("record fallback state = %+v", got)
+	}
+	reloaded, err := NewTodoToolFor(root, "legacy-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(); got.Revision != 4 || len(got.Items) != 1 {
+		t.Fatalf("record fallback was not persisted: %+v", got)
+	}
+	// An older record must never overwrite the owner file.
+	older, err := json.Marshal(TodoState{Revision: 2, Items: []TodoItem{{ID: "stale", Content: "stale", Status: TodoPending}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.BindSession(root, "legacy-session", older); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(); got.Revision != 4 || got.Items[0].Content != "recovered task" {
+		t.Fatalf("older record overwrote owner state: %+v", got)
+	}
+}
+
 func TestTodoValidationAndMalformedRecovery(t *testing.T) {
 	root := t.TempDir()
 	tool, err := NewTodoTool(root)

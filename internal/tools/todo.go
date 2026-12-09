@@ -48,18 +48,77 @@ type TodoTool struct {
 var todoID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
 func NewTodoTool(workDir string) (*TodoTool, error) {
-	return newTodoTool(workDir, filepath.Join(".featheragent", "todos.json"))
+	tool := &TodoTool{}
+	if err := tool.BindSession(workDir, "", nil); err != nil {
+		return nil, err
+	}
+	return tool, nil
 }
 
 // NewTodoToolFor opens the checklist owned by one independent session or
 // agent. Owners are reduced to a safe filename so nested agents cannot escape
 // the project todo directory.
 func NewTodoToolFor(workDir, owner string) (*TodoTool, error) {
-	owner = todoOwner(owner)
-	if owner == "" {
-		return NewTodoTool(workDir)
+	tool := &TodoTool{}
+	if err := tool.BindSession(workDir, owner, nil); err != nil {
+		return nil, err
 	}
-	return newTodoTool(workDir, filepath.Join(".featheragent", "todos", owner+".json"))
+	return tool, nil
+}
+
+// BindSession points the tool at one session/agent owner and loads that
+// owner's checklist. persisted is an optional todo_updated payload from the
+// session record; it is used only when it is newer than the owner file, which
+// also recovers older sessions that predate owner-scoped sidecars.
+func (t *TodoTool) BindSession(workDir, owner string, persisted []byte) error {
+	abs, err := filepath.Abs(workDir)
+	if err != nil {
+		return err
+	}
+	relative := filepath.Join(".featheragent", "todos.json")
+	if scoped := todoOwner(owner); scoped != "" {
+		relative = filepath.Join(".featheragent", "todos", scoped+".json")
+	}
+	path := filepath.Join(abs, relative)
+	state, err := loadTodoState(path)
+	if err != nil {
+		return err
+	}
+	restored := false
+	if len(persisted) > 0 {
+		var candidate TodoState
+		if err := json.Unmarshal(persisted, &candidate); err == nil && validateTodoState(candidate) == nil && candidate.Revision > state.Revision {
+			state = candidate
+			restored = true
+		}
+	}
+	t.mu.Lock()
+	t.WorkDir = abs
+	t.Path = path
+	t.state = state
+	if restored {
+		err = t.persistLocked(state)
+	}
+	t.mu.Unlock()
+	return err
+}
+
+func loadTodoState(path string) (TodoState, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return TodoState{}, nil
+	}
+	if err != nil {
+		return TodoState{}, err
+	}
+	var state TodoState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return TodoState{}, fmt.Errorf("decode todo state: %w", err)
+	}
+	if err := validateTodoState(state); err != nil {
+		return TodoState{}, err
+	}
+	return state, nil
 }
 
 func todoOwner(owner string) string {
@@ -73,28 +132,6 @@ func todoOwner(owner string) string {
 		}
 	}
 	return strings.Trim(out.String(), "-")
-}
-
-func newTodoTool(workDir, relative string) (*TodoTool, error) {
-	abs, err := filepath.Abs(workDir)
-	if err != nil {
-		return nil, err
-	}
-	tool := &TodoTool{WorkDir: abs, Path: filepath.Join(abs, relative)}
-	data, err := os.ReadFile(tool.Path)
-	if errors.Is(err, os.ErrNotExist) {
-		return tool, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(data, &tool.state); err != nil {
-		return nil, fmt.Errorf("decode todo state: %w", err)
-	}
-	if err := validateTodoState(tool.state); err != nil {
-		return nil, err
-	}
-	return tool, nil
 }
 
 func (t *TodoTool) Spec() agent.ToolSpec {

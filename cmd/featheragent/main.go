@@ -297,7 +297,7 @@ func resolveArgs(args []string) (workingDir, input string) {
 	return "", strings.TrimSpace(strings.Join(args, " "))
 }
 
-func mockRuntime(workingDir, sessionID string, interactive bool, tracker *usage.Tracker, counter *tokens.Counter, skillManager *skills.Manager, clarifications *interaction.Broker) (agent.Runtime, error) {
+func mockRuntime(workingDir, sessionID string, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter, skillManager *skills.Manager, clarifications *interaction.Broker) (agent.Runtime, error) {
 	registry, filesystem, manager, err := tools.NewSystemRegistry(workingDir)
 	if err != nil {
 		return agent.Runtime{}, err
@@ -324,7 +324,7 @@ func mockRuntime(workingDir, sessionID string, interactive bool, tracker *usage.
 		}
 		return permissionsManager.Broker().Approve(ctx, permissions.ApprovalInfo{ToolName: "skill", Arguments: string(request.Arguments), Reason: "persistent skill changes always require explicit approval"})
 	}
-	todo, err := tools.NewTodoToolFor(workingDir, sessionID)
+	todo, err := openSessionTodo(store, workingDir, sessionID)
 	if err != nil {
 		return agent.Runtime{}, err
 	}
@@ -344,6 +344,28 @@ func mockRuntime(workingDir, sessionID string, interactive bool, tracker *usage.
 	// The mock provider runs a fixed, harmless script; bypass mode keeps the
 	// deterministic CLI demo working without an approval surface.
 	return agent.Runtime{Provider: provider, SideProvider: side, Registry: registry, Model: "mock", Authorizer: permissionsManager, Tokens: counter, Usage: tracker, Close: manager.Close}, nil
+}
+
+// openSessionTodo binds the checklist to one session ID and recovers the
+// latest todo_updated record when an older session has no owner-scoped file.
+func openSessionTodo(store *sessions.Store, workingDir, sessionID string) (*tools.TodoTool, error) {
+	todo, err := tools.NewTodoToolFor(workingDir, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if store == nil {
+		return todo, nil
+	}
+	session, err := store.Load(sessionID)
+	if err != nil {
+		return todo, nil
+	}
+	if persisted := sessions.LatestTodo(session.Records); len(persisted) > 0 {
+		if err := todo.BindSession(workingDir, sessionID, persisted); err != nil {
+			return nil, err
+		}
+	}
+	return todo, nil
 }
 
 func loadRuntime(workingDir, sessionID string, live, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter) (agent.Runtime, *skills.Manager, *interaction.Broker, *subagents.Manager, error) {
@@ -448,10 +470,14 @@ func loadRuntime(workingDir, sessionID string, live, interactive bool, store *se
 			}
 			return permissionsManager.Broker().Approve(ctx, permissions.ApprovalInfo{ToolName: "skill", Arguments: string(request.Arguments), Reason: "persistent skill changes always require explicit approval"})
 		}
+		todo, err := openSessionTodo(store, workingDir, sessionID)
+		if err != nil {
+			return agent.Runtime{}, nil, nil, nil, err
+		}
 		if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 			FS: filesystem, WorkDir: workingDir, Skills: skillManager, Clarifications: clarifications,
 			Searcher: searcher, Fetcher: web.NewSafeFetcher(), Extractor: searcher,
-			ApproveSkill: approveSkill, CacheTTL: cfg.WebCacheTTL(),
+			ApproveSkill: approveSkill, CacheTTL: cfg.WebCacheTTL(), Todo: todo,
 		}); err != nil {
 			return agent.Runtime{}, nil, nil, nil, err
 		}
@@ -487,7 +513,7 @@ func loadRuntime(workingDir, sessionID string, live, interactive bool, store *se
 			}
 		}
 	} else {
-		runtime, err = mockRuntime(workingDir, sessionID, interactive, tracker, counter, skillManager, clarifications)
+		runtime, err = mockRuntime(workingDir, sessionID, interactive, store, tracker, counter, skillManager, clarifications)
 		if err != nil {
 			return agent.Runtime{}, nil, nil, nil, err
 		}

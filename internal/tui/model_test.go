@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/tui/layout"
 )
 
@@ -961,5 +964,93 @@ func TestRebindRuntimeReplacesChatWithoutDuplicatingHistory(t *testing.T) {
 	}
 	if p.Content != "" {
 		t.Fatalf("restored chat rendered eagerly: %q", p.Content)
+	}
+}
+
+func TestTodoIsolationAcrossSessionsSwitchingRestorationAndNewSessions(t *testing.T) {
+	workDir := t.TempDir()
+	store := sessions.NewStore(t.TempDir())
+	firstMeta, err := store.Create(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondMeta, err := store.Create(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	todo, err := tools.NewTodoToolFor(workDir, firstMeta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := agent.NewRegistry(todo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := &sessions.Runtime{Agent: agent.Runtime{Registry: registry}, Store: store, Session: firstMeta}
+	writeTodo := func(raw string) {
+		t.Helper()
+		if _, err := todo.Execute(context.Background(), json.RawMessage(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTodo(`{"todos":[{"id":"a","content":"alpha task","status":"in_progress"}]}`)
+
+	model := New(first)
+	model.width, model.height = 100, 30
+	pane := model.panes.Panes[todoPaneID]
+	if pane == nil || !strings.Contains(pane.Content, "alpha task") {
+		t.Fatalf("first session todo pane = %+v", pane)
+	}
+
+	second, err := sessions.Resume(store, secondMeta.ID, first.Agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.rebindRuntime(second)
+	if model.panes.Panes[todoPaneID] != nil {
+		t.Fatal("new session inherited the previous session's todo pane")
+	}
+	writeTodo(`{"todos":[{"id":"b","content":"beta task","status":"pending"}]}`)
+	model.restoreTodo()
+	pane = model.panes.Panes[todoPaneID]
+	if pane == nil || !strings.Contains(pane.Content, "beta task") || strings.Contains(pane.Content, "alpha task") {
+		t.Fatalf("second session todo pane = %+v", pane)
+	}
+
+	firstAgain, err := sessions.Resume(store, firstMeta.ID, first.Agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.rebindRuntime(firstAgain)
+	pane = model.panes.Panes[todoPaneID]
+	if pane == nil || !strings.Contains(pane.Content, "alpha task") || strings.Contains(pane.Content, "beta task") {
+		t.Fatalf("restored first session todo pane = %+v", pane)
+	}
+
+	previousID := model.runtime.Session.ID
+	model.startNewSession()
+	if model.runtime.Session.ID == previousID {
+		t.Fatal("startNewSession kept the previous session ID")
+	}
+	if model.panes.Panes[todoPaneID] != nil {
+		t.Fatal("newly created session inherited a todo pane")
+	}
+
+	legacyMeta, err := store.Create(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted := `{"revision":3,"items":[{"id":"r","content":"record task","status":"pending"}]}`
+	if err := store.Append(legacyMeta.ID, sessions.Record{Type: "todo_updated", Content: persisted}); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := sessions.Resume(store, legacyMeta.ID, model.runtime.Agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.rebindRuntime(legacy)
+	pane = model.panes.Panes[todoPaneID]
+	if pane == nil || !strings.Contains(pane.Content, "record task") {
+		t.Fatalf("session record todo was not restored: %+v", pane)
 	}
 }

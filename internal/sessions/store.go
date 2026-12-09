@@ -318,6 +318,18 @@ func replay(records []Record) []agent.Message {
 	return messages
 }
 
+// LatestTodo returns the payload of the most recent todo_updated record.
+// Todo state lives in an owner-scoped sidecar file, but session records remain
+// the durable fallback for sessions created before owners were session-scoped.
+func LatestTodo(records []Record) []byte {
+	for i := len(records) - 1; i >= 0; i-- {
+		if records[i].Type == "todo_updated" && len(records[i].Content) > 0 {
+			return append([]byte(nil), []byte(records[i].Content)...)
+		}
+	}
+	return nil
+}
+
 func cloneMessages(messages []agent.Message) []agent.Message {
 	out := make([]agent.Message, len(messages))
 	copy(out, messages)

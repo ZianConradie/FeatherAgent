@@ -54,9 +54,30 @@ func (m *Model) workingDir() string {
 	return ""
 }
 
+// sessionSwitchBlocked reports why switching sessions would be unsafe right
+// now. Browsing /sessions stays available; only /new and resumption are
+// gated, because both rebind todo ownership and subagent persistence.
+func (m *Model) sessionSwitchBlocked() string {
+	if m.turnActive {
+		return "session switch blocked: the current turn is still active · wait for it to finish or /cancel"
+	}
+	manager := m.subagents
+	if manager == nil && m.runtime != nil {
+		manager, _ = m.runtime.Subagents.(*subagents.Manager)
+	}
+	if manager != nil && manager.Active() > 0 {
+		return fmt.Sprintf("session switch blocked: %d subagent(s) still active · wait for them to finish or /cancel", manager.Active())
+	}
+	return ""
+}
+
 // startNewSession creates a fresh session record and rebinds the model to
 // the new runtime.
 func (m *Model) startNewSession() {
+	if blocked := m.sessionSwitchBlocked(); blocked != "" {
+		m.status = blocked
+		return
+	}
 	if m.runtime == nil {
 		m.status = "no runtime to start a new session from"
 		return
@@ -92,6 +113,10 @@ func (m *Model) startNewSession() {
 
 // resumeSession loads a stored session and rebinds the model to it.
 func (m *Model) resumeSession(id string) {
+	if blocked := m.sessionSwitchBlocked(); blocked != "" {
+		m.status = blocked
+		return
+	}
 	store := m.sessionStore()
 	if store == nil {
 		m.status = "session store is unavailable"
@@ -316,6 +341,14 @@ func (m *Model) rebindRuntime(rt *sessions.Runtime) {
 	m.skills = rt.Skills
 	if manager, ok := rt.Subagents.(*subagents.Manager); ok {
 		m.subagents = manager
+		manager.SetSessionID(rt.Session.ID)
+		if rt.Store != nil {
+			manager.SetPersist(func(event subagents.PersistedEvent) error {
+				return rt.Store.Append(rt.Session.ID, sessions.Record{
+					Type: event.Type, Content: event.Content, Output: event.Output, AgentID: event.AgentID,
+				})
+			})
+		}
 	}
 	m.turnActive = false
 	m.turnCancel = nil
@@ -323,4 +356,9 @@ func (m *Model) rebindRuntime(rt *sessions.Runtime) {
 	m.turnResult = nil
 	m.agentState = "READY"
 	m.status = "ready"
+	if err := m.bindTodoSession(rt); err != nil {
+		m.status = "todo restore failed: " + err.Error()
+	} else {
+		m.restoreTodo()
+	}
 }
