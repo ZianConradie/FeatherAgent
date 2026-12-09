@@ -37,6 +37,16 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 - Distribution installation and setup wizard: installation and first-run configuration completed in a real shell.
 - Configuration persistence and credential permissions: saved settings survived restart, and `credentials.sh` was created with `0600` permissions.
 
+## Milestone 10C — Token efficiency and benchmarking
+
+- A deterministic, local-only benchmark suite now covers ten workloads: simple conversation, source reading, edit-and-test, multi-file investigation, large terminal output, repeated reads, a ten-round coding session, subagent delegation, context compaction and dynamic MCP loading. It runs the real runtime, tools, usage tracker and lifecycle with scripted providers; no paid API credits or network calls are used. See `TOKEN_BENCHMARK.md` and `go test -run TestTokenBenchmark -v ./internal/benchmark`.
+- Static request overhead was measured separately: initial context fell from 1,451 to 1,284 local-estimated tokens (11.5%), with tool schemas reduced from 1,295 to 1,128 (12.9%) without removing tools, required fields, enums, limits or security arguments.
+- Model-facing output is now bounded while full detail remains available locally: foreground terminal output is capped at 32 KiB after RTK compression, and `process` wait/poll/log pages are capped at 32 KiB. Full spool files, TUI pane output, process ids and offset pagination remain available.
+- Repeated identical reads of unchanged file content return a short `unchanged` marker instead of another full copy when the earlier content is still in context. Changed files, different ranges, compaction invalidation and the fourth-repeat guard still return/behave as before; pane artifacts keep the full page.
+- Before/after deterministic totals: cumulative input 121,117 → 74,846 tokens (−38.2%), large-terminal workload 62,043 → 22,081 (−64.4%), peak context 60,583 → 20,788 (−65.7%), output unchanged at 581. Excluding the synthetic large-output case, cumulative input fell 59,074 → 52,765 (−10.7%). These are local tokenizer estimates, not live-provider claims.
+- Regression coverage includes unchanged-read elision and pane preservation, terminal/process bounds, fourth-read blocking, initial-context/schema budgets, determinism, auxiliary permission accounting and provider-reported usage preservation.
+- Deferred after the audit: adaptive compaction transcript budgets, subagent-specific prompt/tool profiles, and safe-case permission classification. Real-provider and external competitor measurements require the controlled methodology documented in `TOKEN_BENCHMARK.md`.
+
 ## Milestone 10B core implementation — complete
 
 - Milestone 10B tasks 1–10 core implementation is complete. Pane management/layout tests cover the total visible-pane cap including chat/todo, the queued ninth pane, eligible FIFO eviction/protection, deferred persistent panes with latest-content updates, populated-layout resizing, and chat position/area across terminal sizes. Release-specific platform and provider validation is tracked under Milestone 10E.
@@ -76,8 +86,8 @@ Release-specific verification moved out of 10B. These are not open 10B implement
 - Interactive provider and settings management.
 - Native Responses API adapter.
 - Detect progress from shell-originated filesystem changes without expensive scanning.
-- Improve descriptions and constraints for all tool schemas.
-- Token optimization and benchmarking; TUI performance work; release preparation.
+- Continue 10C follow-ups: adaptive compaction budgets, subagent prompt/tool profiles and safe-case permission classification.
+- TUI performance work and release preparation.
 - Longer term: native graphical client, macOS/Windows compatibility, additional provider adapters, custom integration pane renderers, and semantic session search/document extraction if useful.
 
 ## Implemented UI updates

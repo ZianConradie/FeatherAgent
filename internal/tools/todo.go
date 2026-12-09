@@ -135,7 +135,7 @@ func todoOwner(owner string) string {
 }
 
 func (t *TodoTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "todo", Description: "Read, replace or merge the project task list. Omit todos to read; merge updates matching IDs. Statuses: pending, in_progress, completed, cancelled.", Parameters: json.RawMessage(`{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"content":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed","cancelled"]}},"required":["content","status"]}},"merge":{"type":"boolean","default":false}}}`)}
+	return agent.ToolSpec{Name: "todo", Description: "Read, replace or merge the session task list; omit todos to read.", Parameters: json.RawMessage(`{"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"content":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed","cancelled"]}},"required":["content","status"]}},"merge":{"type":"boolean"}}}`)}
 }
 
 func (t *TodoTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {

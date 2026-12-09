@@ -17,7 +17,7 @@ import (
 type ProcessTool struct{ Manager *ProcessManager }
 
 func (t *ProcessTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "process", Description: "Inspect and control owned background terminal processes. Output is retained on disk until process-manager cleanup.", Parameters: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["list","poll","log","wait","write","submit","close","kill","handoff"]},"process_id":{"type":"string"},"data":{"type":"string"},"timeout":{"type":"integer","default":120},"offset":{"type":"integer"},"limit":{"type":"integer","default":200}},"required":["action"]}`)}
+	return agent.ToolSpec{Name: "process", Description: "Inspect and control owned background processes. Full output remains on disk.", Parameters: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["list","poll","log","wait","write","submit","close","kill","handoff"]},"process_id":{"type":"string"},"data":{"type":"string"},"timeout":{"type":"integer"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["action"]}`)}
 }
 
 func (t *ProcessTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
@@ -164,7 +164,7 @@ func (m *ProcessManager) isDone(entry *processEntry) bool {
 func (m *ProcessManager) poll(entry *processEntry) string {
 	entry.mu.Lock()
 	offset := entry.pollOffset
-	data, next, err := entry.output.ReadAt(offset, maxProcessOutput)
+	data, next, err := entry.output.ReadAt(offset, maxModelOutputBytes)
 	if err == nil {
 		entry.pollOffset = next
 	}
@@ -176,13 +176,16 @@ func (m *ProcessManager) poll(entry *processEntry) string {
 }
 
 func (m *ProcessManager) waitResult(entry *processEntry, note string) string {
-	data, _, err := entry.output.ReadAt(0, maxProcessOutput)
+	data, _, err := entry.output.ReadAt(0, maxModelOutputBytes)
 	if err != nil {
 		data = []byte("output_error: " + err.Error())
 	}
 	truncated := entry.output.Truncated()
+	modelLimited := entry.output.Size() > int64(maxModelOutputBytes)
 	result := fmt.Sprintf("process_id: %s\nstatus: %s\noutput_bytes: %d\ntruncated: %t\noutput_file: %s\n%s", entry.id, m.status(entry), entry.output.Size(), truncated, entry.output.Path(), string(data))
-	if truncated {
+	if modelLimited {
+		result += fmt.Sprintf("\n[output limited to first %d KiB; use log with offset for complete output]", maxModelOutputBytes>>10)
+	} else if truncated {
 		result += "\n[output limited to first 4 MiB; use log pages or the output_file for complete output]"
 	}
 	if note != "" {
@@ -214,8 +217,14 @@ func (m *ProcessManager) log(entry *processEntry, offset, limit int) (string, er
 	for scanner.Scan() {
 		line := scanner.Text()
 		if lineNo >= offset && len(lines) < limit && !outputLimited {
-			if selectedBytes+len(line)+1 > maxProcessOutput {
+			if selectedBytes+len(line)+1 > maxModelOutputBytes {
 				outputLimited = true
+				// Never return an empty page for one oversized line: including it
+				// advances next_offset instead of trapping the caller.
+				if len(lines) == 0 {
+					lines = append(lines, line)
+					selectedBytes += len(line) + 1
+				}
 			} else {
 				lines = append(lines, line)
 				selectedBytes += len(line) + 1

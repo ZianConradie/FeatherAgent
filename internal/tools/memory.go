@@ -17,7 +17,7 @@ import (
 type MemoryTool struct{ FS *FileSystem }
 
 func (t *MemoryTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "memory", Description: "Read, write or append project memory at .featheragent/MEMORY.md. Memory is loaded only when this tool is called.", Parameters: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["read","write","append"]},"content":{"type":"string"}},"required":["action"]}`)}
+	return agent.ToolSpec{Name: "memory", Description: "Read, write or append project memory (.featheragent/MEMORY.md); loaded only when called.", Parameters: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["read","write","append"]},"content":{"type":"string"}},"required":["action"]}`)}
 }
 
 func (t *MemoryTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {

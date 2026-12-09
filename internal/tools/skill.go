@@ -22,7 +22,7 @@ type SkillTool struct {
 }
 
 func (t *SkillTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "skill", Description: "Read an installed Agent Skill or, with explicit approval, create, update or delete a skill file. Use on-demand reference files for full instructions.", Parameters: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["read","create","update","delete"]},"name":{"type":"string"},"content":{"type":"string"},"scope":{"type":"string","enum":["global","project"]},"file":{"type":"string","default":"SKILL.md"}},"required":["action","name"]}`)}
+	return agent.ToolSpec{Name: "skill", Description: "Read or, with approval, modify an Agent Skill; load reference files on demand.", Parameters: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["read","create","update","delete"]},"name":{"type":"string"},"content":{"type":"string"},"scope":{"type":"string","enum":["global","project"]},"file":{"type":"string"}},"required":["action","name"]}`)}
 }
 
 func (t *SkillTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {

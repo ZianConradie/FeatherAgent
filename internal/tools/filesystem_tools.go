@@ -22,13 +22,13 @@ type EditFileTool struct{ FS *FileSystem }
 type WriteFileTool struct{ FS *FileSystem }
 
 func (t *ReadFileTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "read_file", Description: "Read a protected, regular UTF-8 text file with line numbers and pagination.", Parameters: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","default":1},"limit":{"type":"integer","default":500}},"required":["path"]}`)}
+	return agent.ToolSpec{Name: "read_file", Description: "Read a protected UTF-8 text file with line numbers and pagination.", Parameters: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}`)}
 }
 func (t *EditFileTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "edit_file", Description: "Replace an exact string after reading it. Ambiguous matches require replace_all.", Parameters: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","default":false}},"required":["path","old_string","new_string"]}`)}
+	return agent.ToolSpec{Name: "edit_file", Description: "Replace an exact string after reading it; ambiguous matches need replace_all.", Parameters: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old_string","new_string"]}`)}
 }
 func (t *WriteFileTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "write_file", Description: "Create or fully replace a UTF-8 text file. Read the complete existing file before replacing it.", Parameters: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}`)}
+	return agent.ToolSpec{Name: "write_file", Description: "Create or replace a UTF-8 text file. Read the existing file first.", Parameters: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}`)}
 }
 
 // ProgressKeys returns the bounded set of file paths a successful mutation targets.
@@ -180,15 +180,21 @@ func (t *ReadFileTool) ExecuteWithEvents(ctx context.Context, r json.RawMessage,
 	}
 	if end > start && displayEnd > byteStart {
 		count, _ := f.recordRead(path, hash, len(data), byteStart, displayEnd, key)
+		warning := ""
 		if count == 3 {
-			b.WriteString("Warning: same unchanged region read three times; next identical read will be blocked.\n")
+			warning = "Warning: same unchanged region read three times; next identical read will be blocked.\n"
 		}
 		if emit != nil {
-			payload, _ := json.Marshal(map[string]any{"path": path, "offset": start + 1, "next_offset": end + 1, "total_lines": total, "file_bytes": len(data), "truncated": end < total || displayEnd < byteStart+rangeSize(lines, start, end), "content": b.String()})
+			payload, _ := json.Marshal(map[string]any{"path": path, "offset": start + 1, "next_offset": end + 1, "total_lines": total, "file_bytes": len(data), "truncated": end < total || displayEnd < byteStart+rangeSize(lines, start, end), "content": b.String() + warning})
 			if !emit(agent.ToolEvent{Type: agent.EventToolArtifact, Data: payload}) {
 				return "", ctx.Err()
 			}
 		}
+		if repeat > 0 {
+			out := fmt.Sprintf("path: %s\nlines: %d\nfile_bytes: %d\noffset: %d\nnext_offset: %d\ntruncated: %t\nunchanged: true\ncontent_omitted: identical to the previous read; the earlier content remains in context\n%s", path, total, len(data), start+1, end+1, end < total || displayEnd < byteStart+rangeSize(lines, start, end), warning)
+			return out, nil
+		}
+		b.WriteString(warning)
 	} else {
 		displayEnd = byteStart
 	}

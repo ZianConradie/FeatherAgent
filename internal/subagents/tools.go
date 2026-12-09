@@ -15,7 +15,7 @@ import (
 type DelegateTool struct{ Manager *Manager }
 
 func (t *DelegateTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "delegate", Description: "Start an asynchronous, disposable subagent selected by profile description. Returns immediately with a unique agent id. The parent continues working and receives a concise completion report.", Parameters: json.RawMessage(`{"type":"object","properties":{"agent":{"type":"string","description":"configured subagent profile name"},"task":{"type":"string"},"context":{"type":"string"}},"required":["agent","task"]}`)}
+	return agent.ToolSpec{Name: "delegate", Description: "Start an asynchronous subagent by profile and task; returns an agent id and reports completion automatically.", Parameters: json.RawMessage(`{"type":"object","properties":{"agent":{"type":"string","description":"subagent profile name"},"task":{"type":"string"},"context":{"type":"string"}},"required":["agent","task"]}`)}
 }
 
 func (t *DelegateTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -62,7 +62,7 @@ type MessageTool struct {
 }
 
 func (t *MessageTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "message_agent", Description: "Queue a message for the parent or an active child. Delivery happens at the recipient's next model round and never interrupts a tool.", Parameters: json.RawMessage(`{"type":"object","properties":{"recipient":{"type":"string"},"message":{"type":"string"}},"required":["recipient","message"]}`)}
+	return agent.ToolSpec{Name: "message_agent", Description: "Queue a message for the parent or an active child; delivered at its next model round.", Parameters: json.RawMessage(`{"type":"object","properties":{"recipient":{"type":"string"},"message":{"type":"string"}},"required":["recipient","message"]}`)}
 }
 
 func (t *MessageTool) Execute(_ context.Context, raw json.RawMessage) (string, error) {

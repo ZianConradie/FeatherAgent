@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/featheragent/featheragent/internal/agent"
 )
 
 func TestFileToolsReadEditWriteBaselines(t *testing.T) {
@@ -176,6 +178,58 @@ func TestReadDedupInvalidatesOnContextGeneration(t *testing.T) {
 	}
 	if out, err := tool.Execute(context.Background(), args); err != nil || !strings.Contains(out, "one") {
 		t.Fatalf("read after invalidation = %q, %v", out, err)
+	}
+}
+
+func TestReadFileRepeatsOmitUnchangedContent(t *testing.T) {
+	root := t.TempDir()
+	fs, err := NewFileSystem(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "repeat.txt")
+	if err := os.WriteFile(path, []byte("alpha\nbeta\ngamma\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tool := &ReadFileTool{FS: fs}
+	args := json.RawMessage(`{"path":"repeat.txt"}`)
+	first, err := tool.Execute(context.Background(), args)
+	if err != nil || !strings.Contains(first, "alpha") {
+		t.Fatalf("first read = %q, %v", first, err)
+	}
+	var artifact string
+	second, err := tool.ExecuteWithEvents(context.Background(), args, func(event agent.ToolEvent) bool {
+		if event.Type == agent.EventToolArtifact {
+			var payload struct {
+				Content string `json:"content"`
+			}
+			_ = json.Unmarshal(event.Data, &payload)
+			artifact = payload.Content
+		}
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(second, "unchanged: true") || strings.Contains(second, "alpha") {
+		t.Fatalf("repeat read should omit unchanged content: %q", second)
+	}
+	if !strings.Contains(artifact, "alpha") {
+		t.Fatalf("human-facing artifact lost the file content: %q", artifact)
+	}
+	if _, err := tool.Execute(context.Background(), args); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tool.Execute(context.Background(), args); err == nil || !strings.Contains(err.Error(), "fourth identical") {
+		t.Fatalf("fourth read = %v", err)
+	}
+	// A real content change must return the new text again.
+	if err := os.WriteFile(path, []byte("changed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := tool.Execute(context.Background(), args)
+	if err != nil || !strings.Contains(changed, "changed") {
+		t.Fatalf("changed read = %q, %v", changed, err)
 	}
 }
 

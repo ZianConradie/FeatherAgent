@@ -433,11 +433,13 @@ Reactive compaction at a configurable context threshold, with manual `/compact`.
 
 #### Tool output and usage
 
-Use the RTK fork for terminal compression. Shared output management limits model-visible output, stores oversized output locally, and provides references/pagination for retrieval. Full authorized output remains inspectable in the TUI. Native tools and MCP responses need their own output limiting even when RTK cannot handle them. Do not summarize source files automatically.
+Use the RTK fork for terminal compression. Shared output management limits model-visible output, stores oversized output locally, and provides references/pagination for retrieval. Full authorized output remains inspectable in the TUI. Foreground terminal output is capped at 32 KiB model-facing after compression; `process` wait/poll/log pages use the same 32 KiB bound with offset pagination. Native tools and MCP responses need their own output limiting even when RTK cannot handle them. Repeated identical reads of unchanged file content return a short marker instead of another full copy while the prior content remains in context; changed content, different ranges and post-compaction reads return full text. Do not summarize source files automatically.
 
 `/usage` tracks provider-reported input, output, cached and reasoning tokens when available; per-model/subagent totals; estimated costs; context utilization; estimated breakdown of prompt/tool definitions/tool output/history; estimated RTK savings; and internal calls (compaction, permissions, service checks and `/btw`). Include current session, today and lifetime ranges. Use GPT-4's `cl100k_base` tokenizer (tiktoken or a compatible Go implementation) as the fallback for estimates; label estimates clearly. Pricing not available from the provider/configuration should be shown as unknown, not zero.
 
 **Implemented:** the `/usage` overlay renders current-session, today and lifetime totals, per-model rows, internal-call counts, request breakdowns and RTK token savings. Cached and reasoning tokens are subset fields and are never added again to input/output totals. The usage log is append-only and reloaded on startup; RTK savings use token-counted original/compressed output rather than byte lengths. Optional `budget.max_tokens`/`budget.max_cost_usd` limits pause the turn through the existing TUI approval broker; denial or cancellation stops the turn without discarding completed work. Unknown prices and unavailable cached/reasoning fields are labelled unknown, and unknown cost triggers budget approval instead of being treated as zero.
+
+`TOKEN_BENCHMARK.md` documents the deterministic ten-workload benchmark, static overhead survey, audit and before/after results. The suite uses scripted providers and local `cl100k_base` estimates; provider-reported usage remains authoritative when available. Run it with `go test -count=1 -run TestTokenBenchmark -v ./internal/benchmark`.
 
 ### 5. Permission modes
 

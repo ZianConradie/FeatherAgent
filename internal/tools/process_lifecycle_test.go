@@ -139,12 +139,13 @@ func TestTerminalKeepsCompleteOutputBeyondModelLimit(t *testing.T) {
 		t.Fatal("foreground process was not registered")
 	}
 	var metadata struct {
-		Truncated bool `json:"truncated"`
+		Truncated            bool `json:"truncated"`
+		ModelOutputTruncated bool `json:"model_output_truncated"`
 	}
-	if err := json.Unmarshal(completion, &metadata); err != nil || !metadata.Truncated {
+	if err := json.Unmarshal(completion, &metadata); err != nil || !metadata.Truncated || !metadata.ModelOutputTruncated {
 		t.Fatalf("completion truncation metadata = %s, %v", completion, err)
 	}
-	if !strings.Contains(out, "output (first 4 MiB") || !strings.Contains(out, "output_file: "+entry.output.Path()) {
+	if !strings.Contains(out, "output (first 32 KiB") || !strings.Contains(out, "output_file: "+entry.output.Path()) {
 		t.Fatal("terminal result lacks bounded-output guidance or retrieval path")
 	}
 	if got, want := entry.output.Size(), int64(4500003); got != want || !entry.output.Truncated() {
@@ -155,12 +156,25 @@ func TestTerminalKeepsCompleteOutputBeyondModelLimit(t *testing.T) {
 	}
 	process := &ProcessTool{Manager: manager}
 	firstPage, err := processCall(t, process, "poll", entry.id, "", 0, 0, 0)
-	if err != nil || !strings.Contains(firstPage, fmt.Sprintf("next_offset: %d", maxProcessOutput)) {
+	if err != nil || !strings.Contains(firstPage, fmt.Sprintf("next_offset: %d", maxModelOutputBytes)) {
 		t.Fatalf("first output page = %q, %v", firstPage[:min(len(firstPage), 120)], err)
 	}
-	lastPage, err := processCall(t, process, "poll", entry.id, "", 0, 0, 0)
-	if err != nil || !strings.Contains(lastPage, "END") || !strings.Contains(lastPage, "next_offset: 4500003") {
+	var lastPage string
+	for pages := 0; pages < int(entry.output.Size()/maxModelOutputBytes)+2; pages++ {
+		lastPage, err = processCall(t, process, "poll", entry.id, "", 0, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(lastPage, "END") {
+			break
+		}
+	}
+	if !strings.Contains(lastPage, "END") || !strings.Contains(lastPage, "next_offset: 4500003") {
 		t.Fatalf("last output page = %q, %v", lastPage, err)
+	}
+	waitResult, err := processCall(t, process, "wait", entry.id, "", 0, 0, 0)
+	if err != nil || len(waitResult) > maxModelOutputBytes+1000 || !strings.Contains(waitResult, "output limited to first 32 KiB") {
+		t.Fatalf("wait output was not model-bounded: len=%d err=%v", len(waitResult), err)
 	}
 	path := entry.output.Path()
 	if err := manager.Close(); err != nil {

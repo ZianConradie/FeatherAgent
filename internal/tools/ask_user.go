@@ -16,7 +16,7 @@ import (
 type AskUserTool struct{ Broker *interaction.Broker }
 
 func (t *AskUserTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "ask_user", Description: "Ask one to five clarification questions with optional choices and recommendations. Free-form answers are always accepted. Pauses until the user answers.", Parameters: json.RawMessage(`{"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"object","properties":{"question":{"type":"string"},"choices":{"type":"array","items":{"type":"string"}},"recommendation":{"type":"string"}},"required":["question"]}}},"required":["questions"]}`)}
+	return agent.ToolSpec{Name: "ask_user", Description: "Ask 1-5 clarification questions and wait for free-form answers; choices and recommendations are optional.", Parameters: json.RawMessage(`{"type":"object","properties":{"questions":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"object","properties":{"question":{"type":"string"},"choices":{"type":"array","items":{"type":"string"}},"recommendation":{"type":"string"}},"required":["question"]}}},"required":["questions"]}`)}
 }
 
 func (t *AskUserTool) Execute(ctx context.Context, raw json.RawMessage) (string, error) {

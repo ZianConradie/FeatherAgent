@@ -22,8 +22,8 @@ type SessionSearchTool struct {
 func (t *SessionSearchTool) Spec() agent.ToolSpec {
 	return agent.ToolSpec{
 		Name:        "session_search",
-		Description: "Search local session history by keyword. Scopes: current, project or global. Use around_message_id to retrieve surrounding records.",
-		Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"scope":{"type":"string","enum":["current","project","global"],"default":"project"},"limit":{"type":"integer","default":5},"session_id":{"type":"string"},"around_message_id":{"type":"string"},"window":{"type":"integer","default":5}},"required":[]}`),
+		Description: "Search local session history by keyword; use around_message_id for surrounding records.",
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"scope":{"type":"string","enum":["current","project","global"]},"limit":{"type":"integer"},"session_id":{"type":"string"},"around_message_id":{"type":"string"},"window":{"type":"integer"}},"required":[]}`),
 	}
 }
 

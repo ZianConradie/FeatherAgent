@@ -19,7 +19,10 @@ import (
 	"github.com/featheragent/featheragent/internal/rtk"
 )
 
-const maxProcessOutput = 4 << 20
+const (
+	maxProcessOutput    = 4 << 20
+	maxModelOutputBytes = 32 << 10
+)
 
 // TerminalTool only runs commands when explicitly enabled by a controlled caller.
 // PlanMode, when set, reports whether commands must run in the read-only
@@ -53,7 +56,7 @@ func (t *TerminalTool) ObserveProgressKeys(raw json.RawMessage) []string {
 }
 
 func (t *TerminalTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "terminal", Description: "Run a command in the session working directory. Use process for background sessions.", Parameters: json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","minLength":1,"description":"Complete, non-empty shell command to execute."},"timeout":{"type":"integer","default":120,"minimum":1,"maximum":86400,"description":"Timeout in seconds, NOT milliseconds."},"workdir":{"type":"string"},"pty":{"type":"boolean","default":false}},"required":["command"]}`)}
+	return agent.ToolSpec{Name: "terminal", Description: "Run a shell command in the working directory. Use process for background work.", Parameters: json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","minLength":1},"timeout":{"type":"integer","minimum":1,"maximum":86400,"description":"Seconds, not milliseconds."},"workdir":{"type":"string"},"pty":{"type":"boolean"}},"required":["command"]}`)}
 }
 
 func (t *TerminalTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
@@ -208,6 +211,11 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 			modelOutput = compression.Output
 		}
 	}
+	modelOutputTruncated := false
+	if len(modelOutput) > maxModelOutputBytes {
+		modelOutput, _ = truncateText(modelOutput, maxModelOutputBytes)
+		modelOutputTruncated = true
+	}
 	rtkOriginalTokens, rtkCompressedTokens, rtkSavedTokens := 0, 0, 0
 	if compression.Applied && t.TokenCount != nil {
 		rtkOriginalTokens = t.TokenCount(output)
@@ -226,20 +234,21 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 		}
 	}
 	payloadFields := map[string]any{
-		"process_id":           entry.id,
-		"command":              in.Command,
-		"workdir":              workdir,
-		"exit_code":            code,
-		"output":               output,
-		"duration_ms":          elapsed.Milliseconds(),
-		"truncated":            truncated,
-		"output_bytes":         spool.Size(),
-		"output_file":          spool.Path(),
-		"rtk_applied":          compression.Applied,
-		"rtk_filter":           compression.Filter,
-		"rtk_original_bytes":   compression.OriginalBytes,
-		"rtk_compressed_bytes": compression.CompressedBytes,
-		"rtk_error":            compression.Err,
+		"process_id":             entry.id,
+		"command":                in.Command,
+		"workdir":                workdir,
+		"exit_code":              code,
+		"output":                 output,
+		"duration_ms":            elapsed.Milliseconds(),
+		"truncated":              truncated,
+		"output_bytes":           spool.Size(),
+		"output_file":            spool.Path(),
+		"rtk_applied":            compression.Applied,
+		"rtk_filter":             compression.Filter,
+		"rtk_original_bytes":     compression.OriginalBytes,
+		"rtk_compressed_bytes":   compression.CompressedBytes,
+		"rtk_error":              compression.Err,
+		"model_output_truncated": modelOutputTruncated,
 	}
 	if compression.Applied && t.TokenCount != nil {
 		payloadFields["rtk_original_tokens"] = rtkOriginalTokens
@@ -270,11 +279,13 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 			result += fmt.Sprintf("rtk_original_tokens: %d\nrtk_compressed_tokens: %d\nrtk_saved_tokens: %d\n", rtkOriginalTokens, rtkCompressedTokens, rtkSavedTokens)
 		}
 	}
-	if truncated {
-		result += "output (first 4 MiB; use process log for complete output):\n"
-	}
-	if compression.Applied {
+	switch {
+	case modelOutputTruncated:
+		result += fmt.Sprintf("output (first %d KiB; full output in output_file; use process log %s for more):\n", maxModelOutputBytes>>10, entry.id)
+	case compression.Applied:
 		result += "output (RTK compressed; use process log for complete output):\n"
+	case truncated:
+		result += "output (first 4 MiB; use process log for complete output):\n"
 	}
 	result += modelOutput
 	if waitErr != nil {

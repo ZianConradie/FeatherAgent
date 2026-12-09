@@ -567,7 +567,7 @@ type LoadToolTool struct{ Manager *Manager }
 func (t *LoadToolTool) Spec() agent.ToolSpec {
 	return agent.ToolSpec{
 		Name:        "load_tool",
-		Description: "Load a configured MCP integration by name; its tools become available for the current turn.",
+		Description: "Load a configured MCP integration by name; its tools become available this turn.",
 		Parameters:  json.RawMessage("{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}"),
 	}
 }

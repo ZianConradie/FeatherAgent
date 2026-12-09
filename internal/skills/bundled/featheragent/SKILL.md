@@ -13,11 +13,16 @@ implemented behavior.
 ## Tools
 
 - `terminal` — run a shell command with cancellation, timeout and optional RTK
-  compression. Plan mode currently denies every terminal command.
+  compression. Plan mode currently denies every terminal command. Model-facing
+  output is capped at 32 KiB; the full output stays in the pane and
+  `output_file`.
 - `process` — list, inspect, write to, wait for, submit to, close, hand off or
-  cancel processes owned by the current runtime.
+  cancel processes owned by the current runtime. Wait/poll/log pages are capped
+  at 32 KiB; use offsets for the rest of an output file.
 - `read_file`, `edit_file`, `write_file` — protected UTF-8 file operations with
-  pagination, staleness checks, shared locks and atomic writes.
+  pagination, staleness checks, shared locks and atomic writes. Repeating an
+  identical read of unchanged content returns a short `unchanged` marker; the
+  full page remains available in the pane.
 - `session_search` — keyword search of local JSONL sessions with current,
   project and global scopes.
 - `web_search` — DDGS search returning titles, URLs and snippets. It never
@@ -58,9 +63,11 @@ tools fail with an actionable error rather than silently changing backend.
   live turn without the TUI. `--mock` (deterministic local runtime), `--demo`,
   `--tui`, `--live`, `--headless`, `--list-sessions` and `--resume ID` remain
   available.
-- The installed launcher resolves bundled components from its own location and
-  sources `~/.config/featheragent/credentials.sh` before starting, so it works
-  from any working directory.
+- The installed launcher resolves bundled components from its own location.
+  Both the launcher and the standalone binary load
+  `~/.config/featheragent/credentials.sh` through the safe credential parser
+  (existing environment variables win), so they work from any working
+  directory.
 
 ## Commands
 
@@ -157,6 +164,24 @@ files load on demand. Skill scripts are never executed automatically.
 Project memory is opt-in. `memory` reads or mutates
 `.featheragent/MEMORY.md`; it is never injected into every request. The global
 `SOUL.md` prompt behavior is separate.
+
+## Token efficiency
+
+Initial context is measured separately from conversation and tool results. The
+standard 15-tool registry and fixture prompts use roughly 1.3k local-estimated
+initial tokens; tool schemas are the largest static component. `TOKEN_BENCHMARK.md`
+records the deterministic ten-workload baseline, audit, before/after results and
+limitations. Run it with:
+
+```sh
+go test -count=1 -run TestTokenBenchmark -v ./internal/benchmark
+```
+
+These are local `cl100k_base` estimates, not provider-reported usage. The usage
+tracker still prefers provider-reported input, output and cached tokens when the
+provider supplies them. Large terminal output and process pages are bounded to
+32 KiB for the model, while full output remains on disk; repeated unchanged reads
+are elided only while the prior content remains in context.
 
 ## Sessions and safety
 
