@@ -29,6 +29,17 @@ type ChatMessage struct {
 	Content string
 }
 
+type ChatBlock struct {
+	Kind      string        `json:"kind"`
+	Role      string        `json:"role,omitempty"`
+	Content   string        `json:"content,omitempty"`
+	Duration  time.Duration `json:"duration,omitempty"`
+	Expanded  bool          `json:"expanded,omitempty"`
+	Manual    bool          `json:"manual,omitempty"`
+	Finished  bool          `json:"finished,omitempty"`
+	StartedAt time.Time     `json:"-"`
+}
+
 type Pane struct {
 	ID        layout.ID
 	Tool      string
@@ -36,7 +47,7 @@ type Pane struct {
 	Target    string
 	Kind      string
 	Content   string
-	Messages  []ChatMessage // structured chat blocks; kept separate for role-aware rendering
+	Blocks    []ChatBlock // chronological visible chat blocks
 	Command   string
 	WorkDir   string
 	Status    PaneStatus

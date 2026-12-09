@@ -337,34 +337,69 @@ func paneBodyAt(p *Pane, width, height, offset, horizontalOffset int) string {
 	}
 }
 
-func renderChatMarkdown(content string, width int) string {
-	return renderChatMessages([]ChatMessage{{Role: "assistant", Content: content}}, width)
-}
-
-func renderChatPane(p *Pane, width int) string {
-	if len(p.Messages) == 0 {
-		return renderChatMarkdown(expandTabs(p.Content), width)
-	}
-	return renderChatMessages(p.Messages, width)
-}
-
 func renderChatMessages(messages []ChatMessage, width int) string {
 	var blocks []string
 	for _, message := range messages {
 		rendered := renderMarkdown(expandTabs(message.Content), width)
-		if message.Role != "user" {
+		if message.Role == "user" {
+			label := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(paneMutedColor)).Render("You")
+			bg := lipgloss.NewStyle().Width(width).Background(lipgloss.Color("#202A36"))
+			rows := []string{label}
+			for _, line := range strings.Split(strings.TrimRight(rendered, "\n"), "\n") {
+				rows = append(rows, bg.Render(ansi.Strip(line)))
+			}
+			blocks = append(blocks, strings.Join(rows, "\n"))
+		} else {
 			blocks = append(blocks, strings.TrimRight(rendered, "\n"))
-			continue
 		}
-		label := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(paneMutedColor)).Render("You")
-		style := lipgloss.NewStyle().Width(width).Background(lipgloss.Color("#202A36"))
-		rows := []string{label}
-		for _, row := range strings.Split(strings.TrimRight(rendered, "\n"), "\n") {
-			rows = append(rows, style.Render(ansi.Strip(row)))
-		}
-		blocks = append(blocks, strings.Join(rows, "\n"))
 	}
 	return strings.Join(blocks, "\n")
+}
+
+func renderChatMarkdown(content string, width int) string {
+	return renderChatMessages([]ChatMessage{{Role: "assistant", Content: content}}, width)
+}
+
+func chatBodyRows(p *Pane, width int) []bodyRow {
+	var rows []bodyRow
+	if len(p.Blocks) == 0 && p.Content != "" {
+		lines := wrapDisplayLines(strings.TrimRight(renderChatMarkdown(p.Content, width), "\n"), width)
+		for _, line := range lines {
+			rows = append(rows, bodyRow{text: line, thoughtIndex: -1})
+		}
+		return rows
+	}
+	for i, b := range p.Blocks {
+		if b.Kind == "message" {
+			lines := wrapDisplayLines(strings.TrimRight(renderChatMessages([]ChatMessage{{Role: b.Role, Content: b.Content}}, width), "\n"), width)
+			for _, line := range lines {
+				rows = append(rows, bodyRow{text: line, thoughtIndex: -1})
+			}
+			continue
+		}
+		title := "Reasoning"
+		if b.Finished {
+			title = fmt.Sprintf("Thought for %.1fs", b.Duration.Seconds())
+		}
+		style := lipgloss.NewStyle().Foreground(lipgloss.Color("#888888"))
+		rows = append(rows, bodyRow{text: style.Render(title), thoughtIndex: i})
+		if b.Expanded {
+			lines := wrapDisplayLines(strings.TrimRight(renderMarkdown(b.Content, width), "\n"), width)
+			for _, line := range lines {
+				rows = append(rows, bodyRow{text: style.Render(line), thoughtIndex: -1})
+			}
+		}
+	}
+	return rows
+}
+
+func renderChatPane(p *Pane, width int) string {
+	rows := chatBodyRows(p, width)
+	lines := make([]string, len(rows))
+	for i, r := range rows {
+		lines[i] = r.full()
+	}
+	return strings.Join(lines, "\n")
 }
 
 // paneBodySource builds the un-scrolled body of a pane as rows of stationary
@@ -375,12 +410,7 @@ func paneBodySource(p *Pane, width int) []bodyRow {
 	content := expandTabs(p.Content)
 	switch p.Kind {
 	case "chat":
-		lines := wrapDisplayLines(strings.TrimRight(renderChatPane(p, width), "\n"), width)
-		rows := make([]bodyRow, len(lines))
-		for i, line := range lines {
-			rows[i] = bodyRow{text: line}
-		}
-		return rows
+		return chatBodyRows(p, width)
 	case "markdown":
 		lines := wrapDisplayLines(strings.TrimRight(renderMarkdown(content, width), "\n"), width)
 		rows := make([]bodyRow, len(lines))

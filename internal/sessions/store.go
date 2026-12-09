@@ -37,7 +37,9 @@ type Record struct {
 	AgentID    string           `json:"agent_id,omitempty"`
 	// Context is a compacted replacement context. The original records remain
 	// untouched; replay starts from the latest context and appends later records.
-	Context []agent.Message `json:"context,omitempty"`
+	Context  []agent.Message `json:"context,omitempty"`
+	Duration time.Duration   `json:"duration,omitempty"`
+	Data     json.RawMessage `json:"data,omitempty"`
 }
 
 type Session struct {
@@ -271,6 +273,9 @@ func replay(records []Record) []agent.Message {
 				content = "Steering guidance: " + content
 			}
 			messages = append(messages, agent.Message{Role: "user", Content: content})
+
+		case "reasoning_delta", "reasoning_summary", "reasoning_block":
+			// Intentionally excluded from model conversation context.
 		case "assistant_delta":
 			if len(messages) == 0 || messages[len(messages)-1].Role != "assistant" || len(messages[len(messages)-1].ToolCalls) > 0 {
 				messages = append(messages, agent.Message{Role: "assistant"})

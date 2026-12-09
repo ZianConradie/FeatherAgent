@@ -17,7 +17,7 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 
 ## Outstanding Milestone 10B work and known bugs
 
-- Finish remaining tasks and verify all end-to-end workflows; see `OVERNIGHT_REPORT.md` for contemporaneous notes. Tasks 1, 2 and 5 are implemented; tasks 3–4 are in progress and remaining tasks require completion/verification.
+- Finish remaining tasks and verify all end-to-end workflows; see `OVERNIGHT_REPORT.md` for contemporaneous notes. Tasks 1, 2, 5 and 7 are implemented; tasks 3–4 are in progress and remaining tasks require completion/verification.
 - Integration-test backlog: real-provider smoke tests; setup, credentials and installed-distribution flows; session resume/browser; permissions and approval prompts; MCP enable/load/disable and dynamic tools; subagent lifecycle and nested panes; process handoff; streaming/cancellation; terminal/filesystem changes; pane queue/eviction under tool completion; and wide/narrow terminal resizing. Keep tests isolated from real credentials where possible.
 - Resolve web-search redirect and scheme-less result destination behavior as needed.
 - Ctrl+Shift+C can be intercepted by terminal emulators; Alt+C is the fallback. Selection auto-scroll requires continued pointer movement at an edge.
@@ -28,7 +28,7 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 - `/goal` command — behavior TBD.
 
 
-- Streaming, collapsible reasoning blocks: stream reasoning separately from answer text; blocks auto-expand while streaming, then collapse at completion unless manually expanded. Use muted grey text, independently toggle each block, show duration-only collapsed headings, persist expanded/collapsed state per session, and preserve stable scrolling as streamed content changes. Displayed reasoning must never automatically enter model context.
+
 - Interactive provider and settings management.
 - Native Responses API adapter.
 - Detect progress from shell-originated filesystem changes without expensive scanning.
@@ -40,3 +40,5 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 
 - User messages now display a small “You” label above the message and a subtle full-width contrasting background; assistant messages remain unboxed. Markdown wrapping, pane selection and scrolling, and restored session history use the same chat pipeline. Regression tests cover role distinction (including assistant text containing a standalone “You” line), structured restored history, multiline background coverage, retained Markdown and follow-tail scrolling.
 - The status bar no longer repeats the lowercase activity state. Useful notifications and errors remain visible; internal activity state tracking and spinner timing are retained. UI styling and activity-indicator work is complete; full verification is run with `GIT_PAGER=cat bash verify.sh`.
+
+- Milestone 10B task 7 is implemented: provider-exposed reasoning deltas and summaries render chronologically as independent muted blocks; only explicitly exposed reasoning is displayed, blocks expand during streaming, collapse with measured-duration headings, toggle by clicking, and reasoning stays excluded from model context. Persisted `reasoning_block` records restore with their complete content, duration and chronological position, and persisted records are the authoritative display history so startup and session switching no longer duplicate chat. Reasoning is finalized and persisted before later assistant text or tool calls and on cancellation, failure and interrupted streams. Streaming no longer re-renders the whole chat at a fixed width, and viewport anchoring uses the real pane width while preserving visible content. Regression coverage includes actual session restoration, multiple reasoning blocks interleaved with assistant text, duplicate prevention, failure/cancellation persistence, rendering width and scroll anchoring; providers with no exposed reasoning continue unchanged.

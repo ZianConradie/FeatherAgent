@@ -234,6 +234,13 @@ func (m *Model) mousePress(ev mouseEvent) tea.Cmd {
 		return m.setInputCursor(pos)
 	}
 	m.focusAt(ev.X, ev.Y)
+	if !ev.Shift && ev.Button == tea.MouseButtonLeft {
+		if m.toggleThoughtAt(ev.X, ev.Y) {
+			m.inputSel = nil
+			m.dragKind = dragNone
+			return nil
+		}
+	}
 	m.inputSel = nil
 	if drag, ok := m.captureBodyDrag(ev.X, ev.Y); ok {
 		pane := m.panes.Panes[drag.paneID]
@@ -303,4 +310,25 @@ func (m *Model) mouseRelease(_ mouseEvent) tea.Cmd {
 		return m.setInputCursor(m.inputSel.Focus)
 	}
 	return nil
+}
+
+func (m *Model) toggleThoughtAt(x, y int) bool {
+	drag, ok := m.captureBodyDrag(x, y)
+	if !ok || drag.paneID != ChatPaneID {
+		return false
+	}
+	row := drag.scroll + y - drag.y0
+	if row < 0 || row >= len(drag.rows) {
+		return false
+	}
+	idx := drag.rows[row].thoughtIndex
+	pane := m.panes.Panes[ChatPaneID]
+	if idx < 0 || idx >= len(pane.Blocks) {
+		return false
+	}
+	b := &pane.Blocks[idx]
+	b.Manual = true
+	m.changeReasoningExpansion(pane, idx, !b.Expanded)
+	m.focus = ChatPaneID
+	return true
 }

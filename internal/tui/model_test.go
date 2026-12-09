@@ -67,8 +67,8 @@ func TestNewRestoresStructuredChatHistory(t *testing.T) {
 	}}}
 	model := New(runtime)
 	pane := model.panes.Panes[ChatPaneID]
-	if len(pane.Messages) != 2 || pane.Messages[0] != (ChatMessage{Role: "user", Content: "restored question\nsecond line"}) || pane.Messages[1] != (ChatMessage{Role: "assistant", Content: "restored answer"}) {
-		t.Fatalf("restored structured messages = %+v", pane.Messages)
+	if len(pane.Blocks) != 2 || pane.Blocks[0].Role != "user" || pane.Blocks[0].Content != "restored question\nsecond line" || pane.Blocks[1].Role != "assistant" || pane.Blocks[1].Content != "restored answer" {
+		t.Fatalf("restored structured messages = %+v", pane.Blocks)
 	}
 	rendered := paneBody(pane, 70, 20, -1)
 	plain := ansi.Strip(rendered)
@@ -87,7 +87,7 @@ func TestNewRestoresHistoryIntoChatPane(t *testing.T) {
 	if pane == nil {
 		t.Fatal("chat pane missing")
 	}
-	if !strings.Contains(pane.Content, "earlier question") || !strings.Contains(pane.Content, "earlier answer") {
+	if !strings.Contains(ansi.Strip(renderChatPane(pane, 70)), "earlier question") || !strings.Contains(ansi.Strip(renderChatPane(pane, 70)), "earlier answer") {
 		t.Fatalf("resumed chat pane content = %q", pane.Content)
 	}
 	if pane.Scroll != -1 {
@@ -462,8 +462,8 @@ func TestChatAssistantStandaloneYouLineIsNotStyledAsUser(t *testing.T) {
 	text := "Here is the transcript:\nYou\nsaid hello"
 	model.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: text})
 	pane := model.panes.Panes[ChatPaneID]
-	if len(pane.Messages) != 1 || pane.Messages[0].Role != "assistant" || pane.Messages[0].Content != text {
-		t.Fatalf("assistant message structure changed: %+v", pane.Messages)
+	if len(pane.Blocks) != 1 || pane.Blocks[0].Role != "assistant" || pane.Blocks[0].Content != text {
+		t.Fatalf("assistant message structure changed: %+v", pane.Blocks)
 	}
 	rendered := paneBody(pane, 70, 20, -1)
 	if strings.Count(rendered, "You") != 1 {
@@ -477,8 +477,9 @@ func TestChatDistinguishesUserAndAssistantMarkdownAndRestoresHistory(t *testing.
 	model.addChatMessage("user", "**hello**\n\nSecond paragraph")
 	model.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: "Assistant reply"})
 	pane := model.panes.Panes[ChatPaneID]
-	if !strings.Contains(pane.Content, "\nYou\n") || !strings.Contains(pane.Content, "**hello**") || !strings.Contains(pane.Content, "Assistant reply") {
-		t.Fatalf("chat content lost role/markdown: %q", pane.Content)
+	plain := ansi.Strip(renderChatPane(pane, 70))
+	if !strings.Contains(plain, "You") || !strings.Contains(plain, "hello") || !strings.Contains(plain, "Assistant reply") {
+		t.Fatalf("chat content lost role/markdown: %q", plain)
 	}
 	rendered := paneBody(pane, 70, 20, -1)
 	if !strings.Contains(rendered, "hello") || !strings.Contains(rendered, "Assistant") {
@@ -487,16 +488,16 @@ func TestChatDistinguishesUserAndAssistantMarkdownAndRestoresHistory(t *testing.
 	if !strings.Contains(rendered, "You") || strings.Contains(rendered, "[USER]") {
 		t.Fatalf("user label rendering incorrect: %q", rendered)
 	}
-	if len(pane.Messages) != 2 ||
-		pane.Messages[0].Role != "user" ||
-		pane.Messages[0].Content != "**hello**\n\nSecond paragraph" ||
-		pane.Messages[1].Role != "assistant" {
-		t.Fatalf("incorrect structured messages: %+v", pane.Messages)
+	if len(pane.Blocks) != 2 ||
+		pane.Blocks[0].Role != "user" ||
+		pane.Blocks[0].Content != "**hello**\n\nSecond paragraph" ||
+		pane.Blocks[1].Role != "assistant" {
+		t.Fatalf("incorrect structured messages: %+v", pane.Blocks)
 	}
 	if !strings.Contains(ansi.Strip(rendered), "Second paragraph") {
 		t.Fatal("multiline user message lost content")
 	}
-	plain := ansi.Strip(rendered)
+	plain = ansi.Strip(rendered)
 	lines := strings.Split(plain, "\n")
 	for i, line := range lines {
 		if strings.Contains(line, "Second paragraph") && !strings.Contains(rendered, "Second paragraph") {
@@ -541,5 +542,265 @@ func TestAgentStatusTracksRuntimeEventsAndSpinner(t *testing.T) {
 	m.status = "selection copied"
 	if !strings.Contains(m.View(), "selection copied") {
 		t.Fatal("useful notification absent from view")
+	}
+}
+
+func TestReasoningBlocksStreamAndToggleIndependently(t *testing.T) {
+	m := New(nil)
+	m.handleEvent(agent.Event{Type: agent.EventReasoningDelta, Text: "first"})
+	p := m.panes.Panes[ChatPaneID]
+	if len(p.Blocks) != 1 || !p.Blocks[0].Expanded {
+		t.Fatalf("stream block %+v", p.Blocks)
+	}
+	m.handleEvent(agent.Event{Type: agent.EventReasoningDone})
+	if p.Blocks[0].Expanded {
+		t.Fatal("did not collapse")
+	}
+	p.Blocks[0].Expanded = true
+	p.Blocks[0].Manual = true
+	m.handleEvent(agent.Event{Type: agent.EventReasoningDelta, Text: "second"})
+	if len(p.Blocks) != 2 || !p.Blocks[1].Expanded {
+		t.Fatalf("chronology %+v", p.Blocks)
+	}
+	m.handleEvent(agent.Event{Type: agent.EventCancelled})
+	if !p.Blocks[1].Finished || !p.Blocks[0].Expanded {
+		t.Fatalf("cancel/manual persistence %+v", p.Blocks)
+	}
+	if !strings.Contains(renderChatPane(p, 70), "Thought for") {
+		t.Fatal("duration heading missing")
+	}
+}
+
+func TestReasoningDoesNotBreakNormalProviderText(t *testing.T) {
+	m := New(nil)
+	m.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: "ordinary answer"})
+	p := m.panes.Panes[ChatPaneID]
+	if strings.Contains(renderChatPane(p, 70), "Thought for") || len(p.Blocks) != 1 || p.Blocks[0].Kind != "message" {
+		t.Fatal("fabricated reasoning for normal text provider")
+	}
+}
+
+func TestReasoningHeadingClickToggleUsesRenderedRows(t *testing.T) {
+	m := New(nil)
+	m.width, m.height = 100, 40
+	m.panes.Resize(100, 33)
+	m.handleEvent(agent.Event{Type: agent.EventReasoningDelta, Text: "trace"})
+	m.handleEvent(agent.Event{Type: agent.EventReasoningDone})
+	p := m.panes.Panes[ChatPaneID]
+	rows := paneBodySource(p, 70)
+	idx := -1
+	for i, r := range rows {
+		if r.thoughtIndex == 0 {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		t.Fatal("reasoning heading metadata missing")
+	}
+	drag, ok := m.captureBodyDrag(3, 3+idx)
+	if !ok {
+		t.Fatal("heading is not in chat body")
+	}
+	if !m.toggleThoughtAt(3, drag.y0+idx) {
+		t.Fatal("heading click was not handled")
+	}
+	if !p.Blocks[0].Expanded {
+		t.Fatal("successful click did not expand block")
+	}
+}
+
+func TestAssistantTextDeltasRenderAsCompleteAuthoritativeBlock(t *testing.T) {
+	m := New(nil)
+	m.width, m.height = 90, 30
+	for _, part := range []string{"response ", "with ", "multiple deltas"} {
+		m.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: part})
+	}
+	p := m.panes.Panes[ChatPaneID]
+	rendered := ansi.Strip(paneBody(p, 70, 20, -1))
+	if !strings.Contains(rendered, "response with multiple deltas") {
+		t.Fatalf("streamed content missing from actual rendered chat: %q", rendered)
+	}
+	if len(p.Blocks) != 1 || p.Blocks[0].Content != "response with multiple deltas" {
+		t.Fatalf("authoritative block=%+v", p.Blocks)
+	}
+}
+
+func TestCollapsingReasoningPreservesVisibleContentAtActualWidth(t *testing.T) {
+	m := New(nil)
+	m.width, m.height = 52, 24
+	m.panes.Resize(52, 17)
+	m.chatFollow = false
+	p := m.panes.Panes[ChatPaneID]
+	thought := strings.Repeat(strings.Repeat("detail ", 10)+"\n", 6)
+	p.Blocks = []ChatBlock{
+		{Kind: "reasoning", Content: thought, Expanded: true, StartedAt: time.Now()},
+		{Kind: "message", Role: "assistant", Content: strings.Repeat("visible content line\n", 40)},
+	}
+	width, height, _ := m.chatMetrics()
+	bodyRows := reasoningBodyRowCount(p.Blocks[0], width)
+	p.Scroll = bodyRows + 1
+	before := ansi.Strip(paneBody(p, width, height, p.Scroll))
+	if !strings.Contains(before, "visible content") {
+		t.Fatalf("test viewport did not start in the message body: %q", before)
+	}
+	m.changeReasoningExpansion(p, 0, false)
+	if p.Blocks[0].Expanded {
+		t.Fatal("reasoning block did not collapse")
+	}
+	after := ansi.Strip(paneBody(p, width, height, p.Scroll))
+	if before != after {
+		t.Fatalf("collapse changed the visible content\nbefore=%q\nafter=%q\nscroll=%d", before, after, p.Scroll)
+	}
+}
+
+func TestStreamingFinalizesReasoningBeforeTextAndToolEvents(t *testing.T) {
+	m := New(nil)
+	m.width, m.height = 100, 30
+	m.handleEvent(agent.Event{Type: agent.EventReasoningDelta, Text: "first"})
+	m.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: "answer one"})
+	m.handleEvent(agent.Event{Type: agent.EventReasoningDelta, Text: "second"})
+	m.handleEvent(agent.Event{Type: agent.EventToolStarted})
+	p := m.panes.Panes[ChatPaneID]
+	if len(p.Blocks) != 3 {
+		t.Fatalf("block chronology = %+v", p.Blocks)
+	}
+	if p.Blocks[0].Kind != "reasoning" || !p.Blocks[0].Finished || p.Blocks[0].Expanded {
+		t.Fatalf("first reasoning block not finalized: %+v", p.Blocks[0])
+	}
+	if p.Blocks[1].Kind != "message" || p.Blocks[1].Content != "answer one" {
+		t.Fatalf("assistant text block = %+v", p.Blocks[1])
+	}
+	if p.Blocks[2].Kind != "reasoning" || !p.Blocks[2].Finished {
+		t.Fatalf("reasoning was not finalized before tool start: %+v", p.Blocks[2])
+	}
+}
+
+func TestStreamingDoesNotRenderFullChatAtFixedWidth(t *testing.T) {
+	m := New(nil)
+	m.width, m.height = 100, 30
+	m.panes.Resize(100, 20)
+	p := m.panes.Panes[ChatPaneID]
+	m.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: strings.Repeat("x", 90)})
+	if p.Content != "" {
+		t.Fatalf("streamed delta eagerly rendered the full chat: %q", p.Content)
+	}
+	countRows := func(width int) int {
+		count := 0
+		for _, row := range paneBodySource(p, width) {
+			if strings.Contains(ansi.Strip(row.full()), "x") {
+				count++
+			}
+		}
+		return count
+	}
+	if rows := countRows(100); rows != 1 {
+		t.Fatalf("content did not wrap at the actual viewport width: %d rows", rows)
+	}
+	if rows := countRows(80); rows != 2 {
+		t.Fatalf("width-80 control did not wrap as expected: %d rows", rows)
+	}
+}
+
+func TestNewRestoresReasoningBlocksFromPersistedSessionWithoutDuplicates(t *testing.T) {
+	store := sessions.NewStore(t.TempDir())
+	meta, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []sessions.Record{
+		{Type: "user_message", Content: "question"},
+		{Type: "reasoning_block", Content: "first thought", Duration: 2 * time.Second},
+		{Type: "assistant_delta", Content: "answer one"},
+		{Type: "reasoning_block", Content: "second thought", Duration: 1500 * time.Millisecond},
+		{Type: "assistant_delta", Content: "answer two"},
+	} {
+		if err := store.Append(meta.ID, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt, err := sessions.Resume(store, meta.ID, agent.Runtime{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(rt)
+	p := m.panes.Panes[ChatPaneID]
+	if len(p.Blocks) != 5 {
+		t.Fatalf("restored blocks = %+v", p.Blocks)
+	}
+	if p.Blocks[0].Kind != "message" || p.Blocks[0].Role != "user" || p.Blocks[0].Content != "question" {
+		t.Fatalf("restored user block = %+v", p.Blocks[0])
+	}
+	if p.Blocks[1].Kind != "reasoning" || p.Blocks[1].Content != "first thought" || p.Blocks[1].Duration != 2*time.Second || !p.Blocks[1].Finished {
+		t.Fatalf("first reasoning block = %+v", p.Blocks[1])
+	}
+	if p.Blocks[2].Role != "assistant" || p.Blocks[2].Content != "answer one" {
+		t.Fatalf("first assistant block = %+v", p.Blocks[2])
+	}
+	if p.Blocks[3].Kind != "reasoning" || p.Blocks[3].Content != "second thought" || p.Blocks[3].Duration != 1500*time.Millisecond || !p.Blocks[3].Finished {
+		t.Fatalf("second reasoning block = %+v", p.Blocks[3])
+	}
+	if p.Blocks[4].Role != "assistant" || p.Blocks[4].Content != "answer two" {
+		t.Fatalf("second assistant block = %+v", p.Blocks[4])
+	}
+	plain := ansi.Strip(renderChatPane(p, 70))
+	if strings.Count(plain, "question") != 1 || strings.Count(plain, "answer one") != 1 || strings.Count(plain, "answer two") != 1 {
+		t.Fatalf("restored history was duplicated: %q", plain)
+	}
+	if !strings.Contains(plain, "Thought for 2.0s") || !strings.Contains(plain, "Thought for 1.5s") {
+		t.Fatalf("restored reasoning durations missing: %q", plain)
+	}
+	if strings.Contains(plain, "first thought") || strings.Contains(plain, "second thought") {
+		t.Fatalf("restored reasoning should start collapsed: %q", plain)
+	}
+}
+
+func TestRebindRuntimeReplacesChatWithoutDuplicatingHistory(t *testing.T) {
+	firstStore := sessions.NewStore(t.TempDir())
+	firstMeta, err := firstStore.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := firstStore.Append(firstMeta.ID, sessions.Record{Type: "user_message", Content: "only first"}); err != nil {
+		t.Fatal(err)
+	}
+	secondStore := sessions.NewStore(t.TempDir())
+	secondMeta, err := secondStore.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []sessions.Record{
+		{Type: "user_message", Content: "only second"},
+		{Type: "reasoning_block", Content: "second thought", Duration: time.Second},
+		{Type: "assistant_delta", Content: "second answer"},
+	} {
+		if err := secondStore.Append(secondMeta.ID, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := sessions.Resume(firstStore, firstMeta.ID, agent.Runtime{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := sessions.Resume(secondStore, secondMeta.ID, agent.Runtime{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(first)
+	m.width, m.height = 100, 30
+	m.rebindRuntime(second)
+	p := m.panes.Panes[ChatPaneID]
+	if len(p.Blocks) != 3 {
+		t.Fatalf("switched chat blocks = %+v", p.Blocks)
+	}
+	plain := ansi.Strip(renderChatPane(p, 70))
+	if strings.Contains(plain, "only first") {
+		t.Fatalf("previous session history leaked into switched chat: %q", plain)
+	}
+	if strings.Count(plain, "only second") != 1 || strings.Count(plain, "second answer") != 1 || !strings.Contains(plain, "Thought for 1.0s") {
+		t.Fatalf("switched chat history incorrect: %q", plain)
+	}
+	if p.Content != "" {
+		t.Fatalf("restored chat rendered eagerly: %q", p.Content)
 	}
 }

@@ -86,6 +86,63 @@ func collect(t *testing.T, runtime *Runtime, input string) ([]Event, Result) {
 	return got, <-results
 }
 
+func TestReasoningFinalizedBeforeTextToolCallsAndInterruption(t *testing.T) {
+	order := []string{}
+	call := &ToolCall{ID: "call-1", Name: "echo", Arguments: json.RawMessage(`{}`)}
+	provider := &sequenceProvider{steps: [][]StreamEvent{
+		{{ReasoningDelta: "first thought"}, {TextDelta: "answer"}, {ReasoningDelta: "second thought"}, {ToolCall: call}, {Finish: true}},
+		{{TextDelta: "done"}, {Finish: true}},
+	}}
+	registry, err := NewRegistry(testTool{"echo", &order})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := Runtime{Provider: provider, Registry: registry}
+	events, result := collect(t, &runtime, "go")
+	if result.Err != nil || result.Text != "done" {
+		t.Fatalf("result = %+v", result)
+	}
+	var got []string
+	for _, event := range events {
+		switch event.Type {
+		case EventReasoningDelta:
+			got = append(got, "reasoning:"+event.Text)
+		case EventReasoningBlockDone:
+			got = append(got, "block")
+		case EventTextDelta:
+			got = append(got, "text:"+event.Text)
+		case EventToolCalls:
+			got = append(got, "tools")
+		}
+	}
+	want := []string{"reasoning:first thought", "block", "text:answer", "reasoning:second thought", "block", "tools", "text:done"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("event order = %v, want %v", got, want)
+	}
+}
+
+func TestReasoningFinalizedOnInterruptedStream(t *testing.T) {
+	provider := &sequenceProvider{steps: [][]StreamEvent{{{ReasoningDelta: "partial thought"}}}}
+	runtime := Runtime{Provider: provider, Registry: &Registry{tools: map[string]Tool{}}}
+	events, result := collect(t, &runtime, "go")
+	if result.Err == nil {
+		t.Fatal("expected interrupted-stream error")
+	}
+	reasoning := -1
+	block := -1
+	for i, event := range events {
+		switch event.Type {
+		case EventReasoningDelta:
+			reasoning = i
+		case EventReasoningBlockDone:
+			block = i
+		}
+	}
+	if reasoning < 0 || block < 0 || block < reasoning {
+		t.Fatalf("interrupted reasoning was not finalized: %+v", events)
+	}
+}
+
 func TestReactiveCompactionHappensBeforeProviderCall(t *testing.T) {
 	compacted := []Message{{Role: "system", Content: "summary"}, {Role: "user", Content: "compacted question"}}
 	compactor := &fakeCompactor{result: CompactionResult{Summary: "summary", Context: compacted, Removed: 4}}

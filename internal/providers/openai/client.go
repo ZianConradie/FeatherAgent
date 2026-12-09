@@ -86,8 +86,10 @@ type chunk struct {
 	Choices []struct {
 		Index int `json:"index"`
 		Delta struct {
-			Content   string `json:"content"`
-			ToolCalls []struct {
+			Content          string `json:"content"`
+			Reasoning        string `json:"reasoning_content"`
+			ReasoningSummary string `json:"reasoning_summary"`
+			ToolCalls        []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Type     string `json:"type"`
@@ -234,6 +236,16 @@ func (c *Client) stream(ctx context.Context, in agent.Request, emit func(agent.S
 					return errors.New("provider response reached token limit (finish_reason \"length\")")
 				default:
 					return fmt.Errorf("unsupported finish_reason %q", *choice.FinishReason)
+				}
+			}
+			if choice.Delta.Reasoning != "" {
+				if err := emit(agent.StreamEvent{ReasoningDelta: choice.Delta.Reasoning}); err != nil {
+					return err
+				}
+			}
+			if choice.Delta.ReasoningSummary != "" {
+				if err := emit(agent.StreamEvent{ReasoningSummary: choice.Delta.ReasoningSummary}); err != nil {
+					return err
 				}
 			}
 			if choice.Delta.Content != "" {

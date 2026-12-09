@@ -41,7 +41,6 @@ type Model struct {
 	runtime    *sessions.Runtime
 	input      textarea.Model
 	panes      *PaneManager
-	chat       strings.Builder
 	focus      layout.ID
 	callPanes  map[string]layout.ID
 	queued     []string
@@ -109,13 +108,8 @@ func New(runtime *sessions.Runtime) *Model {
 	model := &Model{runtime: runtime, input: input, panes: NewPaneManager(80, 24), focus: ChatPaneID, callPanes: make(map[string]layout.ID), status: "ready", agentState: "READY", historyAt: -1, chatFollow: true, nested: map[string]*Model{}, nestedPane: map[string]layout.ID{}, nestedEvents: map[string]<-chan agent.Event{}, nestedIDs: map[layout.ID]string{}}
 	if runtime != nil {
 		model.snapshot = append([]agent.Message(nil), runtime.Agent.History...)
-		for _, message := range runtime.Agent.History {
-			if message.Role == "user" || message.Role == "assistant" {
-				model.addChatMessage(message.Role, message.Content)
-			}
-		}
-		model.panes.Panes[ChatPaneID].Content = model.chat.String()
-		if model.chat.Len() > 0 {
+		model.restoreChatBlocks(runtime)
+		if len(model.panes.Panes[ChatPaneID].Blocks) > 0 {
 			model.panes.Panes[ChatPaneID].Scroll = -1
 		}
 		if manager, ok := runtime.Agent.Authorizer.(*permissions.Manager); ok {
@@ -213,7 +207,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if mouse, ok := msg.(tea.MouseMsg); ok && m.attached == nil {
-		m.focusAt(mouse.X, mouse.Y)
 		if child, _, rect, inside := m.nestedAt(mouse.X, mouse.Y); inside {
 			local := mouse
 			local.X -= rect.X
@@ -270,12 +263,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case eventClosedMsg:
+		m.finishReasoning()
 		m.turnEvents = nil
 		if m.turnResult != nil {
 			return m, func() tea.Msg { return resultMsg{<-m.turnResult} }
 		}
 		return m, nil
 	case resultMsg:
+		m.finishReasoning()
 		m.turnActive = false
 		m.turnCancel = nil
 		m.turnResult, m.steering = nil, nil
@@ -771,30 +766,186 @@ func (m *Model) askSideQuestion(question string) tea.Cmd {
 }
 
 func (m *Model) addChatMessage(role, text string) {
-	pane := m.panes.Panes[ChatPaneID]
-	pane.Messages = append(pane.Messages, ChatMessage{Role: role, Content: text})
-	m.chat.WriteString("\n\n")
-	if role == "user" {
-		m.chat.WriteString("You\n")
+	p := m.panes.Panes[ChatPaneID]
+	p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: role, Content: text})
+	if m.chatFollow {
+		p.Scroll = -1
 	}
-	m.chat.WriteString(text)
-	pane.Content = m.chat.String()
+}
+
+func (m *Model) appendReasoning(text string) {
+	if text == "" {
+		return
+	}
+	pane := m.panes.Panes[ChatPaneID]
+	if len(pane.Blocks) > 0 && pane.Blocks[len(pane.Blocks)-1].Kind == "reasoning" && !pane.Blocks[len(pane.Blocks)-1].Finished {
+		pane.Blocks[len(pane.Blocks)-1].Content += text
+	} else {
+		pane.Blocks = append(pane.Blocks, ChatBlock{Kind: "reasoning", Content: text, Expanded: true, StartedAt: time.Now()})
+	}
 	if m.chatFollow {
 		pane.Scroll = -1
 	}
 }
 
-func (m *Model) appendChat(text string) {
+func (m *Model) finishReasoning() {
 	pane := m.panes.Panes[ChatPaneID]
-	if len(pane.Messages) == 0 || pane.Messages[len(pane.Messages)-1].Role != "assistant" {
-		m.addChatMessage("assistant", text)
+	if len(pane.Blocks) == 0 {
 		return
 	}
-	pane.Messages[len(pane.Messages)-1].Content += text
-	m.chat.WriteString(text)
-	pane.Content = m.chat.String()
+	b := &pane.Blocks[len(pane.Blocks)-1]
+	if b.Kind != "reasoning" || b.Finished {
+		return
+	}
+	b.Finished = true
+	if !b.StartedAt.IsZero() {
+		b.Duration = time.Since(b.StartedAt).Round(100 * time.Millisecond)
+	}
+	if !b.Manual {
+		m.changeReasoningExpansion(pane, len(pane.Blocks)-1, false)
+	}
+}
+
+// reasoningBodyRowCount mirrors how chatBodyRows expands a reasoning block, so
+// viewport anchoring uses the same wrapping and the real viewport width.
+func reasoningBodyRowCount(b ChatBlock, width int) int {
+	if !b.Expanded {
+		return 0
+	}
+	rendered := strings.TrimRight(renderMarkdown(b.Content, width), "\n")
+	return len(wrapDisplayLines(rendered, width))
+}
+
+// changeReasoningExpansion expands or collapses one reasoning block and keeps
+// the content under the viewport top stable. Rows above the viewport are
+// unchanged; rows below the block shift by the removed or added body rows.
+func (m *Model) changeReasoningExpansion(p *Pane, index int, expanded bool) {
+	if index < 0 || index >= len(p.Blocks) {
+		return
+	}
+	width, height, _ := m.paneMetrics(p)
+	beforeRows := paneBodySource(p, width)
+	scroll := p.Scroll
+	top := resolveScroll(scroll, len(beforeRows), height)
+	heading := -1
+	for i, row := range beforeRows {
+		if row.thoughtIndex == index {
+			heading = i
+			break
+		}
+	}
+	b := &p.Blocks[index]
+	oldBody := reasoningBodyRowCount(*b, width)
+	b.Expanded = expanded
+	newBody := reasoningBodyRowCount(*b, width)
+	afterRows := paneBodySource(p, width)
+	if scroll < 0 || heading < 0 {
+		return
+	}
+	newTop := top
+	if top > heading {
+		if top <= heading+oldBody {
+			// The top of the viewport was inside the block body that is going
+			// away; keep the heading in place instead.
+			newTop = heading
+		} else {
+			newTop = top - oldBody + newBody
+		}
+	}
+	maxScroll := max(0, len(afterRows)-height)
+	if maxScroll == 0 || newTop >= maxScroll {
+		p.Scroll = -1
+		return
+	}
+	p.Scroll = clampInt(newTop, 0, maxScroll)
+}
+
+func (m *Model) restoreChatBlocks(rt *sessions.Runtime) {
+	p := m.panes.Panes[ChatPaneID]
+	if p == nil {
+		return
+	}
+	p.Blocks = nil
+	p.Content = ""
+	if rt == nil {
+		return
+	}
+	var records []sessions.Record
+	if rt.Store != nil && rt.Session.ID != "" {
+		if session, err := rt.Store.Load(rt.Session.ID); err == nil {
+			records = session.Records
+		}
+	}
+	if restoreChatRecords(p, records) {
+		return
+	}
+	// Sessions without persisted display records fall back to the runtime
+	// history so an in-memory session is still visible.
+	for _, message := range rt.Agent.History {
+		if message.Role == "user" || message.Role == "assistant" {
+			p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: message.Role, Content: message.Content})
+		}
+	}
+}
+
+// restoreChatRecords replays persisted records in order and reports whether
+// they contained any display history. Reasoning blocks are restored as whole,
+// already-finished blocks at their recorded chronological position.
+func restoreChatRecords(p *Pane, records []sessions.Record) bool {
+	found := false
+	for _, r := range records {
+		switch r.Type {
+		case "user_message", "steering_message", "agent_message":
+			found = true
+			p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: "user", Content: r.Content})
+		case "assistant_delta":
+			found = true
+			if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "message" && p.Blocks[len(p.Blocks)-1].Role == "assistant" {
+				p.Blocks[len(p.Blocks)-1].Content += r.Content
+			} else {
+				p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: "assistant", Content: r.Content})
+			}
+		case "reasoning_delta", "reasoning_summary":
+			// Compatibility with older sessions that persisted reasoning
+			// deltas individually rather than as complete blocks.
+			found = true
+			if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "reasoning" && !p.Blocks[len(p.Blocks)-1].Finished {
+				p.Blocks[len(p.Blocks)-1].Content += r.Content
+			} else {
+				p.Blocks = append(p.Blocks, ChatBlock{Kind: "reasoning", Content: r.Content})
+			}
+		case "reasoning_block":
+			found = true
+			if len(p.Blocks) > 0 {
+				b := &p.Blocks[len(p.Blocks)-1]
+				if b.Kind == "reasoning" && !b.Finished {
+					if r.Content != "" {
+						b.Content = r.Content
+					}
+					b.Duration = r.Duration
+					b.Finished = true
+					b.Expanded = false
+					continue
+				}
+			}
+			p.Blocks = append(p.Blocks, ChatBlock{Kind: "reasoning", Content: r.Content, Duration: r.Duration, Finished: true})
+		}
+	}
+	return found
+}
+
+func (m *Model) appendChat(text string) {
+	p := m.panes.Panes[ChatPaneID]
+	if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "reasoning" && !p.Blocks[len(p.Blocks)-1].Finished {
+		m.finishReasoning()
+	}
+	if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "message" && p.Blocks[len(p.Blocks)-1].Role == "assistant" {
+		p.Blocks[len(p.Blocks)-1].Content += text
+	} else {
+		p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: "assistant", Content: text})
+	}
 	if m.chatFollow {
-		pane.Scroll = -1
+		p.Scroll = -1
 	}
 }
 
@@ -842,6 +993,12 @@ func (m *Model) handleEvent(event agent.Event) {
 		}
 	case agent.EventTextDelta:
 		m.appendChat(event.Text)
+	case agent.EventReasoningDelta:
+		m.appendReasoning(event.Text)
+	case agent.EventReasoningSummary:
+		m.appendReasoning(event.Text)
+	case agent.EventReasoningDone, agent.EventReasoningBlockDone:
+		m.finishReasoning()
 	case agent.EventContextSnapshot:
 		m.snapshot = append([]agent.Message(nil), event.Messages...)
 	case agent.EventUsage:
@@ -864,6 +1021,7 @@ func (m *Model) handleEvent(event agent.Event) {
 		// The broker request is the actionable event; this typed event keeps
 		// non-TUI clients able to observe that a clarification was requested.
 	case agent.EventToolStarted:
+		m.finishReasoning()
 		m.agentState = "WORKING"
 		if event.Call == nil || !paneCreatesNormalPane(event.ToolName, event.Call.Arguments) {
 			return
@@ -944,14 +1102,17 @@ func (m *Model) handleEvent(event agent.Event) {
 			m.panes.Complete(m.callPanes[event.Call.ID], event.Output, event.Type == agent.EventToolFailed, nil)
 		}
 	case agent.EventCompleted:
+		m.finishReasoning()
 		m.agentState = "COMPLETED"
 		m.status = "turn complete"
 		m.clearClarification()
 	case agent.EventCancelled:
+		m.finishReasoning()
 		m.agentState = "CANCELLED"
 		m.status = "turn cancelled"
 		m.clearClarification()
 	case agent.EventFailed:
+		m.finishReasoning()
 		m.agentState = "FAILED"
 		if event.Err != nil {
 			m.status = event.Err.Error()

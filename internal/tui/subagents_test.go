@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/permissions"
@@ -74,7 +75,7 @@ func TestNestedClientRoutingFocusResizeAndPaneLimit(t *testing.T) {
 		t.Fatal("parent input received nested keystroke")
 	}
 	model.Update(nestedEventMsg{id: worker.ID, event: agent.Event{Type: agent.EventTextDelta, Text: "nested output"}})
-	if !strings.Contains(child.chat.String(), "nested output") {
+	if !strings.Contains(ansi.Strip(renderChatPane(child.panes.Panes[ChatPaneID], 80)), "nested output") {
 		t.Fatal("worker event was not routed to the nested client")
 	}
 

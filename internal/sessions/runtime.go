@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/interaction"
@@ -95,7 +96,39 @@ func (r *Runtime) RunWithSteering(ctx context.Context, input string, steering <-
 		defer cancel()
 		events, result := runtime.RunWithSteering(runCtx, input, steering)
 		var persistErr error
+		var activeThought string
+		var activeThoughtStarted time.Time
+		flushReasoning := func(duration time.Duration) {
+			if activeThought == "" {
+				return
+			}
+			if duration <= 0 && !activeThoughtStarted.IsZero() {
+				duration = time.Since(activeThoughtStarted).Round(100 * time.Millisecond)
+			}
+			if duration < 0 {
+				duration = 0
+			}
+			if persistErr == nil {
+				persistErr = r.Store.Append(r.Session.ID, Record{Type: "reasoning_block", Content: activeThought, Duration: duration})
+			}
+			activeThought = ""
+			activeThoughtStarted = time.Time{}
+		}
 		for event := range events {
+			switch event.Type {
+			case agent.EventReasoningDelta, agent.EventReasoningSummary:
+				if activeThought == "" {
+					activeThoughtStarted = time.Now()
+				}
+				activeThought += event.Text
+			case agent.EventReasoningDone, agent.EventReasoningBlockDone:
+				flushReasoning(event.ReasoningDuration)
+			default:
+				// Persist accumulated reasoning before any subsequent assistant
+				// text, tool call or terminal event so record order matches the
+				// displayed chronology.
+				flushReasoning(0)
+			}
 			if persistErr == nil {
 				persistErr = r.persist(event)
 				if persistErr != nil {
@@ -107,6 +140,9 @@ func (r *Runtime) RunWithSteering(ctx context.Context, input string, steering <-
 			case <-ctx.Done():
 			}
 		}
+		// An interrupted stream may end without a terminal event or a reasoning
+		// block marker; keep whatever reasoning was accumulated.
+		flushReasoning(0)
 		got := <-result
 		if persistErr != nil {
 			r.finish(out, results, got.Text, fmt.Errorf("persist session event: %w", persistErr))
@@ -143,6 +179,10 @@ func (r *Runtime) persist(event agent.Event) error {
 	switch event.Type {
 	case agent.EventTextDelta:
 		record.Type, record.Content = "assistant_delta", event.Text
+	case agent.EventReasoningDelta, agent.EventReasoningSummary:
+		return nil
+	case agent.EventReasoningBlockDone, agent.EventReasoningDone:
+		return nil
 	case agent.EventToolCalls:
 		record.Type, record.Calls = "tool_calls", event.Calls
 		record.Content = event.Text

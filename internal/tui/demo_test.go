@@ -103,10 +103,10 @@ func TestDemoEventsCreateEveryPaneTypeAndEvictFIFO(t *testing.T) {
 			t.Errorf("recent pane %q was unexpectedly evicted", id)
 		}
 	}
-	if !containsText(model.chat.String(), "Demo complete") {
+	if !strings.Contains(renderChatPane(model.panes.Panes[ChatPaneID], 80), "Demo complete") {
 		t.Fatal("streamed completion narration missing from chat")
 	}
-	if !containsText(model.chat.String(), "simulated") {
+	if !strings.Contains(renderChatPane(model.panes.Panes[ChatPaneID], 80), "simulated") {
 		t.Fatal("streamed narration missing")
 	}
 	for _, id := range started[3:] {

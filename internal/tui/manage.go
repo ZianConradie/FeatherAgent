@@ -304,18 +304,10 @@ func (m *Model) rebindRuntime(rt *sessions.Runtime) {
 	}
 	m.runtime = rt
 	m.panes = NewPaneManager(m.width, max(1, m.height-7))
-	m.chat.Reset()
 	m.snapshot = append([]agent.Message(nil), rt.Agent.History...)
-	for _, message := range rt.Agent.History {
-		if message.Role == "user" || message.Role == "assistant" {
-			m.addChatMessage(message.Role, message.Content)
-		}
-	}
-	if m.chat.Len() > 0 {
-		if pane := m.panes.Panes[ChatPaneID]; pane != nil {
-			pane.Content = m.chat.String()
-			pane.Scroll = -1
-		}
+	m.restoreChatBlocks(rt)
+	if pane := m.panes.Panes[ChatPaneID]; len(pane.Blocks) > 0 {
+		pane.Scroll = -1
 	}
 	if manager, ok := rt.Agent.Authorizer.(*permissions.Manager); ok {
 		m.permissions = manager

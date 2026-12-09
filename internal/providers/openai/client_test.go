@@ -303,3 +303,24 @@ func TestStreamRejectsPrematureEOF(t *testing.T) {
 		t.Fatal("expected premature EOF error")
 	}
 }
+
+func TestStreamExposesReasoningDeltaAndSummary(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"private exposed\",\"reasoning_summary\":\"summary text\"},\"finish_reason\":null}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	c := &Client{Endpoint: srv.URL, APIKey: "test", HTTP: srv.Client()}
+	events, errs := c.Stream(context.Background(), agent.Request{Model: "mock"})
+	var got []agent.StreamEvent
+	for e := range events {
+		got = append(got, e)
+	}
+	if err := <-errs; err != nil {
+		t.Fatal(err)
+	}
+	if len(got) < 2 || got[0].ReasoningDelta != "private exposed" || got[1].ReasoningSummary != "summary text" {
+		t.Fatalf("reasoning events=%+v", got)
+	}
+}

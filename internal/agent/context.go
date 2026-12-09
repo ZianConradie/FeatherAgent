@@ -79,9 +79,23 @@ func (r *Runtime) streamOnce(ctx context.Context, messages []Message, tools []To
 	var response string
 	var calls []ToolCall
 	finishSeen := false
+	reasoningSeen := false
+	var reasoningStarted time.Time
+	// finalizeReasoning closes the current reasoning block exactly once. It
+	// runs before assistant text, tool calls, completion, errors, cancellation
+	// and interrupted streams so accumulated reasoning is never lost or merged
+	// into a later block.
+	finalizeReasoning := func() bool {
+		if !reasoningSeen {
+			return true
+		}
+		reasoningSeen = false
+		return emit(Event{Type: EventReasoningBlockDone, ReasoningDuration: time.Since(reasoningStarted).Round(100 * time.Millisecond)})
+	}
 	for stream != nil || errorsOut != nil {
 		select {
 		case <-ctx.Done():
+			finalizeReasoning()
 			return "", nil, ctx.Err()
 		case event, ok := <-stream:
 			if !ok {
@@ -94,25 +108,56 @@ func (r *Runtime) streamOnce(ctx context.Context, messages []Message, tools []To
 					return "", nil, ctx.Err()
 				}
 			}
+			if event.ReasoningDelta != "" {
+				if !reasoningSeen {
+					reasoningStarted = time.Now()
+				}
+				reasoningSeen = true
+				if !emit(Event{Type: EventReasoningDelta, Text: event.ReasoningDelta}) {
+					return "", nil, ctx.Err()
+				}
+			}
+			if event.ReasoningSummary != "" {
+				if !reasoningSeen {
+					reasoningStarted = time.Now()
+				}
+				reasoningSeen = true
+				if !emit(Event{Type: EventReasoningSummary, Text: event.ReasoningSummary}) {
+					return "", nil, ctx.Err()
+				}
+			}
 			if event.TextDelta != "" {
+				if !finalizeReasoning() {
+					return "", nil, ctx.Err()
+				}
 				response += event.TextDelta
 				if !emit(Event{Type: EventTextDelta, Text: event.TextDelta}) {
 					return "", nil, ctx.Err()
 				}
 			}
 			if event.ToolCall != nil {
+				if !finalizeReasoning() {
+					return "", nil, ctx.Err()
+				}
 				calls = append(calls, *event.ToolCall)
 			}
-			finishSeen = finishSeen || event.Finish
+			if event.Finish {
+				if !finalizeReasoning() {
+					return "", nil, ctx.Err()
+				}
+				finishSeen = true
+			}
 		case err, ok := <-errorsOut:
 			if !ok {
 				errorsOut = nil
 			} else if err != nil {
+				finalizeReasoning()
 				return "", nil, err
 			}
 		}
 	}
 	if !finishSeen {
+		finalizeReasoning()
 		return "", nil, errors.New("provider stream ended without a completed response")
 	}
 	return response, calls, nil
