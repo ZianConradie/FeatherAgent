@@ -211,3 +211,22 @@ When identifying a future feature, known bug, or outstanding limitation while
 working on FeatherAgent, maintain the repository `ROADMAP.md`: add or update
 the item in the appropriate section and keep status accurate. Do not silently
 omit newly identified work from the roadmap.
+
+## TUI performance
+
+The TUI is benchmarked deterministically under `internal/tui/benchmark_test.go`
+and verified with `GIT_PAGER=cat bash verify.sh`. Milestone 10D targets
+streaming, large outputs, multiple tool panes, nested subagents, and resizing
+while keeping rendering responsive. Current work: per-pane render caching,
+viewport-only chat rendering, adaptive pane capacity, shrink-to-queue and
+grow-to-admit pane behavior, and idle-tick reduction. Run the TUI benchmarks
+with:
+
+```sh
+go test -run '^$' -bench 'BenchmarkRender|BenchmarkModel|BenchmarkNested|BenchmarkIdle' -benchmem -count=1 -benchtime=3x ./internal/tui
+```
+
+Verification and regression tests for behavioral changes live in
+`internal/tui/performance_test.go` alongside the existing `internal/tui` tests.
+The report `TUI_BENCHMARK.md` records the baseline, the optimized numbers, the
+changes under the numbers, and the limitations.

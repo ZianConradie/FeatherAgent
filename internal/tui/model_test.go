@@ -320,7 +320,7 @@ func TestModelRendersStatusAndStreamsChatText(t *testing.T) {
 	model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	model.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: "**hello**"})
 	view := model.View()
-	for _, text := range []string{"hello", "mock", "context 0 tokens", "cost unknown", "● READY", "panes 1/8 (0 tools)"} {
+	for _, text := range []string{"hello", "mock", "context 0 tokens", "cost unknown", "● READY", fmt.Sprintf("panes 1/%d (0 tools)", model.panes.capacityLimit())} {
 		if !strings.Contains(view, text) {
 			t.Fatalf("view missing %q: %q", text, view)
 		}

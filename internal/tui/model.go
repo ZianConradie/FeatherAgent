@@ -175,9 +175,9 @@ func (m *Model) Init() tea.Cmd {
 	if m.initialPrompt != "" {
 		prompt := m.initialPrompt
 		m.initialPrompt = ""
-		return tea.Batch(tickCmd(), m.waitApproval(), m.waitClarification(), m.startTurn(prompt), m.waitSubagentEvent())
+		return tea.Batch(tickCmd(tickIntervalFor(true)), m.waitApproval(), m.waitClarification(), m.startTurn(prompt), m.waitSubagentEvent())
 	}
-	return tea.Batch(tickCmd(), m.waitApproval(), m.waitClarification(), m.waitSubagentEvent())
+	return tea.Batch(tickCmd(tickIntervalFor(false)), m.waitApproval(), m.waitClarification(), m.waitSubagentEvent())
 }
 
 // waitApproval blocks in a tea command until the runtime asks for permission.
@@ -195,8 +195,33 @@ func (m *Model) waitApproval() tea.Cmd {
 	}
 }
 
-func tickCmd() tea.Cmd {
-	return tea.Tick(time.Second, func(now time.Time) tea.Msg { return tickMsg(now) })
+func tickCmd(interval time.Duration) tea.Cmd {
+	return tea.Tick(interval, func(now time.Time) tea.Msg { return tickMsg(now) })
+}
+
+// tickIntervalFor avoids forcing a full render every second while the client
+// is idle. Expiry and spinner timing still run at 1 Hz during a turn.
+func tickIntervalFor(active bool) time.Duration {
+	if active {
+		return time.Second
+	}
+	return 5 * time.Second
+}
+
+func (m *Model) isActive() bool {
+	if m.turnActive || len(m.nested) > 0 {
+		return true
+	}
+	switch m.agentState {
+	case "THINKING", "WORKING", "WAITING":
+		return true
+	}
+	for _, pane := range m.panes.Panes {
+		if pane.Status == PaneRunning {
+			return true
+		}
+	}
+	return len(m.panes.Queue) > 0
 }
 
 func waitEvent(events <-chan agent.Event) tea.Cmd {
@@ -250,7 +275,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, child := range m.nested {
 			_, _ = child.Update(msg)
 		}
-		return m, tea.Batch(append(cmds, tickCmd())...)
+		return m, tea.Batch(append(cmds, tickCmd(tickIntervalFor(m.isActive())))...)
 	case subagentEventMsg:
 		cmd := m.handleSubagentEvent(msg.event)
 		return m, tea.Batch(cmd, m.waitSubagentEvent())
@@ -881,6 +906,13 @@ func reasoningBodyRowCount(b ChatBlock, width int) int {
 	return len(wrapDisplayLines(rendered, width))
 }
 
+func paneReasoningBodyRowCount(p *Pane, index int, b ChatBlock, width int) int {
+	if !b.Expanded {
+		return 0
+	}
+	return len(cachedReasoningRows(p.blockCache(index, width), b.Content, width, true))
+}
+
 // changeReasoningExpansion expands or collapses one reasoning block and keeps
 // the content under the viewport top stable. Rows above the viewport are
 // unchanged; rows below the block shift by the removed or added body rows.
@@ -900,9 +932,9 @@ func (m *Model) changeReasoningExpansion(p *Pane, index int, expanded bool) {
 		}
 	}
 	b := &p.Blocks[index]
-	oldBody := reasoningBodyRowCount(*b, width)
+	oldBody := paneReasoningBodyRowCount(p, index, *b, width)
 	b.Expanded = expanded
-	newBody := reasoningBodyRowCount(*b, width)
+	newBody := paneReasoningBodyRowCount(p, index, *b, width)
 	afterRows := paneBodySource(p, width)
 	if scroll < 0 || heading < 0 {
 		return
@@ -990,6 +1022,7 @@ func restoreChatRecords(p *Pane, records []sessions.Record) bool {
 					b.Duration = r.Duration
 					b.Finished = true
 					b.Expanded = false
+					p.renderCache = nil
 					continue
 				}
 			}
@@ -1029,6 +1062,9 @@ func (m *Model) paneMetrics(pane *Pane) (width, height, lines int) {
 	}
 	viewport := paneViewportFor(pane, rect.Width, rect.Height, m.panes.now(), m.panes.Timeout)
 	width, height = viewport.contentWidth, viewport.bodyHeight
+	if pane.Kind == "chat" {
+		return width, height, chatLineCount(pane, width)
+	}
 	body := paneBodyAt(pane, width, int(^uint(0)>>1), 0, pane.ScrollX)
 	if body == "" {
 		return width, height, 0

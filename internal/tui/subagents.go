@@ -241,6 +241,9 @@ func (m *Model) resizeNested() {
 			if leaf.ID != paneID {
 				continue
 			}
+			if child.width == leaf.Rect.Width && child.height == leaf.Rect.Height {
+				continue
+			}
 			child.width, child.height = leaf.Rect.Width, leaf.Rect.Height
 			child.panes.Resize(leaf.Rect.Width, max(1, leaf.Rect.Height-7))
 			child.input.SetWidth(max(1, leaf.Rect.Width-4))
@@ -253,9 +256,11 @@ func (m *Model) nestedView(id string, width, height int) string {
 	if child == nil {
 		return ""
 	}
-	child.width, child.height = width, height
-	child.panes.Resize(width, max(1, height-7))
-	child.input.SetWidth(max(1, width-4))
+	if child.width != width || child.height != height {
+		child.width, child.height = width, height
+		child.panes.Resize(width, max(1, height-7))
+		child.input.SetWidth(max(1, width-4))
+	}
 	return child.View()
 }
 

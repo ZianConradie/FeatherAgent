@@ -62,6 +62,11 @@ type Pane struct {
 	// Persistent panes are app-managed (todo and clarification) and excluded
 	// from ordinary capacity, FIFO eviction and visibility timeout.
 	Persistent bool
+
+	// renderCache memoizes wrapped Markdown block rows. Width and content are
+	// part of each cache entry, so resizing or streaming invalidates only the
+	// affected block.
+	renderCache *paneRenderCache
 }
 
 type PaneRequest struct{ Pane Pane }
@@ -287,6 +292,59 @@ func (m *PaneManager) Resize(width, height int) {
 	if height > 0 {
 		m.Height = height
 	}
+	// Shrinking may reduce capacity. Move the least useful visible panes to
+	// the waiting queue instead of deleting them, so output and running work
+	// survive a temporary resize.
+	m.rebalance()
+	m.drainQueue()
+}
+
+// rebalance queues visible panes until the layout fits its adaptive capacity.
+// Running panes are only hidden, never cancelled; their content and status
+// remain in the queue and they are admitted again when space returns.
+func (m *PaneManager) rebalance() {
+	for m.capacityCount() > m.capacityLimit() {
+		victim := m.shrinkCandidate()
+		if victim == nil {
+			return
+		}
+		pane := *victim
+		m.remove(pane.ID)
+		m.Queue = append(m.Queue, PaneRequest{Pane: pane})
+	}
+}
+
+func (m *PaneManager) shrinkCandidate() *Pane {
+	var completed, running, persistent *Pane
+	for id, pane := range m.Panes {
+		if id == ChatPaneID || pane == nil {
+			continue
+		}
+		switch {
+		case pane.Persistent:
+			if persistent == nil || pane.CreatedAt.After(persistent.CreatedAt) {
+				persistent = pane
+			}
+		case pane.Status == PaneRunning:
+			if running == nil || pane.CreatedAt.After(running.CreatedAt) {
+				running = pane
+			}
+		default:
+			if completed == nil || pane.CreatedAt.Before(completed.CreatedAt) {
+				completed = pane
+			}
+		}
+	}
+	// Finished work gives up screen space first; persistent todo state is the
+	// last thing hidden. Active work is hidden (never cancelled) only when no
+	// finished or persistent pane can make room.
+	if completed != nil {
+		return completed
+	}
+	if running != nil {
+		return running
+	}
+	return persistent
 }
 
 func (m *PaneManager) Expire(now time.Time) []layout.ID {
@@ -328,12 +386,25 @@ func (m *PaneManager) capacityCount() int {
 	return count
 }
 
+// capacityLimit returns the number of visible panes that actually fit in the
+// client at its current width and height. The two constraints keep a very
+// short terminal from accepting eight one-line panes and a narrow terminal
+// from accepting eight unreadably thin columns. Chat counts as one visible
+// pane, matching the existing hard limit.
 func (m *PaneManager) capacityLimit() int {
 	limit := m.Max
 	if limit < 1 || limit > DefaultMaxPanes {
-		return DefaultMaxPanes
+		limit = DefaultMaxPanes
 	}
-	return limit
+	if m.Width < 1 || m.Height < 1 {
+		return 1
+	}
+	// 240 cells is a conservative average pane budget once borders, headers
+	// and a few body rows are accounted for. Height/3 prevents a wide, short
+	// client from splitting into panes too shallow to render a body line.
+	byArea := (m.Width * m.Height) / 240
+	byHeight := m.Height / 3
+	return max(1, min(limit, byArea, byHeight))
 }
 
 func (m *PaneManager) evictOldest() bool {

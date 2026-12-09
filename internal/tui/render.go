@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alecthomas/chroma/v2"
@@ -323,9 +324,9 @@ func paneBodyAt(p *Pane, width, height, offset, horizontalOffset int) string {
 	content := expandTabs(p.Content)
 	switch p.Kind {
 	case "chat":
-		return windowLines(strings.TrimRight(renderChatPane(p, width), "\n"), width, height, offset)
+		return renderChatWindow(p, width, height, offset)
 	case "markdown":
-		return windowLines(strings.TrimRight(renderMarkdown(content, width), "\n"), width, height, offset)
+		return windowLines(strings.TrimRight(cachedMarkdown(p, content, width), "\n"), width, height, offset)
 	case "terminal":
 		return renderPlainViewport(content, width, height, offset, horizontalOffset)
 	case "code":
@@ -360,37 +361,225 @@ func renderChatMarkdown(content string, width int) string {
 	return renderChatMessages([]ChatMessage{{Role: "assistant", Content: content}}, width)
 }
 
-func chatBodyRows(p *Pane, width int) []bodyRow {
-	var rows []bodyRow
-	if len(p.Blocks) == 0 && p.Content != "" {
-		lines := wrapDisplayLines(strings.TrimRight(renderChatMarkdown(p.Content, width), "\n"), width)
-		for _, line := range lines {
-			rows = append(rows, bodyRow{text: line, thoughtIndex: -1})
-		}
-		return rows
+type chatBlockCache struct {
+	valid    bool
+	width    int
+	kind     string
+	role     string
+	content  string
+	expanded bool
+	finished bool
+	rows     []bodyRow
+}
+
+const maxCachedBlockWidths = 4
+
+type chatBlockSet struct {
+	entries []chatBlockCache
+	next    int
+}
+
+type paneRenderCache struct {
+	chat     []chatBlockSet
+	legacy   chatBlockCache
+	markdown markdownRenderCache
+}
+
+type markdownRenderCache struct {
+	valid    bool
+	width    int
+	content  string
+	rendered string
+}
+
+func (p *Pane) cache() *paneRenderCache {
+	if p.renderCache == nil {
+		p.renderCache = &paneRenderCache{}
 	}
-	for i, b := range p.Blocks {
-		if b.Kind == "message" {
-			lines := wrapDisplayLines(strings.TrimRight(renderChatMessages([]ChatMessage{{Role: b.Role, Content: b.Content}}, width), "\n"), width)
-			for _, line := range lines {
-				rows = append(rows, bodyRow{text: line, thoughtIndex: -1})
-			}
-			continue
+	return p.renderCache
+}
+
+func (p *Pane) blockCache(index, width int) *chatBlockCache {
+	cache := p.cache()
+	if index >= len(cache.chat) {
+		cache.chat = append(cache.chat, make([]chatBlockSet, index+1-len(cache.chat))...)
+	}
+	set := &cache.chat[index]
+	for i := range set.entries {
+		if set.entries[i].valid && set.entries[i].width == width {
+			return &set.entries[i]
 		}
+	}
+	if len(set.entries) < maxCachedBlockWidths {
+		set.entries = append(set.entries, chatBlockCache{width: width})
+		return &set.entries[len(set.entries)-1]
+	}
+	entry := &set.entries[set.next]
+	set.next = (set.next + 1) % len(set.entries)
+	*entry = chatBlockCache{width: width}
+	return entry
+}
+
+func cachedMessageRows(cache *chatBlockCache, role, content string, width int) []bodyRow {
+	if cache.valid && cache.width == width && cache.kind == "message" && cache.role == role && cache.content == content {
+		return cache.rows
+	}
+	lines := wrapDisplayLines(strings.TrimRight(renderChatMessages([]ChatMessage{{Role: role, Content: content}}, width), "\n"), width)
+	rows := make([]bodyRow, len(lines))
+	for i, line := range lines {
+		rows[i] = bodyRow{text: line, thoughtIndex: -1}
+	}
+	*cache = chatBlockCache{valid: true, width: width, kind: "message", role: role, content: content, rows: rows}
+	return rows
+}
+
+func cachedReasoningRows(cache *chatBlockCache, content string, width int, expanded bool) []bodyRow {
+	if cache.valid && cache.width == width && cache.kind == "reasoning" && cache.content == content && cache.expanded == expanded {
+		return cache.rows
+	}
+	var rows []bodyRow
+	if expanded {
+		style := lipgloss.NewStyle().Foreground(lipgloss.Color("#888888"))
+		lines := wrapDisplayLines(strings.TrimRight(renderMarkdown(content, width), "\n"), width)
+		rows = make([]bodyRow, len(lines))
+		for i, line := range lines {
+			rows[i] = bodyRow{text: style.Render(line), thoughtIndex: -1}
+		}
+	}
+	*cache = chatBlockCache{valid: true, width: width, kind: "reasoning", content: content, expanded: expanded, rows: rows}
+	return rows
+}
+
+// chatBlockRows returns one block's heading (if any) and cached body rows.
+// The heading carries the index needed by reasoning click handling.
+func chatBlockRows(p *Pane, index int, b ChatBlock, width int) (bodyRow, []bodyRow, bool) {
+	reasoningStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#888888"))
+	switch b.Kind {
+	case "message":
+		return bodyRow{}, cachedMessageRows(p.blockCache(index, width), b.Role, b.Content, width), false
+	case "reasoning":
 		title := "Reasoning"
 		if b.Finished {
 			title = fmt.Sprintf("Thought for %.1fs", b.Duration.Seconds())
 		}
-		style := lipgloss.NewStyle().Foreground(lipgloss.Color("#888888"))
-		rows = append(rows, bodyRow{text: style.Render(title), thoughtIndex: i})
+		var body []bodyRow
 		if b.Expanded {
-			lines := wrapDisplayLines(strings.TrimRight(renderMarkdown(b.Content, width), "\n"), width)
-			for _, line := range lines {
-				rows = append(rows, bodyRow{text: style.Render(line), thoughtIndex: -1})
-			}
+			body = cachedReasoningRows(p.blockCache(index, width), b.Content, width, true)
 		}
+		return bodyRow{text: reasoningStyle.Render(title), thoughtIndex: index}, body, true
+	default:
+		return bodyRow{}, nil, false
+	}
+}
+
+func chatBodyRows(p *Pane, width int) []bodyRow {
+	var rows []bodyRow
+	cache := p.cache()
+	if len(p.Blocks) == 0 && p.Content != "" {
+		rows = append(rows, cachedMessageRows(&cache.legacy, "assistant", p.Content, width)...)
+		return rows
+	}
+	for i, b := range p.Blocks {
+		heading, body, hasHeading := chatBlockRows(p, i, b, width)
+		if hasHeading {
+			rows = append(rows, heading)
+		}
+		rows = append(rows, body...)
 	}
 	return rows
+}
+
+func chatLineCount(p *Pane, width int) int {
+	if len(p.Blocks) == 0 && p.Content != "" {
+		return len(cachedMessageRows(&p.cache().legacy, "assistant", p.Content, width))
+	}
+	total := 0
+	for i, b := range p.Blocks {
+		heading, body, hasHeading := chatBlockRows(p, i, b, width)
+		_ = heading
+		if hasHeading {
+			total++
+		}
+		total += len(body)
+	}
+	return total
+}
+
+// renderChatWindow materializes only the rows inside the viewport. Historical
+// blocks still answer cache lookups, but their rendered strings are not joined
+// or copied on every frame. Follow mode walks backwards from the newest block,
+// so opening a long session does not render the entire transcript first.
+func renderChatWindow(p *Pane, width, height, offset int) string {
+	if height < 1 {
+		return ""
+	}
+	if len(p.Blocks) == 0 {
+		if p.Content == "" {
+			return ""
+		}
+		rows := cachedMessageRows(&p.cache().legacy, "assistant", p.Content, width)
+		start := resolveScroll(offset, len(rows), height)
+		end := min(len(rows), start+height)
+		if start >= end {
+			return ""
+		}
+		return joinBodyRows(rows[start:end])
+	}
+	if offset < 0 {
+		return renderChatTail(p, width, height)
+	}
+	start := offset
+	end := start + height
+	lines := make([]string, 0, height)
+	cursor := 0
+	for i, b := range p.Blocks {
+		heading, body, hasHeading := chatBlockRows(p, i, b, width)
+		if hasHeading {
+			if cursor >= start && cursor < end {
+				lines = append(lines, heading.full())
+			}
+			cursor++
+		}
+		for _, row := range body {
+			if cursor >= start && cursor < end {
+				lines = append(lines, row.full())
+			}
+			cursor++
+		}
+		if cursor >= end {
+			break
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func renderChatTail(p *Pane, width, height int) string {
+	reversed := make([]bodyRow, 0, height)
+	for i := len(p.Blocks) - 1; i >= 0 && len(reversed) < height; i-- {
+		heading, body, hasHeading := chatBlockRows(p, i, p.Blocks[i], width)
+		for j := len(body) - 1; j >= 0; j-- {
+			reversed = append(reversed, body[j])
+		}
+		if hasHeading {
+			reversed = append(reversed, heading)
+		}
+	}
+	if len(reversed) > height {
+		reversed = reversed[:height]
+	}
+	rows := make([]bodyRow, len(reversed))
+	for i := range reversed {
+		rows[len(reversed)-1-i] = reversed[i]
+	}
+	return joinBodyRows(rows)
+}
+
+func joinBodyRows(rows []bodyRow) string {
+	lines := make([]string, len(rows))
+	for i, row := range rows {
+		lines[i] = row.full()
+	}
+	return strings.Join(lines, "\n")
 }
 
 func renderChatPane(p *Pane, width int) string {
@@ -400,6 +589,16 @@ func renderChatPane(p *Pane, width int) string {
 		lines[i] = r.full()
 	}
 	return strings.Join(lines, "\n")
+}
+
+func cachedMarkdown(p *Pane, content string, width int) string {
+	cache := &p.cache().markdown
+	if cache.valid && cache.width == width && cache.content == content {
+		return cache.rendered
+	}
+	rendered := renderMarkdown(content, width)
+	*cache = markdownRenderCache{valid: true, width: width, content: content, rendered: rendered}
+	return rendered
 }
 
 // paneBodySource builds the un-scrolled body of a pane as rows of stationary
@@ -412,7 +611,7 @@ func paneBodySource(p *Pane, width int) []bodyRow {
 	case "chat":
 		return chatBodyRows(p, width)
 	case "markdown":
-		lines := wrapDisplayLines(strings.TrimRight(renderMarkdown(content, width), "\n"), width)
+		lines := wrapDisplayLines(strings.TrimRight(cachedMarkdown(p, content, width), "\n"), width)
 		rows := make([]bodyRow, len(lines))
 		for i, line := range lines {
 			rows[i] = bodyRow{text: line}
@@ -494,6 +693,15 @@ var markdownStyleConfig = func() glamouransi.StyleConfig {
 	return style
 }()
 
+// markdownRenderers caches a renderer for each pane width. Creating the
+// goldmark/glamour pipeline is expensive, while its Render method only uses
+// local output buffers. The mutex keeps the shared parser safe for tests and
+// any future concurrent callers.
+var (
+	markdownRenderers  sync.Map // int -> *glamour.TermRenderer
+	markdownRenderLock sync.Mutex
+)
+
 // renderMarkdown renders chat and markdown panes at the pane's own width.
 // glamour's package-level helper hard-codes an 80-column wrap, which made wide
 // panes wrap early and narrow panes wrap too late.
@@ -501,14 +709,21 @@ func renderMarkdown(content string, width int) string {
 	if width < 1 {
 		width = 1
 	}
-	renderer, err := glamour.NewTermRenderer(
-		glamour.WithStyles(markdownStyleConfig),
-		glamour.WithWordWrap(width),
-	)
-	if err != nil {
-		return content
+	rendererValue, ok := markdownRenderers.Load(width)
+	if !ok {
+		renderer, err := glamour.NewTermRenderer(
+			glamour.WithStyles(markdownStyleConfig),
+			glamour.WithWordWrap(width),
+		)
+		if err != nil {
+			return content
+		}
+		rendererValue, _ = markdownRenderers.LoadOrStore(width, renderer)
 	}
+	renderer := rendererValue.(*glamour.TermRenderer)
+	markdownRenderLock.Lock()
 	rendered, err := renderer.Render(content)
+	markdownRenderLock.Unlock()
 	if err != nil {
 		return content
 	}

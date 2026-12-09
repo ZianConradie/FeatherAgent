@@ -79,6 +79,7 @@ Release-specific verification moved out of 10B. These are not open 10B implement
 ## Planned features
 
 - Milestone 10D: responsive pane limits for nested subagent clients, so child pane capacity and layout adapt to the terminal and pane size.
+  - Status: in progress. Deterministic TUI benchmarks and regressions added; chat/Markdown caching, viewport-only rendering, adaptive pane capacity, queue-on-shrink/grow-to-admit, and idle-tick reduction implemented. See `TUI_BENCHMARK.md`.
 - `/goal` command — behavior TBD.
 
 
