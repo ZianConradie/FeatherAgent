@@ -49,14 +49,15 @@ type Pane struct {
 
 type PaneRequest struct{ Pane Pane }
 type PaneManager struct {
-	Tree    *layout.Tree
-	Panes   map[layout.ID]*Pane
-	Queue   []PaneRequest
-	Max     int
-	Timeout time.Duration
-	Width   int
-	Height  int
-	Now     func() time.Time
+	Tree              *layout.Tree
+	Panes             map[layout.ID]*Pane
+	Queue             []PaneRequest
+	PendingPersistent []Pane
+	Max               int
+	Timeout           time.Duration
+	Width             int
+	Height            int
+	Now               func() time.Time
 }
 
 func NewPaneManager(width, height int) *PaneManager {
@@ -86,10 +87,7 @@ func (m *PaneManager) Add(p Pane) (layout.ID, bool) {
 	if p.Scroll == 0 {
 		p.Scroll = -1
 	}
-	limit := m.Max
-	if limit < 1 {
-		limit = DefaultMaxPanes
-	}
+	limit := m.capacityLimit()
 	if m.capacityCount() >= limit {
 		if !m.evictOldest() {
 			m.Queue = append(m.Queue, PaneRequest{Pane: p})
@@ -119,6 +117,30 @@ func (m *PaneManager) AddPersistent(p Pane) layout.ID {
 		m.Panes[p.ID] = &p
 		return p.ID
 	}
+	if _, exists := m.Panes[p.ID]; !exists && m.capacityCount() >= m.capacityLimit() {
+		if m.evictOldest() {
+			m.drainQueue()
+			if m.capacityCount() >= m.capacityLimit() { // queued work filled the freed slot
+				for i := range m.PendingPersistent {
+					if m.PendingPersistent[i].ID == p.ID {
+						m.PendingPersistent[i] = p
+						return p.ID
+					}
+				}
+				m.PendingPersistent = append(m.PendingPersistent, p)
+				return p.ID
+			}
+		} else {
+			for i := range m.PendingPersistent {
+				if m.PendingPersistent[i].ID == p.ID {
+					m.PendingPersistent[i] = p
+					return p.ID
+				}
+			}
+			m.PendingPersistent = append(m.PendingPersistent, p)
+			return p.ID
+		}
+	}
 	if err := m.Tree.Add(p.ID, ChatPaneID, m.Width, m.Height); err != nil {
 		return ""
 	}
@@ -134,6 +156,7 @@ func (m *PaneManager) Remove(id layout.ID) {
 		return
 	}
 	m.remove(id)
+	m.drainQueue()
 }
 
 func (m *PaneManager) Complete(id layout.ID, content string, failed bool, exitCode *int) {
@@ -248,11 +271,19 @@ func (m *PaneManager) toolCount() int {
 }
 
 func (m *PaneManager) capacityCount() int {
-	count := m.toolCount()
-	if m.Panes[ChatPaneID] != nil {
+	count := 0
+	for range m.Panes {
 		count++
 	}
 	return count
+}
+
+func (m *PaneManager) capacityLimit() int {
+	limit := m.Max
+	if limit < 1 || limit > DefaultMaxPanes {
+		return DefaultMaxPanes
+	}
+	return limit
 }
 
 func (m *PaneManager) evictOldest() bool {
@@ -272,10 +303,7 @@ func (m *PaneManager) evictOldest() bool {
 
 func (m *PaneManager) drainQueue() {
 	for len(m.Queue) > 0 {
-		limit := m.Max
-		if limit < 1 {
-			limit = DefaultMaxPanes
-		}
+		limit := m.capacityLimit()
 		if m.capacityCount() >= limit && !m.evictOldest() {
 			return
 		}
@@ -286,6 +314,21 @@ func (m *PaneManager) drainQueue() {
 			continue
 		}
 		m.Panes[request.Pane.ID] = &request.Pane
+	}
+	if len(m.Queue) > 0 && m.capacityCount() >= m.capacityLimit() {
+		return
+	}
+	for len(m.PendingPersistent) > 0 {
+		if m.capacityCount() >= m.capacityLimit() && !m.evictOldest() {
+			return
+		}
+		p := m.PendingPersistent[0]
+		m.PendingPersistent = m.PendingPersistent[1:]
+		if err := m.Tree.Add(p.ID, ChatPaneID, m.Width, m.Height); err != nil {
+			continue
+		}
+		p.VisibleAt = m.now()
+		m.Panes[p.ID] = &p
 	}
 }
 

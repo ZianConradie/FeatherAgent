@@ -1,0 +1,37 @@
+# FeatherAgent Roadmap
+
+Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression coverage added during this work. Milestone 10B remains in progress; do not treat this list as a completion declaration.
+
+## Completed
+
+- Milestones 1–9: core runtime, configuration/sessions, tools, tiling TUI, permissions/RTK, context/usage, web/memory/skills/interactions, subagents and MCP/dynamic tools (see README for detail).
+- Milestone 10A: install and first-run setup as documented in README.
+- Documented 10B foundations: credential-file loading, trusted DDGS discovery, restored-session rendering, dynamic BSP layout and chat anchoring, pane lifecycle cleanup, rendering fixes, interactive permission controls, activity indicator, and session/model/provider/settings commands.
+- Milestone 10B tasks 1, 2 and 5 are implemented. Task 1 preserves combined command output and exit status; task 2 covers credential loading/trusted DDGS discovery; task 5 filters destinations to absolute HTTP(S) URLs.
+
+## Partially implemented
+
+- **Milestone 10B tasks 3–4, pane management/layout:** the implementation and new tests cover total visible-pane cap including chat/todo, queued ninth pane, eligible FIFO eviction/protection, deferred persistent panes with latest-content updates, populated-layout resizing, and chat position/area across terminal sizes. Broader integration/lifecycle behavior still needs validation; this does not complete Milestone 10B.
+- Status indicator and spinner exist, but persistent status behavior across all agent activity transitions needs further validation.
+- `/sessions` is interactive and resumes a selected session, but needs improved browsing: useful session summaries/previews and metadata, clearer selection/navigation, and validation with long session lists and restored histories.
+
+## Outstanding Milestone 10B work and known bugs
+
+- Finish remaining tasks and verify all end-to-end workflows; see `OVERNIGHT_REPORT.md` for contemporaneous notes. Tasks 1, 2 and 5 are implemented; tasks 3–4 are in progress and remaining tasks require completion/verification.
+- Integration-test backlog: real-provider smoke tests; setup, credentials and installed-distribution flows; session resume/browser; permissions and approval prompts; MCP enable/load/disable and dynamic tools; subagent lifecycle and nested panes; process handoff; streaming/cancellation; terminal/filesystem changes; pane queue/eviction under tool completion; and wide/narrow terminal resizing. Keep tests isolated from real credentials where possible.
+- Resolve web-search redirect and scheme-less result destination behavior as needed.
+- Ctrl+Shift+C can be intercepted by terminal emulators; Alt+C is the fallback. Selection auto-scroll requires continued pointer movement at an edge.
+- Credentials parsing intentionally handles only `export NAME=value`; distribution and real-provider smoke-test limitations from 10A remain.
+
+## Planned features
+
+- `/goal` command — behavior TBD.
+- Persistent agent activity status and spinner, including consistent lifecycle transitions.
+- Distinct user and assistant message styling.
+- Streaming, collapsible reasoning blocks: stream reasoning separately from answer text; blocks auto-expand while streaming, then collapse at completion unless manually expanded. Use muted grey text, independently toggle each block, show duration-only collapsed headings, persist expanded/collapsed state per session, and preserve stable scrolling as streamed content changes. Displayed reasoning must never automatically enter model context.
+- Interactive provider and settings management.
+- Native Responses API adapter.
+- Detect progress from shell-originated filesystem changes without expensive scanning.
+- Improve descriptions and constraints for all tool schemas.
+- Token optimization and benchmarking; TUI performance work; release preparation.
+- Longer term: native graphical client, macOS/Windows compatibility, additional provider adapters, custom integration pane renderers, and semantic session search/document extraction if useful.

@@ -15,10 +15,10 @@ import (
 	"github.com/featheragent/featheragent/internal/tui/layout"
 )
 
-func TestPersistentTodoPaneTracksStateAndDoesNotConsumeCapacity(t *testing.T) {
+func TestPersistentTodoPaneTracksStateWithinVisiblePaneCapacity(t *testing.T) {
 	model := New(nil)
 	model.panes.Resize(120, 40)
-	for i := 0; i < DefaultMaxPanes-1; i++ {
+	for i := 0; i < DefaultMaxPanes-2; i++ {
 		if _, queued := model.panes.Add(Pane{ID: layout.ID(fmt.Sprintf("pane-%d", i)), Tool: "read_file"}); queued {
 			t.Fatalf("ordinary pane %d queued below capacity", i)
 		}
@@ -32,7 +32,7 @@ func TestPersistentTodoPaneTracksStateAndDoesNotConsumeCapacity(t *testing.T) {
 	if pane == nil || !pane.Persistent || !strings.Contains(pane.Content, "1/2 completed") || !strings.Contains(pane.Content, "Keep this unfinished") {
 		t.Fatalf("todo pane = %+v", pane)
 	}
-	if got := model.panes.toolCount(); got != DefaultMaxPanes-1 {
+	if got := model.panes.toolCount(); got != DefaultMaxPanes-2 {
 		t.Fatalf("todo pane counted against capacity: %d", got)
 	}
 	if _, queued := model.panes.Add(Pane{ID: "overflow", Tool: "read_file"}); !queued {

@@ -179,3 +179,10 @@ client. A child may hand off an owned process to the parent with `process`;
 unhanded child processes are closed when the worker finishes. Subagent spawn,
 message, lifecycle and completion events are appended to the parent session's
 JSONL with an `agent_id` and remain available to `session_search`.
+
+## Roadmap maintenance
+
+When identifying a future feature, known bug, or outstanding limitation while
+working on FeatherAgent, maintain the repository `ROADMAP.md`: add or update
+the item in the appropriate section and keep status accurate. Do not silently
+omit newly identified work from the roadmap.
