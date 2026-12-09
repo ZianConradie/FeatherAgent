@@ -131,10 +131,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		return setupEntry(os.Stdin, stdout, stderr)
 	}
-	// The installed wrapper sources credentials.sh; development binaries load
-	// the same private file directly so saved keys work with no manual setup.
-	// Demo and session listing never talk to a provider, so they do not depend
-	// on a readable credential store.
+	// Both the installed launcher and development binaries load the same
+	// private file through the safe parser (environment variables still win) so
+	// saved keys work with no manual setup. Demo and session listing never talk
+	// to a provider, so they do not depend on a readable credential store.
 	if !*demoMode && !*list {
 		if err := config.LoadCredentials(); err != nil {
 			return err

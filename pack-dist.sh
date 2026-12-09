@@ -120,11 +120,8 @@ cat >"$bin_dir/featheragent" <<'WRAP'
 # FeatherAgent launcher: resolves bundled components from its own location.
 set -euo pipefail
 root="$(CDPATH= cd -- "$(dirname -- "$(readlink -f "$0")")/../lib/featheragent" && pwd)"
-config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/featheragent"
-if [ -f "$config_dir/credentials.sh" ]; then
-  # shellcheck disable=SC1091
-  . "$config_dir/credentials.sh"
-fi
+# Credentials are loaded by the binary's safe parser, never by sourcing this
+# file in the launcher's shell. Existing environment variables keep priority.
 [ -x "$root/bin/feather-rtk" ] && export FEATHERAGENT_RTK_BIN="$root/bin/feather-rtk"
 if [ -x "$root/share/ddgs/.venv/bin/python" ]; then
   export FEATHERAGENT_DDGS_PYTHON="$root/share/ddgs/.venv/bin/python"

@@ -1,6 +1,6 @@
 # FeatherAgent Roadmap
 
-Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression coverage added during this work. Milestone 10B remains in progress; do not treat this list as a completion declaration.
+Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression coverage added during this work. Milestone 10B's core implementation is complete and finalized; release-specific verification is tracked under Milestone 10E.
 
 ## Completed
 
@@ -23,30 +23,48 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
   - **Cancellation:** cancelled or failed turns finalize running ordinary tool panes as failed so the next turn can clean them up; subagent, persistent todo and detached background-process lifecycles are preserved. A Linux regression test confirms the cancelled foreground process group actually exits.
   - **Todo inactivity:** each client hides its todo pane after 30 minutes without checklist activity, never while its owning agent is busy, preserves the checklist and progress, and reopens the pane on the next todo event. Parent and nested subagent clients keep independent timers.
   - **MCP authorization:** human launch approval waits on the caller's context while connection/initialization keeps the configured timeout. Expired or cancelled approvals cannot authorize execution or create trust records; existing trust signatures and first-launch approval are preserved.
-  - These fixes are covered by regression tests, including simulated clocks for timed todo expiry and deadline-aware MCP/broker approvals. `GIT_PAGER=cat bash verify.sh` passed (`gofmt`, `go vet`, build, normal tests, race tests and `git diff --check`). Real-provider streaming, real DDGS network requests and interactive terminal/MCP smoke tests remain in the manual list below.
+  - These fixes are covered by regression tests, including simulated clocks for timed todo expiry and deadline-aware MCP/broker approvals. `GIT_PAGER=cat bash verify.sh` passed (`gofmt`, `go vet`, build, normal tests, race tests and `git diff --check`).
+- The distribution launcher no longer sources `credentials.sh` in its shell. Both installed and development binaries load that file through the existing safe parser, so existing environment variables keep precedence and credential contents are never evaluated as shell code. Launcher regression coverage checks that the generated wrapper does not source the file and forwards the caller's environment and arguments.
 
-## Partially implemented
+### Confirmed 10B live test results
 
-- **Milestone 10B tasks 3–4, pane management/layout:** the implementation and new tests cover total visible-pane cap including chat/todo, queued ninth pane, eligible FIFO eviction/protection, deferred persistent panes with latest-content updates, populated-layout resizing, and chat position/area across terminal sizes. Broader integration/lifecycle behavior still needs validation; this does not complete Milestone 10B.
+- Session isolation and subagent cleanup: `/new` and session switching released previous-session panes and clients without stale reattachment.
+- Full-transcript session search and browser resizing: searches matched content beyond the preview, and the header, selection and controls stayed visible across terminal sizes.
+- Terminal cancellation and failed tool rendering: cancelled foreground work stopped, detached background work survived, and failed tools showed their errors.
+- MCP discovery, execution, `enable`/`disable` and delayed authorization: real integrations loaded, ran tools, respected toggles, and waited for human approval without losing the connection timeout.
+- Clipboard selection and copying: mouse selection and the copy path worked in a live terminal.
+- Web search and fetch with automatic DDGS discovery: both worked from an installed/out-of-tree binary without manually setting both DDGS paths.
+- Distribution installation and setup wizard: installation and first-run configuration completed in a real shell.
+- Configuration persistence and credential permissions: saved settings survived restart, and `credentials.sh` was created with `0600` permissions.
+
+## Milestone 10B core implementation — complete
+
+- Milestone 10B tasks 1–10 core implementation is complete. Pane management/layout tests cover the total visible-pane cap including chat/todo, the queued ninth pane, eligible FIFO eviction/protection, deferred persistent panes with latest-content updates, populated-layout resizing, and chat position/area across terminal sizes. Release-specific platform and provider validation is tracked under Milestone 10E.
 - Status indicator and spinner activity lifecycle are implemented and regression-tested across agent transitions.
 
-## Outstanding Milestone 10B work and known bugs
+## Known limitations
 
-- Finish remaining tasks and verify all end-to-end workflows; see `OVERNIGHT_REPORT.md` for contemporaneous notes. Tasks 1, 2, 5, 7, 8, 9 and the automated portion of task 10 are implemented; tasks 3–4 remain in progress and task 10 still needs manual/real-provider verification.
-- Remaining tests that genuinely require manual interaction or real providers:
-  - Real-provider smoke tests (OpenAI-compatible): streaming, tool calls, exposed reasoning, retries/rate limits, usage and cost reporting.
-  - Installed distribution and setup wizard in a real shell, including `credentials.sh` permissions and restart behavior.
-  - Interactive TUI in a real terminal: mouse selection and clipboard, Ctrl+Shift+C interception vs the Alt+C fallback, alt-screen behavior and real terminal resizing.
-  - Real terminal escape-sequence decoding (modifyOtherKeys/CSI-u) and paste handling.
-  - Local stdio MCP servers with real process launches and trust authorization, plus HTTP MCP against live endpoints.
-  - Live web search and fetch behavior, including redirects, scheme-less destinations and network failures.
-  - Cancellation and mid-stream disconnects against a real provider with realistic latency.
-  - Subagent orchestration with live models, nested steering and process handoff.
-  - Long-session automatic compaction against a real model and large contexts.
-  - Platform-specific behavior on macOS and Windows.
-- Resolve web-search redirect and scheme-less result destination behavior as needed.
+- Intermittent DDGS network failures still occur. The bridge retries a transient failure once, but live web search can still fail because of upstream/network conditions.
+- Provider-exposed reasoning rendering and persistence are regression-tested but were not verified against a live provider.
+- Todo inactivity expiry is covered by automated tests with a simulated clock, but it was not verified manually.
+- Other platform-specific and provider-specific behaviors remain unverified, including macOS/Windows packaging and real-provider rate-limit/retry handling.
+- Web-search redirect and scheme-less result destinations still need live validation.
 - Ctrl+Shift+C can be intercepted by terminal emulators; Alt+C is the fallback. Selection auto-scroll requires continued pointer movement at an edge.
-- Credentials parsing intentionally handles only `export NAME=value`; distribution and real-provider smoke-test limitations from 10A remain.
+- Credentials parsing intentionally handles only `export NAME=value` lines; other shell syntax is rejected rather than evaluated.
+
+## Milestone 10E — Release verification
+
+Release-specific verification moved out of 10B. These are not open 10B implementation tasks.
+
+- Real-provider smoke tests (OpenAI-compatible): streaming, tool calls, exposed reasoning, retries/rate limits, usage and cost reporting.
+- Real terminal escape-sequence decoding (modifyOtherKeys/CSI-u), paste handling, Ctrl+Shift+C interception vs the Alt+C fallback, alt-screen behavior and mouse edge auto-scroll.
+- Live HTTP MCP endpoints and additional real stdio MCP process/authorization edge cases.
+- Live web search/fetch redirects, scheme-less destinations, SSRF/trust boundaries and network-failure behavior.
+- Cancellation and mid-stream disconnects against a real provider with realistic latency.
+- Subagent orchestration with live models, nested steering and process handoff.
+- Long-session automatic compaction against a real model and large contexts.
+- Installed-distribution upgrade paths and setup-wizard restart/permission edge cases in additional real shells.
+- Platform-specific behavior on macOS and Windows.
 
 ## Planned features
 

@@ -29,9 +29,10 @@ featheragent        # live fullscreen TUI (bare prompt runs one live turn headle
 
 `install.sh` checks platform dependencies, asks before invoking `pacman`, and
 re-running it updates the binaries while preserving configuration, credentials,
-memories, sessions and usage data. The launcher resolves bundled components and
-`~/.config/featheragent/credentials.sh` relative to the installation, so it can
-be run from any working directory. The wizard writes validated YAML to
+memories, sessions and usage data. The launcher resolves bundled components
+relative to the installation. Both the launcher and the standalone binary load
+`~/.config/featheragent/credentials.sh` through the safe parser, so it can be
+run from any working directory. The wizard writes validated YAML to
 `~/.config/featheragent/config.yaml` (backing up any previous file to
 `config.yaml.bak`) and stores the API key only in the private `credentials.sh`
 (`0600`), referenced from YAML through `api_key_env`. Existing prompt files are
@@ -198,11 +199,13 @@ packaging remain deferred.
 
 #### Milestone 10B — Live-testing defect fixes
 
-- Development binaries now load `~/.config/featheragent/credentials.sh`
-  directly. The parser accepts only `export NAME=value` lines, skips variables
-  already present in the environment, ignores a missing file and refuses a
-  group/world-readable file with an actionable `chmod 600` message. No shell is
-  invoked, so the wrapper and the standalone binary behave the same.
+- Installed and development binaries load
+  `~/.config/featheragent/credentials.sh` through the same safe parser; the
+  distribution launcher no longer sources the file in its shell. The parser
+  accepts only `export NAME=value` lines, skips variables already present in
+  the environment, ignores a missing file and refuses a group/world-readable
+  file with an actionable `chmod 600` message. No shell is invoked, so the
+  launcher and the standalone binary behave the same.
 - DDGS discovery is now restricted to trusted installation paths. The bridge and
   its interpreter are resolved only from the real executable's directory and
   parents (walking up to five levels), plus `FEATHERAGENT_DDGS_PYTHON` and
