@@ -234,6 +234,34 @@ func (m *Manager) Active() int {
 	return m.active
 }
 
+// ClearFinished removes workers that have already completed, failed or been
+// cancelled. Session switching calls it so finished clients from the previous
+// session cannot be reattached to the new session's panes. Running workers are
+// left untouched.
+func (m *Manager) ClearFinished() []string {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	kept := m.order[:0]
+	var removed []string
+	for _, id := range m.order {
+		worker := m.workers[id]
+		if worker == nil {
+			continue
+		}
+		if !worker.Done() {
+			kept = append(kept, id)
+			continue
+		}
+		delete(m.workers, id)
+		removed = append(removed, id)
+	}
+	m.order = kept
+	return removed
+}
+
 func (m *Manager) Delegate(profileName, task, suppliedContext string) (*Worker, error) {
 	if m == nil || m.factory == nil {
 		return nil, errors.New("subagent execution is not configured")

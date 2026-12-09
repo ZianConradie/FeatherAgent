@@ -50,10 +50,13 @@ else
 fi
 
 # -------------------------------------------------------- DDGS Python bridge
-if [ -x "$here/integrations/ddgs/.venv/bin/python" ]; then
+# A virtualenv that exists is not enough: both required packages must import.
+# Re-run the pinned installer when either dependency is missing or broken.
+if [ -x "$here/integrations/ddgs/.venv/bin/python" ] && \
+   "$here/integrations/ddgs/.venv/bin/python" -c 'import ddgs, trafilatura' >/dev/null 2>&1; then
   echo "[setup] DDGS virtual environment already provisioned"
 else
-  echo "[setup] provisioning DDGS virtual environment"
+  echo "[setup] provisioning DDGS virtual environment (ddgs, trafilatura)"
   "$here/integrations/ddgs/setup.sh"
 fi
 

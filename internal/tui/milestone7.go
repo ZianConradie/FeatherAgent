@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/featheragent/featheragent/internal/interaction"
@@ -18,6 +19,9 @@ const (
 	todoPaneID              layout.ID = "todo"
 	clarifyPaneID           layout.ID = "clarification"
 	defaultInputPlaceholder           = "Ask FeatherAgent…"
+	// todoInactivityTimeout hides an idle todo pane without discarding the
+	// checklist. Using the todo tool again reopens it.
+	todoInactivityTimeout = 30 * time.Minute
 )
 
 type clarificationRequestMsg struct{ request *interaction.Request }
@@ -91,6 +95,46 @@ func (m *Model) applyTodo(data json.RawMessage) {
 	m.renderTodo(state)
 }
 
+// todoOwnerBusy reports whether this client's owning agent is still working.
+// A nested client is busy while its attached worker runs; the parent is busy
+// while its own turn is active. Subagent panes and other clients' todos do not
+// keep a client's pane alive.
+func (m *Model) todoOwnerBusy() bool {
+	if m.attached != nil {
+		return !m.attached.Done()
+	}
+	if m.turnActive {
+		return true
+	}
+	switch m.agentState {
+	case "THINKING", "WORKING", "WAITING":
+		return true
+	default:
+		return false
+	}
+}
+
+// expireTodoPane hides an idle todo pane. The checklist itself lives in the
+// todo tool's owner-scoped state, so hiding preserves every item and its
+// progress. A later todo event calls renderTodo and reopens the pane.
+func (m *Model) expireTodoPane(now time.Time) bool {
+	if m.panes.Panes[todoPaneID] == nil || m.todoOwnerBusy() {
+		return false
+	}
+	if m.todoLastUpdate.IsZero() {
+		m.todoLastUpdate = now
+		return false
+	}
+	if now.Sub(m.todoLastUpdate) < todoInactivityTimeout {
+		return false
+	}
+	m.panes.Remove(todoPaneID)
+	if m.focus == todoPaneID {
+		m.focus = ChatPaneID
+	}
+	return true
+}
+
 func (m *Model) renderTodo(state tools.TodoState) {
 	active := 0
 	completed := 0
@@ -108,8 +152,10 @@ func (m *Model) renderTodo(state tools.TodoState) {
 			m.focus = ChatPaneID
 		}
 		m.panes.Remove(todoPaneID)
+		m.todoLastUpdate = time.Time{}
 		return
 	}
+	m.todoLastUpdate = m.panes.now()
 	width := 20
 	filled := 0
 	if len(state.Items) > 0 {

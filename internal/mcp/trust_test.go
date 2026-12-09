@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,6 +41,76 @@ func TestLocalStdioRequiresAuthorization(t *testing.T) {
 	_, err = m.Load(context.Background(), "int")
 	if err == nil || !strings.Contains(err.Error(), "requires explicit user authorization") {
 		t.Fatalf("Load error = %v, want authorization requirement", err)
+	}
+}
+
+func TestLocalStdioApprovalIsNotBoundedByConnectionTimeout(t *testing.T) {
+	reg, err := agent.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := config.Integration{Description: "x", Transport: "stdio", Command: "mock", TimeoutSeconds: 1}
+	var approvalHadDeadline, initHadDeadline bool
+	connections := 0
+	m := NewManager(map[string]config.Integration{"int": def}, reg, ManagerOptions{
+		Registry: reg,
+		Approve: func(ctx context.Context, _ ApprovalRequest) (bool, error) {
+			_, approvalHadDeadline = ctx.Deadline()
+			return true, nil
+		},
+		Connect: func(ctx context.Context, _ config.Integration) (*sdk.ClientSession, error) {
+			connections++
+			_, initHadDeadline = ctx.Deadline()
+			return nil, errors.New("stop after approval")
+		},
+	})
+	_, err = m.Load(context.Background(), "int")
+	if err == nil || !strings.Contains(err.Error(), "stop after approval") {
+		t.Fatalf("Load error = %v", err)
+	}
+	if approvalHadDeadline {
+		t.Fatal("human approval was bounded by the connection timeout")
+	}
+	if !initHadDeadline {
+		t.Fatal("connection initialization had no timeout")
+	}
+	if connections != 1 {
+		t.Fatalf("connections = %d, want 1", connections)
+	}
+}
+
+func TestCancelledApprovalCannotAuthorizeOrCreateTrust(t *testing.T) {
+	reg, err := agent.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := config.Integration{Description: "x", Transport: "stdio", Command: "mock"}
+	trustStore := NewTrustStore(filepath.Join(t.TempDir(), "trust.json"))
+	ctx, cancel := context.WithCancel(context.Background())
+	connected := false
+	m := NewManager(map[string]config.Integration{"int": def}, reg, ManagerOptions{
+		Registry:   reg,
+		TrustStore: trustStore,
+		Approve: func(context.Context, ApprovalRequest) (bool, error) {
+			// Simulate the user approving at the same moment the request's
+			// context expires.
+			cancel()
+			return true, nil
+		},
+		Connect: func(context.Context, config.Integration) (*sdk.ClientSession, error) {
+			connected = true
+			return nil, errors.New("should not connect")
+		},
+	})
+	_, err = m.Load(ctx, "int")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Load error = %v, want context canceled", err)
+	}
+	if connected {
+		t.Fatal("cancelled approval still initialized the integration")
+	}
+	if trustStore.Has(integrationSignature("int", def)) {
+		t.Fatal("cancelled approval created a trust record")
 	}
 }
 

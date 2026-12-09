@@ -303,25 +303,29 @@ func (m *Manager) Load(ctx context.Context, name string) (LoadResult, error) {
 	}
 	m.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(ctx, def.Timeout())
-	defer cancel()
+	// Human authorization may legitimately take longer than a connection
+	// attempt. Wait for it under the caller's context, then apply the bounded
+	// integration timeout only to launching and initializing the server.
 	if def.Transport == "stdio" {
 		if err := m.authorizeLocal(ctx, name, def); err != nil {
+			m.setLastError(name, err.Error())
 			return LoadResult{}, err
 		}
 	}
+	initCtx, cancel := context.WithTimeout(ctx, def.Timeout())
+	defer cancel()
 	var session *sdk.ClientSession
 	var err error
 	if m.options.Connect != nil {
-		session, err = m.options.Connect(ctx, def)
+		session, err = m.options.Connect(initCtx, def)
 	} else {
-		session, err = m.connect(ctx, def)
+		session, err = m.connect(initCtx, def)
 	}
 	if err != nil {
 		m.setLastError(name, err.Error())
 		return LoadResult{}, err
 	}
-	tools, err := m.listTools(ctx, session)
+	tools, err := m.listTools(initCtx, session)
 	if err != nil {
 		_ = session.Close()
 		m.setLastError(name, err.Error())
@@ -423,6 +427,11 @@ func (m *Manager) authorizeLocal(ctx context.Context, name string, def config.In
 	allowed, err := m.options.Approve(ctx, request)
 	if err != nil {
 		return fmt.Errorf("authorization for local MCP integration %q failed: %w", name, err)
+	}
+	// A decision that arrives after the approval request expired or was
+	// cancelled must never authorize execution or create a trust record.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("authorization for local MCP integration %q expired: %w", name, ctxErr)
 	}
 	if !allowed {
 		return fmt.Errorf("authorization for local MCP integration %q was denied", name)

@@ -41,6 +41,12 @@ func (b *Broker) Approve(ctx context.Context, info ApprovalInfo) (bool, error) {
 	}
 	select {
 	case allowed := <-approval.answer:
+		// The approval may have been answered at the same instant its context
+		// expired. Cancellation wins so an expired request can never authorize
+		// a subsequent operation.
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		return allowed, nil
 	case <-ctx.Done():
 		return false, ctx.Err()

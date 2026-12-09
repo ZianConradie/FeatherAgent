@@ -219,6 +219,41 @@ func (m *PaneManager) Append(id layout.ID, content string) {
 	}
 }
 
+// FailRunning finalizes ordinary tool panes whose owning turn was cancelled
+// or failed before the tool could report completion. Persistent panes and
+// subagent clients keep their own lifecycle; background processes are managed
+// by the process tool and never represented by these panes.
+func (m *PaneManager) FailRunning(reason string) []layout.ID {
+	var changed []layout.ID
+	for id, pane := range m.Panes {
+		if id == ChatPaneID || pane == nil || pane.Persistent || pane.Kind == "subagent" || pane.Status != PaneRunning {
+			continue
+		}
+		pane.Status = PaneFailed
+		pane.UpdatedAt = m.now()
+		if strings.TrimSpace(pane.Content) == "" {
+			pane.Content = reason
+		} else {
+			pane.Content = strings.TrimRight(pane.Content, "\n") + "\n\n" + reason
+		}
+		changed = append(changed, id)
+	}
+	for i := range m.Queue {
+		pane := &m.Queue[i].Pane
+		if pane.Persistent || pane.Kind == "subagent" || pane.Status != PaneRunning {
+			continue
+		}
+		pane.Status = PaneFailed
+		pane.UpdatedAt = m.now()
+		if strings.TrimSpace(pane.Content) == "" {
+			pane.Content = reason
+		} else {
+			pane.Content = strings.TrimRight(pane.Content, "\n") + "\n\n" + reason
+		}
+	}
+	return changed
+}
+
 // ClearCompleted removes ordinary panes left over from a previous turn while
 // preserving the chat pane, persistent panes (todos and clarifications),
 // subagent clients and panes that are still running. Queued completed or

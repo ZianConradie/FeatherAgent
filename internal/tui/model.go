@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -65,9 +66,12 @@ type Model struct {
 	// form is the inline editor used by the interactive configuration menus.
 	form *overlayForm
 	// browser is the searchable session list opened by /sessions.
-	browser        *sessionBrowser
-	agentState     string
-	spinnerFrame   int
+	browser      *sessionBrowser
+	agentState   string
+	spinnerFrame int
+	// todoLastUpdate tracks checklist activity for this client (the parent or
+	// one nested subagent). Idle todo panes are hidden independently.
+	todoLastUpdate time.Time
 	history        []string
 	historyAt      int
 	lastEsc        time.Time
@@ -239,6 +243,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.agentState == "THINKING" || m.agentState == "WORKING" {
 			m.spinnerFrame = (m.spinnerFrame + 1) % len(agentSpinnerFrames)
 		}
+		m.expireTodoPane(time.Time(msg))
 		m.panes.Expire(time.Time(msg))
 		m.cleanupNested()
 		cmds := m.syncSubagents()
@@ -287,6 +292,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.turnActive = false
 		m.turnCancel = nil
 		m.turnResult, m.steering = nil, nil
+		if msg.result.Err != nil && (errors.Is(msg.result.Err, context.Canceled) || errors.Is(msg.result.Err, context.DeadlineExceeded)) {
+			// The terminal event can be dropped while the turn is being torn
+			// down. The result is the last word, so finalize any tool pane that
+			// never received its own completion event.
+			m.panes.FailRunning("tool interrupted: turn cancelled")
+		}
 		if msg.result.Err != nil {
 			m.status = msg.result.Err.Error()
 			if m.agentState != "CANCELLED" {
@@ -1149,11 +1160,19 @@ func (m *Model) handleEvent(event agent.Event) {
 				ExitCode int `json:"exit_code"`
 			}
 			_ = json.Unmarshal(event.Data, &metadata)
-			m.panes.Complete(m.callPanes[event.Call.ID], "", event.Type == agent.EventProcessFailed, &metadata.ExitCode)
+			detail := event.Output
+			if event.Type == agent.EventProcessFailed {
+				detail = failedToolContent(detail, fmt.Errorf("command failed with exit code %d", metadata.ExitCode))
+			}
+			m.panes.Complete(m.callPanes[event.Call.ID], detail, event.Type == agent.EventProcessFailed, &metadata.ExitCode)
 		}
 	case agent.EventToolCompleted, agent.EventToolFailed:
 		if event.Call != nil {
-			m.panes.Complete(m.callPanes[event.Call.ID], event.Output, event.Type == agent.EventToolFailed, nil)
+			detail := event.Output
+			if event.Type == agent.EventToolFailed {
+				detail = failedToolContent(detail, event.Err)
+			}
+			m.panes.Complete(m.callPanes[event.Call.ID], detail, event.Type == agent.EventToolFailed, nil)
 		}
 	case agent.EventCompleted:
 		m.finishReasoning()
@@ -1164,6 +1183,7 @@ func (m *Model) handleEvent(event agent.Event) {
 		m.finishReasoning()
 		m.agentState = "CANCELLED"
 		m.status = "turn cancelled"
+		m.panes.FailRunning("tool interrupted: turn cancelled")
 		m.clearClarification()
 	case agent.EventFailed:
 		m.finishReasoning()
@@ -1171,10 +1191,26 @@ func (m *Model) handleEvent(event agent.Event) {
 		if event.Err != nil {
 			m.status = event.Err.Error()
 		}
+		m.panes.FailRunning("tool interrupted: turn failed")
 		m.clearClarification()
 	case agent.EventSteerAdded:
 		m.addChatMessage("notice", "\n[steered] "+event.Text+"\n")
 	}
+}
+
+// failedToolContent makes a failed pane's error actionable without discarding
+// streamed output that may already be visible. Tool failures carry the error
+// in Event.Err, while some process failures only have output plus an exit code.
+func failedToolContent(output string, err error) string {
+	detail := strings.TrimRight(output, "\n")
+	message := "tool failed"
+	if err != nil && strings.TrimSpace(err.Error()) != "" {
+		message = err.Error()
+	}
+	if detail == "" {
+		return "error: " + message
+	}
+	return detail + "\n\nerror: " + message
 }
 
 func (m *Model) scrollPane(pane *Pane, direction int) {

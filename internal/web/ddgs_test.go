@@ -3,6 +3,7 @@ package web
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -53,6 +54,69 @@ func TestNewDDGSEmptyWhenNoTrustedInstallationPath(t *testing.T) {
 	}
 	if searcher.Script != "" {
 		t.Errorf("expected empty Script; got %q", searcher.Script)
+	}
+}
+
+func TestNewDDGSDiscoversBridgeBesideConfiguredPythonOutsideExecutableTree(t *testing.T) {
+	// A binary copied outside the checkout (for example /tmp/featheragent) has
+	// no integrations tree above it. The explicitly configured interpreter
+	// still identifies the bridge that ships beside its virtual environment.
+	install := t.TempDir()
+	python := filepath.Join(install, "share", "ddgs", ".venv", "bin", "python")
+	script := filepath.Join(install, "share", "ddgs", "ddgs_bridge.py")
+	if err := os.MkdirAll(filepath.Dir(python), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	createFile(t, python)
+	createFile(t, script)
+
+	outside := t.TempDir()
+	executable := filepath.Join(outside, "featheragent")
+	createFile(t, executable)
+
+	searcher := newDDGS(python, executable, envOf(""))
+	if searcher.Python != python {
+		t.Errorf("expected configured Python=%q; got %q", python, searcher.Python)
+	}
+	if searcher.Script != script {
+		t.Errorf("expected bridge beside configured Python=%q; got %q", script, searcher.Script)
+	}
+	if err := searcher.Available(); err != nil {
+		t.Fatalf("searcher unavailable: %v", err)
+	}
+}
+
+func TestNewDDGSDiscoversDistributionLayoutFromExecutable(t *testing.T) {
+	root := t.TempDir()
+	python := filepath.Join(root, "share", "ddgs", ".venv", "bin", "python")
+	script := filepath.Join(root, "share", "ddgs", "ddgs_bridge.py")
+	if err := os.MkdirAll(filepath.Dir(python), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	createFile(t, python)
+	createFile(t, script)
+	executable := filepath.Join(root, "bin", "featheragent")
+	if err := os.MkdirAll(filepath.Dir(executable), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	createFile(t, executable)
+
+	searcher := newDDGS("", executable, envOf(""))
+	if searcher.Python != python || searcher.Script != script {
+		t.Fatalf("distribution layout not discovered: python=%q script=%q", searcher.Python, searcher.Script)
+	}
+}
+
+func TestDDGSAvailabilityDiagnosticsNameResolvedPaths(t *testing.T) {
+	searcher := newDDGS("", "", envOf(""))
+	err := searcher.Available()
+	if err == nil {
+		t.Fatal("empty searcher reported itself as available")
+	}
+	for _, expected := range []string{"python=", "script=", "FEATHERAGENT_DDGS_PYTHON", "FEATHERAGENT_DDGS_SCRIPT"} {
+		if !strings.Contains(err.Error(), expected) {
+			t.Fatalf("diagnostic %q lacks %q", err, expected)
+		}
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/subagents"
+	"github.com/featheragent/featheragent/internal/tui/layout"
 )
 
 func firstUserMessage(messages []agent.Message) string {
@@ -201,12 +202,45 @@ func (m *Model) openModelOverlay() {
 	})
 }
 
+// clearPreviousSessionState releases every client-scoped view resource that
+// belongs to the session being left: subagent subscriptions, nested clients,
+// pane-to-call bookkeeping and focus. Finished workers are removed from the
+// manager too, so a late lifecycle event or the periodic sync cannot recreate
+// their panes in the new session.
+func (m *Model) clearPreviousSessionState() {
+	for id, stream := range m.nestedEvents {
+		if stream == nil || m.subagents == nil {
+			continue
+		}
+		if worker, ok := m.subagents.Worker(id); ok {
+			worker.Unsubscribe(stream)
+		}
+	}
+	for _, child := range m.nested {
+		if child != nil {
+			child.attached = nil
+		}
+	}
+	m.nested = map[string]*Model{}
+	m.nestedPane = map[string]layout.ID{}
+	m.nestedEvents = map[string]<-chan agent.Event{}
+	m.nestedIDs = map[layout.ID]string{}
+	m.callPanes = make(map[string]layout.ID)
+	m.focus = ChatPaneID
+	m.queued = nil
+	m.lastEsc = time.Time{}
+	if m.subagents != nil {
+		m.subagents.ClearFinished()
+	}
+}
+
 // rebindRuntime rebuilds model state from a runtime (used by /new and
 // session resume).
 func (m *Model) rebindRuntime(rt *sessions.Runtime) {
 	if rt == nil {
 		return
 	}
+	m.clearPreviousSessionState()
 	m.runtime = rt
 	m.panes = NewPaneManager(m.width, max(1, m.height-7))
 	m.setSnapshot(rt.Agent.History)

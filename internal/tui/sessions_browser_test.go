@@ -2,10 +2,12 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/sessions"
 )
 
@@ -118,24 +120,25 @@ func TestSessionsBrowserScrollsAndHighlightsSelection(t *testing.T) {
 			t, store, workDir, fmt.Sprintf("session title %02d", i), fmt.Sprintf("preview %02d", i),
 		))
 	}
-	model.height = 16 // four visible rows
+	model.height = 16
 	model.openSessionsOverlay()
-	if len(model.overlayOptions) != 4 {
-		t.Fatalf("visible rows = %v, want 4", model.overlayOptions)
+	if want := model.sessionVisibleRows(); len(model.overlayOptions) != want {
+		t.Fatalf("visible rows = %v, want %d", model.overlayOptions, want)
 	}
 	if model.browser.offset != 0 {
 		t.Fatalf("initial offset = %d", model.browser.offset)
 	}
 
-	for i := 0; i < 6; i++ {
+	scrollBy := model.sessionVisibleRows() + 1
+	for i := 0; i < scrollBy; i++ {
 		model.handleSessionsKey(tea.KeyMsg{Type: tea.KeyDown})
 	}
-	if model.browser.index != 6 || model.browser.offset == 0 {
+	if model.browser.index != scrollBy || model.browser.offset == 0 {
 		t.Fatalf("scrolled selection = index %d offset %d", model.browser.index, model.browser.offset)
 	}
 	filtered := model.browser.filtered()
 	selected := filtered[model.browser.index]
-	if len(model.overlayOptions) != 4 || model.overlayOptions[0] != filtered[model.browser.offset].ID {
+	if len(model.overlayOptions) != model.sessionVisibleRows() || model.overlayOptions[0] != filtered[model.browser.offset].ID {
 		t.Fatalf("visible window = %v", model.overlayOptions)
 	}
 	selectedLine := ""
@@ -155,17 +158,87 @@ func TestSessionsBrowserScrollsAndHighlightsSelection(t *testing.T) {
 	}
 
 	model.handleSessionsKey(tea.KeyMsg{Type: tea.KeyPgDown})
-	expected := min(len(filtered)-1, 6+model.sessionVisibleRows())
+	expected := min(len(filtered)-1, scrollBy+model.sessionVisibleRows())
 	if model.browser.index != expected {
 		t.Fatalf("PgDn index = %d, want %d", model.browser.index, expected)
 	}
 	model.handleSessionsKey(tea.KeyMsg{Type: tea.KeyPgUp})
-	if model.browser.index != 6 {
-		t.Fatalf("PgUp index = %d, want 6", model.browser.index)
+	wantAfterPgUp := max(0, expected-model.sessionVisibleRows())
+	if model.browser.index != wantAfterPgUp {
+		t.Fatalf("PgUp index = %d, want %d", model.browser.index, wantAfterPgUp)
 	}
 	model.handleSessionsKey(tea.KeyMsg{Type: tea.KeyEsc})
 	if model.browser != nil || model.overlay != "" {
 		t.Fatal("Escape did not close the browser")
+	}
+}
+
+func TestSessionsBrowserSearchesFullTranscript(t *testing.T) {
+	model, store := newSessionBrowserModel(t)
+	meta, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []sessions.Record{
+		{Type: "user_message", Content: "Short title"},
+		{Type: "assistant_delta", Content: "first answer"},
+		{Type: "user_message", Content: "An early question mentioning hidden-unicorn-42"},
+		{Type: "assistant_delta", Content: "the visible preview"},
+	} {
+		if err := store.Append(meta.ID, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	model.openSessionsOverlay()
+	if !strings.Contains(model.browser.entries[0].Transcript, "hidden-unicorn-42") {
+		t.Fatal("browser did not capture the full transcript")
+	}
+	if strings.Contains(model.browser.entries[0].Preview, "hidden-unicorn-42") {
+		t.Fatal("preview should stay concise instead of carrying the whole transcript")
+	}
+	browserType(model, "hidden-unicorn-42")
+	if len(model.overlayOptions) != 1 || model.overlayOptions[0] != meta.ID {
+		t.Fatalf("transcript search did not match the session: %v", model.overlayOptions)
+	}
+}
+
+func TestSessionsBrowserFitsLongListsAtSmallTerminalSizes(t *testing.T) {
+	model, store := newSessionBrowserModel(t)
+	workDir := t.TempDir()
+	longPath := workDir + "/" + strings.Repeat("deeply-nested-directory/", 6)
+	if err := os.MkdirAll(longPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 40; i++ {
+		createSessionWithHistory(t, store, longPath, fmt.Sprintf("session title %02d with a deliberately long description", i), strings.Repeat("preview text ", 20))
+	}
+	for _, size := range []struct{ width, height int }{{60, 12}, {80, 18}, {40, 10}} {
+		model.width, model.height = size.width, size.height
+		model.openSessionsOverlay()
+		lines := strings.Split(model.overlay, "\n")
+		// The overlay plus the two close lines added by View and the two border
+		// rows must fit the terminal height.
+		if got := len(lines) + 4; got > size.height {
+			t.Fatalf("%dx%d: overlay is %d rows, terminal is %d", size.width, size.height, got, size.height)
+		}
+		if !strings.Contains(model.overlay, "Sessions · search:") {
+			t.Fatalf("%dx%d: header/search field not visible", size.width, size.height)
+		}
+		if !strings.Contains(model.overlay, "Enter resume") {
+			t.Fatalf("%dx%d: navigation controls not visible", size.width, size.height)
+		}
+		if len(model.overlayOptions) == 0 {
+			t.Fatalf("%dx%d: no session rows visible", size.width, size.height)
+		}
+		if model.browser.index < model.browser.offset || model.browser.index >= model.browser.offset+len(model.overlayOptions) {
+			t.Fatalf("%dx%d: selected session is outside the visible window", size.width, size.height)
+		}
+		for _, line := range lines {
+			if size.width > 0 && ansi.StringWidth(line) > size.width-8 {
+				t.Fatalf("%dx%d: row wraps past the overlay width: %q", size.width, size.height, line)
+			}
+		}
 	}
 }
 

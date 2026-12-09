@@ -39,6 +39,10 @@ type DDGS struct {
 	Timeout time.Duration
 }
 
+// searchAttempts bounds the automatic retry of transient DDGS bridge failures.
+// Context cancellation and deadline expiration are never retried.
+const searchAttempts = 2
+
 func NewDDGS(configuredPython string) *DDGS {
 	executable, _ := os.Executable()
 	return newDDGS(configuredPython, executable, os.Getenv)
@@ -82,10 +86,36 @@ func newDDGS(configuredPython, executable string, getenv func(string) string) *D
 	pythonCandidates := []string{configuredPython, getenv("FEATHERAGENT_DDGS_PYTHON")}
 	scriptCandidates := []string{getenv("FEATHERAGENT_DDGS_SCRIPT")}
 	for _, root := range roots {
-		pythonCandidates = append(pythonCandidates, filepath.Join(root, "integrations", "ddgs", ".venv", "bin", "python"))
-		scriptCandidates = append(scriptCandidates, filepath.Join(root, "integrations", "ddgs", "ddgs_bridge.py"))
+		pythonCandidates = append(pythonCandidates,
+			filepath.Join(root, "integrations", "ddgs", ".venv", "bin", "python"),
+			filepath.Join(root, "share", "ddgs", ".venv", "bin", "python"),
+		)
+		scriptCandidates = append(scriptCandidates,
+			filepath.Join(root, "integrations", "ddgs", "ddgs_bridge.py"),
+			filepath.Join(root, "share", "ddgs", "ddgs_bridge.py"),
+			filepath.Join(root, "ddgs_bridge.py"),
+		)
 	}
-	return &DDGS{Python: firstExisting(pythonCandidates...), Script: firstExisting(scriptCandidates...), Timeout: 30 * time.Second}
+	// A configured or environment-selected interpreter is an explicit trust
+	// decision, so the bridge that ships beside its virtual environment may be
+	// used even when the executable itself lives outside the source checkout
+	// (for example a binary copied to /tmp). Both the repo layout
+	// (<ddgs>/.venv/bin/python -> <ddgs>/ddgs_bridge.py) and the distribution
+	// layout (share/ddgs/.venv/bin/python -> share/ddgs/ddgs_bridge.py) are
+	// covered because the bridge is two directories above the interpreter's
+	// bin directory in both.
+	for _, python := range pythonCandidates {
+		if python == "" {
+			continue
+		}
+		scriptCandidates = append(scriptCandidates,
+			filepath.Join(filepath.Dir(python), "..", "..", "ddgs_bridge.py"),
+			filepath.Join(filepath.Dir(python), "ddgs_bridge.py"),
+		)
+	}
+	python := firstExisting(pythonCandidates...)
+	script := firstExisting(scriptCandidates...)
+	return &DDGS{Python: python, Script: script, Timeout: 30 * time.Second}
 }
 
 func firstExisting(paths ...string) string {
@@ -137,10 +167,13 @@ func trustedInstallRoot(dir string) bool {
 }
 
 func (d *DDGS) Available() error {
-	if d == nil || d.Python == "" || d.Script == "" {
-		return errors.New("DDGS is unavailable; run integrations/ddgs/setup.sh or set FEATHERAGENT_DDGS_PYTHON")
+	if d == nil {
+		return errors.New("DDGS is unavailable: no web backend is configured")
 	}
-	return nil
+	if d.Python != "" && d.Script != "" {
+		return nil
+	}
+	return fmt.Errorf("DDGS is unavailable (python=%q, script=%q); run integrations/ddgs/setup.sh or set FEATHERAGENT_DDGS_PYTHON and FEATHERAGENT_DDGS_SCRIPT", d.Python, d.Script)
 }
 
 func (d *DDGS) Search(ctx context.Context, query string, limit, recencyDays int) ([]SearchResult, error) {
@@ -151,15 +184,25 @@ func (d *DDGS) Search(ctx context.Context, query string, limit, recencyDays int)
 	if recencyDays > 0 {
 		args = append(args, "--recency-days", strconv.Itoa(recencyDays))
 	}
-	out, err := d.run(ctx, args, nil)
-	if err != nil {
-		return nil, err
+	var lastErr error
+	for attempt := 1; attempt <= searchAttempts; attempt++ {
+		out, err := d.run(ctx, args, nil)
+		if err == nil {
+			var results []SearchResult
+			if err := json.Unmarshal(out, &results); err != nil {
+				return nil, fmt.Errorf("decode DDGS response: %w", err)
+			}
+			return results, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
 	}
-	var results []SearchResult
-	if err := json.Unmarshal(out, &results); err != nil {
-		return nil, fmt.Errorf("decode DDGS response: %w", err)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	return results, nil
+	return nil, fmt.Errorf("DDGS search failed after %d attempt(s): %w", searchAttempts, lastErr)
 }
 
 func (d *DDGS) Extract(ctx context.Context, html []byte, pageURL string) (string, error) {
@@ -193,16 +236,16 @@ func (d *DDGS) run(ctx context.Context, args []string, stdin []byte) ([]byte, er
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if runCtx.Err() != nil {
-			return nil, runCtx.Err()
+			return nil, fmt.Errorf("DDGS bridge timed out after %s: %w", timeout, runCtx.Err())
 		}
 		detail := strings.TrimSpace(stderr.String())
 		if len(detail) > 1000 {
 			detail = detail[:1000]
 		}
 		if detail == "" {
-			return nil, fmt.Errorf("DDGS bridge failed: %w", err)
+			return nil, fmt.Errorf("DDGS bridge failed (%s): %w", d.Python, err)
 		}
-		return nil, fmt.Errorf("DDGS bridge failed: %s", detail)
+		return nil, fmt.Errorf("DDGS bridge failed (%s): %s", d.Python, detail)
 	}
 	if stdout.Len() > 8<<20 {
 		return nil, errors.New("DDGS bridge response exceeded 8 MiB")

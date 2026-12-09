@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
 )
 
@@ -16,6 +17,10 @@ type sessionEntry struct {
 	WorkDir   string
 	CreatedAt time.Time
 	Preview   string
+	// Transcript is the complete conversation text used for search. It is
+	// never displayed, so previews stay concise while search covers every
+	// message rather than only the title and latest snippet.
+	Transcript string
 }
 
 // sessionBrowser keeps the full session list, the current search query and a
@@ -36,7 +41,7 @@ func (b *sessionBrowser) filtered() []sessionEntry {
 	}
 	matches := make([]sessionEntry, 0, len(b.entries))
 	for _, entry := range b.entries {
-		haystack := strings.ToLower(strings.Join([]string{entry.Title, entry.WorkDir, entry.ID, entry.Preview}, " "))
+		haystack := strings.ToLower(strings.Join([]string{entry.Title, entry.WorkDir, entry.ID, entry.Preview, entry.Transcript}, " "))
 		if strings.Contains(haystack, query) {
 			matches = append(matches, entry)
 		}
@@ -95,11 +100,12 @@ func (m *Model) openSessionsOverlay() {
 			continue
 		}
 		entries = append(entries, sessionEntry{
-			ID:        meta.ID,
-			Title:     title,
-			WorkDir:   meta.WorkingDir,
-			CreatedAt: meta.CreatedAt,
-			Preview:   previewFor(session.Messages),
+			ID:         meta.ID,
+			Title:      title,
+			WorkDir:    meta.WorkingDir,
+			CreatedAt:  meta.CreatedAt,
+			Preview:    previewFor(session.Messages),
+			Transcript: transcriptFor(session.Messages),
 		})
 	}
 	if len(entries) == 0 {
@@ -121,11 +127,27 @@ func (m *Model) openSessionsOverlay() {
 	m.renderSessionsBrowser()
 }
 
+// transcriptFor flattens the complete conversation for search. Formatting is
+// irrelevant here; the displayed preview is computed separately.
+func transcriptFor(messages []agent.Message) string {
+	var out strings.Builder
+	for _, message := range messages {
+		if text := strings.Join(strings.Fields(message.Content), " "); text != "" {
+			out.WriteString(text)
+			out.WriteByte('\n')
+		}
+	}
+	return out.String()
+}
+
+// sessionVisibleRows budgets the session list against the real overlay height:
+// two header lines, one blank line, the navigation footer, an optional notice,
+// the Enter/Esc close line and the two border rows all stay on screen.
 func (m *Model) sessionVisibleRows() int {
 	if m.height <= 0 {
 		return 20
 	}
-	return max(4, m.height-12)
+	return max(1, m.height-9)
 }
 
 func (m *Model) renderSessionsBrowser() {
@@ -158,8 +180,16 @@ func (m *Model) renderSessionsBrowser() {
 	if query == "" {
 		query = "(type to search)"
 	}
+	lineWidth := 0
+	if m.width > 0 {
+		lineWidth = max(8, m.width-10)
+	}
+	header := fmt.Sprintf("Sessions · search: %s", query)
+	if lineWidth > 0 {
+		header = ansi.Truncate(header, lineWidth, "…")
+	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "Sessions · search: %s\n\n", query)
+	out.WriteString(header + "\n\n")
 	if len(filtered) == 0 {
 		out.WriteString("No sessions match")
 		m.overlayOptions = nil
@@ -182,15 +212,35 @@ func (m *Model) renderSessionsBrowser() {
 		if entry.Preview != "" {
 			line += "  — " + entry.Preview
 		}
+		if lineWidth > 0 {
+			// Keep every session on one terminal row. Long IDs, paths and
+			// previews must not wrap and push the header or controls off
+			// screen.
+			line = ansi.Truncate(line, lineWidth, "…")
+		}
 		lines = append(lines, line)
 	}
 	text := out.String() + strings.Join(lines, "\n")
 	m.overlayOptions = options
 	m.overlayIndex = browser.index - browser.offset
 	m.overlay = sessionsOverlayLines(text, m.overlayOptions, m.overlayIndex)
-	m.overlay += fmt.Sprintf("\n\n%d/%d sessions · ↑/↓ select · PgUp/PgDn scroll · Enter resume · Esc close", browser.index+1, len(filtered))
+	// The footer keeps the resume and close controls on screen even at narrow
+	// widths; scrolling hints are added when there is room.
+	footer := fmt.Sprintf("%d/%d sessions · ↑/↓ select · PgUp/PgDn scroll · Enter resume · Esc close", browser.index+1, len(filtered))
+	if lineWidth > 0 && lineWidth >= 70 {
+		footer = ansi.Truncate(footer, lineWidth, "…")
+	} else if lineWidth > 0 && lineWidth >= 42 {
+		footer = fmt.Sprintf("%d/%d · ↑/↓ · Enter resume · Esc", browser.index+1, len(filtered))
+	} else if lineWidth > 0 {
+		footer = fmt.Sprintf("%d/%d · Enter resume · Esc", browser.index+1, len(filtered))
+	}
+	m.overlay += "\n\n" + footer
 	if browser.notice != "" {
-		m.overlay += "\n" + browser.notice
+		notice := browser.notice
+		if lineWidth > 0 {
+			notice = ansi.Truncate(notice, lineWidth, "…")
+		}
+		m.overlay += "\n" + notice
 	}
 }
 
