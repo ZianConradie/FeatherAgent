@@ -1,0 +1,357 @@
+package tui
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/permissions"
+	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/subagents"
+)
+
+func configEditorModel(t *testing.T, content string) (*Model, string) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "user-config"))
+	project := filepath.Join(root, "project")
+	path := filepath.Join(project, ".featheragent", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if content != "" {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	model := New(&sessions.Runtime{Session: sessions.Metadata{WorkingDir: project}})
+	return model, project
+}
+
+var (
+	formEnterKey = tea.KeyMsg{Type: tea.KeyEnter}
+	formDownKey  = tea.KeyMsg{Type: tea.KeyDown}
+	formUpKey    = tea.KeyMsg{Type: tea.KeyUp}
+	formEscKey   = tea.KeyMsg{Type: tea.KeyEsc}
+)
+
+func pressForm(m *Model, msg tea.KeyMsg) {
+	m.handleFormKey(msg)
+}
+
+func selectFormRow(m *Model, index int) {
+	for m.form != nil && m.form.Index < index {
+		pressForm(m, formDownKey)
+	}
+	for m.form != nil && m.form.Index > index {
+		pressForm(m, formUpKey)
+	}
+}
+
+func setFormValue(m *Model, index int, value string) {
+	selectFormRow(m, index)
+	pressForm(m, formEnterKey)
+	pressForm(m, tea.KeyMsg{Type: tea.KeyCtrlU})
+	if value != "" {
+		pressForm(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(value)})
+	}
+	pressForm(m, formEnterKey)
+}
+
+func TestProviderMenuEditsWithoutLeakingCredentialValues(t *testing.T) {
+	t.Setenv("FEATHER_EDITOR_TEST_KEY", "super-secret-value")
+	model, project := configEditorModel(t, `providers:
+  openai:
+    base_url: https://api.example/v1
+    api_key_env: FEATHER_EDITOR_TEST_KEY
+budget:
+  max_tokens: 42
+`)
+	model.openProvidersOverlay()
+	if model.form == nil {
+		t.Fatal("providers menu did not open")
+	}
+	overlay := ansi.Strip(model.overlay)
+	if strings.Contains(overlay, "super-secret-value") {
+		t.Fatalf("provider overlay leaked a credential value: %q", overlay)
+	}
+	if !strings.Contains(overlay, "credential loaded") {
+		t.Fatalf("provider overlay missing credential availability: %q", overlay)
+	}
+
+	// Enter the add-provider action, then edit its three fields.
+	selectFormRow(model, len(model.form.Fields)-1)
+	pressForm(model, formEnterKey)
+	if model.form == nil || !strings.Contains(model.form.Title, "Add provider") {
+		t.Fatalf("add provider form = %+v", model.form)
+	}
+	setFormValue(model, 0, "local")
+	setFormValue(model, 1, "https://local.example/v1")
+	setFormValue(model, 2, "LOCAL_KEY")
+	selectFormRow(model, len(model.form.Fields))
+	pressForm(model, formEnterKey)
+	if model.form != nil {
+		t.Fatalf("save did not close the form: %q", model.form.Status)
+	}
+	if !strings.Contains(model.status, "saved") {
+		t.Fatalf("status = %q", model.status)
+	}
+
+	reloaded, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, ok := reloaded.Providers["local"]
+	if !ok || local.BaseURL != "https://local.example/v1" || local.APIKeyEnv != "LOCAL_KEY" {
+		t.Fatalf("saved provider = %+v, ok=%v", local, ok)
+	}
+	if reloaded.Providers["openai"].APIKeyEnv != "FEATHER_EDITOR_TEST_KEY" {
+		t.Fatalf("existing provider was overwritten: %+v", reloaded.Providers)
+	}
+	if reloaded.Budget.MaxTokens != 42 {
+		t.Fatalf("unrelated configuration was overwritten: %+v", reloaded.Budget)
+	}
+}
+
+func TestProviderMenuPreventsRemovingReferencedProvider(t *testing.T) {
+	model, project := configEditorModel(t, `providers:
+  openai:
+    base_url: https://api.example/v1
+    api_key_env: TEST_KEY
+  spare:
+    base_url: https://spare.example/v1
+    api_key_env: SPARE_KEY
+models:
+  main: main
+subagents:
+  main:
+    model: main-model
+    description: Main model
+    provider: openai
+`)
+	model.openProvidersOverlay()
+	if model.form == nil {
+		t.Fatal("providers menu did not open")
+	}
+	// Remove the referenced provider.
+	selectFormRow(model, 0)
+	pressForm(model, formEnterKey)
+	selectFormRow(model, 3)
+	pressForm(model, formEnterKey)
+	if model.form == nil || !strings.Contains(model.form.Status, "used by model profile") {
+		t.Fatalf("referenced removal status = %+v", model.form)
+	}
+	pressForm(model, formEscKey)
+
+	// An unreferenced provider can be removed.
+	model.openProvidersOverlay()
+	selectFormRow(model, 1)
+	pressForm(model, formEnterKey)
+	selectFormRow(model, 3)
+	pressForm(model, formEnterKey)
+	if model.form != nil {
+		t.Fatalf("removal did not close the form: %q", model.form.Status)
+	}
+	if !strings.Contains(model.status, "removed") {
+		t.Fatalf("status = %q", model.status)
+	}
+	reloaded, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.Providers["spare"]; ok {
+		t.Fatal("unreferenced provider was not removed")
+	}
+	if _, ok := reloaded.Providers["openai"]; !ok {
+		t.Fatal("referenced provider was removed")
+	}
+}
+
+func TestSettingsMenuValidatesAndAppliesChanges(t *testing.T) {
+	model, project := configEditorModel(t, `providers:
+  openai:
+    base_url: https://api.example/v1
+    api_key_env: TEST_KEY
+context:
+  window_tokens: 128000
+budget:
+  max_tokens: 10
+web:
+  provider: ddgs
+  timeout_seconds: 15
+rtk:
+  path: /opt/rtk
+  enabled: false
+permissions:
+  mode: manual
+subagent_concurrency: 2
+`)
+	model.permissions = permissions.New(permissions.ModeManual)
+	model.openSettingsOverlay()
+	if model.form == nil {
+		t.Fatal("settings menu did not open")
+	}
+	overlay := ansi.Strip(model.overlay)
+	if !strings.Contains(overlay, "(restart)") || !strings.Contains(overlay, "(immediate)") {
+		t.Fatalf("settings overlay does not distinguish restart vs immediate: %q", overlay)
+	}
+
+	// Escape discards an in-progress edit without saving it.
+	selectFormRow(model, 0)
+	pressForm(model, formEnterKey)
+	pressForm(model, tea.KeyMsg{Type: tea.KeyCtrlU})
+	pressForm(model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("999")})
+	pressForm(model, formEscKey)
+	if model.form == nil || model.form.Editing || model.form.Fields[0].Value != "128000" {
+		t.Fatalf("escape did not discard the edit: %+v", model.form)
+	}
+
+	setFormValue(model, 0, "64000")
+	setFormValue(model, 11, "99")
+	selectFormRow(model, len(model.form.Fields))
+	pressForm(model, formEnterKey)
+	if model.form == nil || !strings.Contains(model.form.Status, "subagent_concurrency") {
+		t.Fatalf("invalid save was not reported: %+v", model.form)
+	}
+	reloaded, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Context.WindowTokens != 128000 {
+		t.Fatalf("invalid save changed the config: %+v", reloaded.Context)
+	}
+
+	setFormValue(model, 11, "4")
+	setFormValue(model, 10, "plan")
+	selectFormRow(model, len(model.form.Fields))
+	pressForm(model, formEnterKey)
+	if model.form != nil {
+		t.Fatalf("save did not close the form: %q", model.form.Status)
+	}
+	if !strings.Contains(model.status, "restart") {
+		t.Fatalf("status does not mention restart: %q", model.status)
+	}
+	if model.permissions.Mode() != permissions.ModePlan {
+		t.Fatalf("permission mode was not applied immediately: %s", model.permissions.Mode())
+	}
+
+	reloaded, err = config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Context.WindowTokens != 64000 || reloaded.SubagentConcurrency != 4 {
+		t.Fatalf("saved settings = context %d concurrency %d", reloaded.Context.WindowTokens, reloaded.SubagentConcurrency)
+	}
+	if reloaded.Permissions.Mode != "plan" || reloaded.RTK.Path != "/opt/rtk" || reloaded.RTKEnabled() {
+		t.Fatalf("saved settings = %+v %+v", reloaded.Permissions, reloaded.RTK)
+	}
+	if reloaded.Budget.MaxTokens != 10 || reloaded.Web.TimeoutSeconds != 15 {
+		t.Fatalf("unrelated settings were overwritten: %+v %+v", reloaded.Budget, reloaded.Web)
+	}
+}
+
+func TestConfigMenusBlockSavingWhileSubagentsActive(t *testing.T) {
+	model, project := configEditorModel(t, `providers:
+  openai:
+    base_url: https://api.example/v1
+    api_key_env: TEST_KEY
+context:
+  window_tokens: 1000
+`)
+	manager := subagents.NewManager(subagents.Options{
+		Profiles:      map[string]subagents.Profile{"worker": {Description: "worker"}},
+		MaxConcurrent: 1,
+		Factory: func(subagents.Profile, string) (subagents.WorkerDeps, error) {
+			return subagents.WorkerDeps{Runtime: agent.Runtime{Provider: blockingProvider{}}}, nil
+		},
+	})
+	t.Cleanup(func() { _ = manager.Close() })
+	model.subagents = manager
+	worker, err := manager.Delegate("worker", "hold configuration", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(worker.Cancel)
+
+	model.openSettingsOverlay()
+	setFormValue(model, 0, "999")
+	selectFormRow(model, len(model.form.Fields))
+	pressForm(model, formEnterKey)
+	if model.form == nil || !strings.Contains(model.form.Status, "active subagent") {
+		t.Fatalf("active-subagent save was not blocked: %+v", model.form)
+	}
+	pressForm(model, formEscKey)
+	reloaded, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Context.WindowTokens != 1000 {
+		t.Fatalf("active-subagent save changed the config: %+v", reloaded.Context)
+	}
+
+	model.openProvidersOverlay()
+	selectFormRow(model, 0)
+	pressForm(model, formEnterKey)
+	selectFormRow(model, 3)
+	pressForm(model, formEnterKey)
+	if model.form == nil || !strings.Contains(model.form.Status, "active subagent") {
+		t.Fatalf("active-subagent provider removal was not blocked: %+v", model.form)
+	}
+	reloaded, err = config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.Providers["openai"]; !ok {
+		t.Fatal("active-subagent removal deleted the provider")
+	}
+}
+
+func TestConfigMenusBlockSavingDuringActiveTurn(t *testing.T) {
+	model, project := configEditorModel(t, `providers:
+  openai:
+    base_url: https://api.example/v1
+    api_key_env: TEST_KEY
+context:
+  window_tokens: 1000
+`)
+	model.turnActive = true
+	model.openSettingsOverlay()
+	if model.form == nil {
+		t.Fatal("settings menu did not open")
+	}
+	setFormValue(model, 0, "999")
+	selectFormRow(model, len(model.form.Fields))
+	pressForm(model, formEnterKey)
+	if model.form == nil || !strings.Contains(model.form.Status, "wait for the active turn") {
+		t.Fatalf("active-turn save was not blocked: %+v", model.form)
+	}
+	pressForm(model, formEscKey)
+	reloaded, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Context.WindowTokens != 1000 {
+		t.Fatalf("active-turn save changed the config: %+v", reloaded.Context)
+	}
+
+	model.openProvidersOverlay()
+	selectFormRow(model, 0)
+	pressForm(model, formEnterKey)
+	selectFormRow(model, 3)
+	pressForm(model, formEnterKey)
+	if model.form == nil || !strings.Contains(model.form.Status, "wait for the active turn") {
+		t.Fatalf("active-turn provider removal was not blocked: %+v", model.form)
+	}
+	reloaded, err = config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.Providers["openai"]; !ok {
+		t.Fatal("active-turn removal deleted the provider")
+	}
+}

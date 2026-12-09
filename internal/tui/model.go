@@ -62,6 +62,10 @@ type Model struct {
 	overlayIndex   int
 	overlayApply   func(int)
 	overlayTitle   string
+	// form is the inline editor used by the interactive configuration menus.
+	form *overlayForm
+	// browser is the searchable session list opened by /sessions.
+	browser        *sessionBrowser
 	agentState     string
 	spinnerFrame   int
 	history        []string
@@ -349,6 +353,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if handled, cmd := m.handleApprovalKey(msg); handled {
 			return m, cmd
+		}
+		if m.form != nil {
+			return m, m.handleFormKey(msg)
+		}
+		if m.browser != nil {
+			return m, m.handleSessionsKey(msg)
 		}
 		if m.overlayOptions != nil {
 			cmd := m.handleOverlayOptionsKey(msg)

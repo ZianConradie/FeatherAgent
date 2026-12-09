@@ -151,55 +151,6 @@ func (m *Model) resumeSession(id string) {
 	m.status = "ready"
 }
 
-// openSessionsOverlay lists stored sessions and allows resuming one.
-func (m *Model) openSessionsOverlay() {
-	store := m.sessionStore()
-	if store == nil {
-		m.overlay = "No session store is available"
-		return
-	}
-	metas, err := store.List()
-	if err != nil {
-		m.overlay = "Sessions: " + err.Error()
-		return
-	}
-	loc := timeZone()
-	var options []string
-	var lines []string
-	var selectedID string
-	for _, meta := range metas {
-		if session, loadErr := store.Load(meta.ID); loadErr == nil {
-			if firstUserMessage(session.Messages) != "" {
-				if session.Metadata.ID == (m.runtime.Session.ID) {
-					selectedID = session.Metadata.ID
-				}
-				options = append(options, meta.ID)
-				title := firstUserMessage(session.Messages)
-				if title == "" {
-					title = "empty"
-				}
-				lines = append(lines, fmt.Sprintf("%s  %s  %s  %s", meta.ID, meta.WorkingDir, title, meta.CreatedAt.In(loc).Format("2006-01-02 15:04:05")))
-			}
-		}
-	}
-	if len(options) == 0 {
-		m.overlay = "No sessions found"
-		return
-	}
-	index := 0
-	for i, id := range options {
-		if id == selectedID {
-			index = i
-			break
-		}
-	}
-	text := "Sessions (↑/↓ select, Enter resume, Esc close)\n\n" + strings.Join(lines, "\n")
-	m.overlay = text
-	m.openOverlayOptions(text, options, index, func(i int) { m.resumeSession(options[i]) })
-	m.overlayTitle = "Sessions ("
-	m.overlay = sessionsOverlayLines(m.overlay, options, m.overlayIndex)
-}
-
 // openModelOverlay lists configured model roles with their profile model
 // and reasoning effort; selecting one applies it to the runtime agent.
 func (m *Model) openModelOverlay() {
@@ -248,77 +199,6 @@ func (m *Model) openModelOverlay() {
 		m.runtime.Agent.Effort = profile.Effort
 		m.status = "model: " + profile.Model + " · effort " + profile.Effort
 	})
-}
-
-// openProvidersOverlay lists configured providers and whether their
-// credential environment variable is present. Secret values are never
-// displayed.
-func (m *Model) openProvidersOverlay() {
-	cfg, err := config.Load(m.workingDir())
-	if err != nil {
-		m.overlay = "Providers: " + err.Error()
-		return
-	}
-	if len(cfg.Providers) == 0 {
-		m.overlay = "No providers configured"
-		return
-	}
-	names := make([]string, 0, len(cfg.Providers))
-	for name := range cfg.Providers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	var lines []string
-	for _, name := range names {
-		provider := cfg.Providers[name]
-		credential := "none"
-		if provider.APIKeyEnv != "" {
-			if _, ok := os.LookupEnv(provider.APIKeyEnv); ok {
-				credential = "loaded"
-			} else {
-				credential = "missing env " + provider.APIKeyEnv
-			}
-		}
-		lines = append(lines, fmt.Sprintf("%s  %s  api_key_env=%s  credential=%s", name, provider.BaseURL, provider.APIKeyEnv, credential))
-	}
-	text := "Providers (credentials live in credentials.sh)\n\n" + strings.Join(lines, "\n")
-	m.overlay = text
-}
-
-// openSettingsOverlay lists the effective application settings.
-func (m *Model) openSettingsOverlay() {
-	cfg, err := config.Load(m.workingDir())
-	if err != nil {
-		m.overlay = "Settings: " + err.Error()
-		return
-	}
-	mode := cfg.PermissionMode()
-	if mode == "" {
-		mode = "manual"
-	}
-	var lines []string
-	lines = append(lines, "Settings")
-	lines = append(lines, fmt.Sprintf("permissions.mode: %s (change with /permissions)", mode))
-	lines = append(lines, fmt.Sprintf("web.provider: %s", cfg.Web.Provider))
-	if cfg.Web.Python != "" {
-		lines = append(lines, fmt.Sprintf("web.python: %s", cfg.Web.Python))
-	}
-	if cfg.Web.TimeoutSeconds > 0 {
-		lines = append(lines, fmt.Sprintf("web.timeout_seconds: %d", cfg.Web.TimeoutSeconds))
-	}
-	if cfg.Web.CacheSeconds > 0 {
-		lines = append(lines, fmt.Sprintf("web.cache_seconds: %d", cfg.Web.CacheSeconds))
-	}
-	lines = append(lines, fmt.Sprintf("rtk.enabled: %t", cfg.RTKEnabled()))
-	if cfg.RTK.Path != "" {
-		lines = append(lines, fmt.Sprintf("rtk.path: %s", cfg.RTK.Path))
-	}
-	lines = append(lines, fmt.Sprintf("budget.max_tokens: %d", cfg.Budget.MaxTokens))
-	lines = append(lines, fmt.Sprintf("budget.max_cost_usd: %v", cfg.Budget.MaxCostUSD))
-	lines = append(lines, fmt.Sprintf("context.window_tokens: %d", cfg.Context.WindowTokens))
-	lines = append(lines, fmt.Sprintf("subagent_concurrency: %d", cfg.SubagentConcurrency))
-	text := strings.Join(lines, "\n")
-	m.overlay = text
 }
 
 // rebindRuntime rebuilds model state from a runtime (used by /new and

@@ -1,0 +1,493 @@
+package tui
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/permissions"
+	"github.com/featheragent/featheragent/internal/subagents"
+)
+
+// formField is one row in an interactive configuration overlay. Editable rows
+// open an inline text buffer; action rows run a callback.
+type formField struct {
+	Label    string
+	Value    string
+	Note     string
+	Editable bool
+	Run      func(*overlayForm) error
+}
+
+// overlayForm is a small keyboard-driven editor rendered through the existing
+// overlay plumbing. Nothing is persisted until Save runs, so Esc discards all
+// edits. Values are validated by the save callback before any write.
+type overlayForm struct {
+	Title     string
+	Help      string
+	Fields    []formField
+	Index     int
+	Editing   bool
+	Buffer    string
+	Status    string
+	SaveLabel string
+	Save      func(*overlayForm) (string, error)
+}
+
+func (f *overlayForm) render() string {
+	var out strings.Builder
+	out.WriteString(f.Title)
+	if f.Help != "" {
+		out.WriteString("\n")
+		out.WriteString(dimStyle.Render(f.Help))
+	}
+	out.WriteString("\n\n")
+	for i, field := range f.Fields {
+		selected := i == f.Index
+		prefix := "  "
+		if selected {
+			prefix = "> "
+		}
+		var line string
+		switch {
+		case field.Editable && selected && f.Editing:
+			line = prefix + field.Label + ": " + f.Buffer + "█"
+		case field.Editable:
+			line = prefix + field.Label + ": " + field.Value
+		default:
+			line = prefix + field.Label
+			if field.Value != "" {
+				line += "  " + field.Value
+			}
+		}
+		if field.Note != "" {
+			line += "  (" + field.Note + ")"
+		}
+		if selected {
+			line = selectedStyle.Render(line)
+		}
+		out.WriteString(line)
+		out.WriteString("\n")
+	}
+	if f.SaveLabel != "" {
+		line := "  " + f.SaveLabel
+		if f.Index == len(f.Fields) {
+			line = selectedStyle.Render("> " + f.SaveLabel)
+		}
+		out.WriteString(line)
+		out.WriteString("\n")
+	}
+	out.WriteString("\n")
+	if f.Editing {
+		out.WriteString("type a value · Enter confirm · Esc discard · Ctrl+U clear")
+	} else {
+		out.WriteString("↑/↓ select · Enter edit or run · Esc cancel")
+	}
+	if f.Status != "" {
+		out.WriteString("\n")
+		out.WriteString(f.Status)
+	}
+	return out.String()
+}
+
+// configMutationBlocked explains why configuration cannot change right now.
+// Both the parent turn and running subagents may hold config-derived state, so
+// mutations wait for them to finish instead of being applied underneath them.
+func (m *Model) configMutationBlocked() string {
+	if m.turnActive {
+		return "wait for the active turn before changing configuration"
+	}
+	manager := m.subagents
+	if manager == nil && m.runtime != nil {
+		manager, _ = m.runtime.Subagents.(*subagents.Manager)
+	}
+	if manager != nil && manager.Active() > 0 {
+		return fmt.Sprintf("wait for %d active subagent(s) before changing configuration", manager.Active())
+	}
+	return ""
+}
+
+func (m *Model) openForm(form *overlayForm) {
+	m.form = form
+	m.overlayOptions = nil
+	m.overlayApply = nil
+	m.overlayTitle = ""
+	m.overlay = form.render()
+}
+
+func (m *Model) closeForm() {
+	m.form = nil
+	m.overlay = ""
+}
+
+// handleFormKey drives the inline form. Escape cancels without saving, Enter
+// edits a value or runs the selected action, and arrows move the selection.
+func (m *Model) handleFormKey(msg tea.KeyMsg) tea.Cmd {
+	form := m.form
+	if form == nil {
+		return nil
+	}
+	key := msg.String()
+	if form.Editing {
+		switch key {
+		case "esc":
+			form.Editing = false
+			form.Buffer = ""
+			form.Status = ""
+		case "enter":
+			form.Fields[form.Index].Value = strings.TrimSpace(form.Buffer)
+			form.Editing = false
+			form.Buffer = ""
+			form.Status = ""
+		case "backspace":
+			if form.Buffer != "" {
+				runes := []rune(form.Buffer)
+				form.Buffer = string(runes[:len(runes)-1])
+			}
+		case "ctrl+u":
+			form.Buffer = ""
+		case "ctrl+c":
+			m.closeForm()
+			return tea.Quit
+		default:
+			if len(msg.Runes) > 0 {
+				form.Buffer += string(msg.Runes)
+			}
+		}
+		m.overlay = form.render()
+		return nil
+	}
+	switch key {
+	case "esc":
+		m.closeForm()
+	case "up", "shift+tab":
+		if form.Index > 0 {
+			form.Index--
+		}
+	case "down", "tab":
+		last := len(form.Fields) - 1
+		if form.SaveLabel != "" {
+			last++
+		}
+		if form.Index < last {
+			form.Index++
+		}
+	case "enter":
+		if form.Index == len(form.Fields) && form.SaveLabel != "" {
+			if blocked := m.configMutationBlocked(); blocked != "" {
+				form.Status = blocked
+				break
+			}
+			note, err := form.Save(form)
+			if err != nil {
+				form.Status = err.Error()
+				break
+			}
+			m.closeForm()
+			m.status = note
+			return nil
+		}
+		field := form.Fields[form.Index]
+		if field.Run != nil {
+			if err := field.Run(form); err != nil {
+				form.Status = err.Error()
+			}
+		} else if field.Editable {
+			form.Editing = true
+			form.Buffer = field.Value
+			form.Status = ""
+		}
+	}
+	if m.form == nil {
+		return nil
+	}
+	m.overlay = form.render()
+	return nil
+}
+
+// openProvidersOverlay lists configured providers with credential
+// availability and opens the editor for add, edit and remove actions. Secret
+// credential values are never read or displayed.
+func (m *Model) openProvidersOverlay() {
+	cfg, err := config.Load(m.workingDir())
+	if err != nil {
+		m.overlay = "Providers: " + err.Error()
+		return
+	}
+	names := make([]string, 0, len(cfg.Providers))
+	for name := range cfg.Providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	fields := make([]formField, 0, len(names)+1)
+	for _, name := range names {
+		provider := cfg.Providers[name]
+		env := provider.APIKeyEnv
+		if env == "" {
+			env = "no api_key_env"
+		}
+		credential := "no credential"
+		if provider.APIKeyEnv != "" {
+			if value, ok := os.LookupEnv(provider.APIKeyEnv); ok && value != "" {
+				credential = "credential loaded"
+			} else {
+				credential = "credential missing"
+			}
+		}
+		value := provider.BaseURL + " · env " + env + " · " + credential
+		providerName := name
+		fields = append(fields, formField{
+			Label: name,
+			Value: value,
+			Run:   func(*overlayForm) error { m.openProviderEditor(providerName); return nil },
+		})
+	}
+	fields = append(fields, formField{
+		Label: "+ Add provider",
+		Run:   func(*overlayForm) error { m.openProviderEditor(""); return nil },
+	})
+	m.openForm(&overlayForm{
+		Title:  "Providers",
+		Help:   "Credentials are read from the named environment variable; secret values are never stored or displayed.",
+		Fields: fields,
+	})
+}
+
+// openProviderEditor edits one provider, or adds a new one when name is empty.
+func (m *Model) openProviderEditor(name string) {
+	cfg, err := config.Load(m.workingDir())
+	if err != nil {
+		if m.form != nil {
+			m.form.Status = err.Error()
+		} else {
+			m.overlay = "Providers: " + err.Error()
+		}
+		return
+	}
+	existing, exists := cfg.Providers[name]
+	title := "Add provider"
+	if exists {
+		title = "Edit provider " + name
+	}
+	fields := []formField{
+		{Label: "Name", Value: name, Editable: true},
+		{Label: "Base URL", Value: existing.BaseURL, Editable: true},
+		{Label: "API key env", Value: existing.APIKeyEnv, Editable: true},
+	}
+	if exists {
+		fields = append(fields, formField{
+			Label: "Remove provider",
+			Run: func(*overlayForm) error {
+				if blocked := m.configMutationBlocked(); blocked != "" {
+					return errors.New(blocked)
+				}
+				current, err := config.Load(m.workingDir())
+				if err != nil {
+					return err
+				}
+				providers := make(map[string]config.Provider, len(current.Providers))
+				for providerName, provider := range current.Providers {
+					providers[providerName] = provider
+				}
+				delete(providers, name)
+				if err := config.SaveProviders(m.workingDir(), providers); err != nil {
+					return err
+				}
+				m.closeForm()
+				m.status = "provider " + name + " removed · restart required"
+				return nil
+			},
+		})
+	}
+	form := &overlayForm{
+		Title:     title,
+		Help:      "Only the environment variable name is stored. Values are validated before saving.",
+		Fields:    fields,
+		SaveLabel: "Save provider",
+	}
+	form.Save = func(form *overlayForm) (string, error) {
+		newName := strings.TrimSpace(form.Fields[0].Value)
+		baseURL := strings.TrimSpace(form.Fields[1].Value)
+		apiKeyEnv := strings.TrimSpace(form.Fields[2].Value)
+		if newName == "" {
+			return "", errors.New("provider name is required")
+		}
+		current, err := config.Load(m.workingDir())
+		if err != nil {
+			return "", err
+		}
+		providers := make(map[string]config.Provider, len(current.Providers)+1)
+		for providerName, provider := range current.Providers {
+			providers[providerName] = provider
+		}
+		if newName != name {
+			if _, taken := providers[newName]; taken {
+				return "", fmt.Errorf("provider %q already exists", newName)
+			}
+			delete(providers, name)
+		}
+		providers[newName] = config.Provider{BaseURL: baseURL, APIKeyEnv: apiKeyEnv}
+		if err := config.SaveProviders(m.workingDir(), providers); err != nil {
+			return "", err
+		}
+		return "provider " + newName + " saved · restart required", nil
+	}
+	m.openForm(form)
+}
+
+const (
+	noteImmediate = "immediate"
+	noteRestart   = "restart"
+)
+
+// openSettingsOverlay presents the editable application settings. Saving
+// validates every value first; only the permission mode is applied live.
+func (m *Model) openSettingsOverlay() {
+	cfg, err := config.Load(m.workingDir())
+	if err != nil {
+		m.overlay = "Settings: " + err.Error()
+		return
+	}
+	rtkEnabled := "auto"
+	if cfg.RTK.Enabled != nil {
+		rtkEnabled = "off"
+		if *cfg.RTK.Enabled {
+			rtkEnabled = "on"
+		}
+	}
+	fields := []formField{
+		{Label: "Context window tokens", Value: strconv.Itoa(cfg.Context.WindowTokens), Editable: true, Note: noteRestart},
+		{Label: "Budget max tokens", Value: strconv.FormatInt(cfg.Budget.MaxTokens, 10), Editable: true, Note: noteRestart},
+		{Label: "Budget max cost USD", Value: strconv.FormatFloat(cfg.Budget.MaxCostUSD, 'g', -1, 64), Editable: true, Note: noteRestart},
+		{Label: "Web provider", Value: cfg.Web.Provider, Editable: true, Note: noteRestart},
+		{Label: "Web python", Value: cfg.Web.Python, Editable: true, Note: noteRestart},
+		{Label: "Web timeout seconds", Value: strconv.Itoa(cfg.Web.TimeoutSeconds), Editable: true, Note: noteRestart},
+		{Label: "Web cache seconds", Value: strconv.Itoa(cfg.Web.CacheSeconds), Editable: true, Note: noteRestart},
+		{Label: "RTK enabled (auto/on/off)", Value: rtkEnabled, Editable: true, Note: noteRestart},
+		{Label: "RTK path", Value: cfg.RTK.Path, Editable: true, Note: noteRestart},
+		{Label: "RTK timeout seconds", Value: strconv.Itoa(cfg.RTK.TimeoutSeconds), Editable: true, Note: noteRestart},
+		{Label: "Permission mode", Value: cfg.PermissionMode(), Editable: true, Note: noteImmediate},
+		{Label: "Subagent concurrency", Value: strconv.Itoa(cfg.SubagentConcurrency), Editable: true, Note: noteRestart},
+	}
+	form := &overlayForm{
+		Title:     "Settings",
+		Help:      "Changes marked immediate apply now; changes marked restart take effect after restarting FeatherAgent.",
+		Fields:    fields,
+		SaveLabel: "Save settings",
+	}
+	form.Save = func(form *overlayForm) (string, error) {
+		base, err := config.Load(m.workingDir())
+		if err != nil {
+			return "", err
+		}
+		window, err := formInt(form, 0, "context window tokens")
+		if err != nil {
+			return "", err
+		}
+		maxTokens, err := formInt64(form, 1, "budget max tokens")
+		if err != nil {
+			return "", err
+		}
+		maxCost, err := formFloat(form, 2, "budget max cost USD")
+		if err != nil {
+			return "", err
+		}
+		webTimeout, err := formInt(form, 5, "web timeout seconds")
+		if err != nil {
+			return "", err
+		}
+		webCache, err := formInt(form, 6, "web cache seconds")
+		if err != nil {
+			return "", err
+		}
+		rtkTimeout, err := formInt(form, 9, "RTK timeout seconds")
+		if err != nil {
+			return "", err
+		}
+		concurrency, err := formInt(form, 11, "subagent concurrency")
+		if err != nil {
+			return "", err
+		}
+		rtk, err := parseRTKEnabled(strings.TrimSpace(form.Fields[7].Value))
+		if err != nil {
+			return "", err
+		}
+		updated := base
+		updated.Context.WindowTokens = window
+		updated.Budget.MaxTokens = maxTokens
+		updated.Budget.MaxCostUSD = maxCost
+		updated.Web.Provider = strings.TrimSpace(form.Fields[3].Value)
+		updated.Web.Python = strings.TrimSpace(form.Fields[4].Value)
+		updated.Web.TimeoutSeconds = webTimeout
+		updated.Web.CacheSeconds = webCache
+		updated.RTK.Enabled = rtk
+		updated.RTK.Path = strings.TrimSpace(form.Fields[8].Value)
+		updated.RTK.TimeoutSeconds = rtkTimeout
+		updated.Permissions.Mode = strings.TrimSpace(form.Fields[10].Value)
+		updated.SubagentConcurrency = concurrency
+		if err := updated.Validate(); err != nil {
+			return "", err
+		}
+		if err := config.SaveSettings(m.workingDir(), updated); err != nil {
+			return "", err
+		}
+		if m.permissions != nil {
+			mode, err := permissions.ParseMode(updated.PermissionMode())
+			if err != nil {
+				return "", err
+			}
+			if err := m.permissions.SetMode(mode); err != nil {
+				return "", fmt.Errorf("settings saved; permission mode not applied: %w", err)
+			}
+		}
+		return "settings saved · permission mode applies now; other changes after restart", nil
+	}
+	m.openForm(form)
+}
+
+func formInt(form *overlayForm, index int, name string) (int, error) {
+	raw := strings.TrimSpace(form.Fields[index].Value)
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a whole number", name)
+	}
+	return value, nil
+}
+
+func formInt64(form *overlayForm, index int, name string) (int64, error) {
+	raw := strings.TrimSpace(form.Fields[index].Value)
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a whole number", name)
+	}
+	return value, nil
+}
+
+func formFloat(form *overlayForm, index int, name string) (float64, error) {
+	raw := strings.TrimSpace(form.Fields[index].Value)
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a number", name)
+	}
+	return value, nil
+}
+
+func parseRTKEnabled(raw string) (*bool, error) {
+	switch strings.ToLower(raw) {
+	case "", "auto":
+		return nil, nil
+	case "on", "true", "enabled":
+		enabled := true
+		return &enabled, nil
+	case "off", "false", "disabled":
+		disabled := false
+		return &disabled, nil
+	default:
+		return nil, errors.New("RTK enabled must be auto, on or off")
+	}
+}
