@@ -51,6 +51,11 @@ func (r *Runtime) Run(ctx context.Context, input string) (<-chan agent.Event, <-
 	return r.RunWithSteering(ctx, input, nil)
 }
 
+// ResumeMailbox starts a persisted model round driven only by pending mailbox reports.
+func (r *Runtime) ResumeMailbox(ctx context.Context) (<-chan agent.Event, <-chan agent.Result) {
+	return r.runWithSteering(ctx, "", nil, true)
+}
+
 // Compact manually summarizes the current context into a new replacement
 // context record. The original JSONL records are never removed.
 func (r *Runtime) Compact(ctx context.Context) (agent.CompactionResult, error) {
@@ -85,6 +90,10 @@ func (r *Runtime) Compact(ctx context.Context) (agent.CompactionResult, error) {
 }
 
 func (r *Runtime) RunWithSteering(ctx context.Context, input string, steering <-chan string) (<-chan agent.Event, <-chan agent.Result) {
+	return r.runWithSteering(ctx, input, steering, false)
+}
+
+func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-chan string, mailboxOnly bool) (<-chan agent.Event, <-chan agent.Result) {
 	out := make(chan agent.Event, 1)
 	results := make(chan agent.Result, 1)
 	go func() {
@@ -101,13 +110,21 @@ func (r *Runtime) RunWithSteering(ctx context.Context, input string, steering <-
 		}
 		runtime := r.Agent
 		runtime.History = saved.Messages
-		if err := r.Store.Append(r.Session.ID, Record{Type: "user_message", Content: input}); err != nil {
-			r.finish(out, results, "", fmt.Errorf("persist user message: %w", err))
-			return
+		if input != "" {
+			if err := r.Store.Append(r.Session.ID, Record{Type: "user_message", Content: input}); err != nil {
+				r.finish(out, results, "", fmt.Errorf("persist user message: %w", err))
+				return
+			}
 		}
 		runCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		events, result := runtime.RunWithSteering(runCtx, input, steering)
+		var events <-chan agent.Event
+		var result <-chan agent.Result
+		if mailboxOnly {
+			events, result = runtime.ResumeMailbox(runCtx)
+		} else {
+			events, result = runtime.RunWithSteering(runCtx, input, steering)
+		}
 		var persistErr error
 		var activeThought string
 		var activeThoughtStarted time.Time

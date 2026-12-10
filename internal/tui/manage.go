@@ -242,6 +242,13 @@ func (m *Model) rebindRuntime(rt *sessions.Runtime) {
 	}
 	m.clearPreviousSessionState()
 	m.runtime = rt
+	if manager, ok := rt.Subagents.(*subagents.Manager); ok {
+		if manager.SessionID() != rt.Session.ID {
+			manager.DiscardMessages()
+		}
+		m.subagents = manager
+		manager.SetSessionID(rt.Session.ID)
+	}
 	m.panes = NewPaneManager(m.width, max(1, m.height-7))
 	m.setSnapshot(rt.Agent.History)
 	m.restoreChatBlocks(rt)
@@ -255,7 +262,6 @@ func (m *Model) rebindRuntime(rt *sessions.Runtime) {
 	m.skills = rt.Skills
 	if manager, ok := rt.Subagents.(*subagents.Manager); ok {
 		m.subagents = manager
-		manager.SetSessionID(rt.Session.ID)
 		if rt.Store != nil {
 			manager.SetPersist(func(event subagents.PersistedEvent) error {
 				return rt.Store.Append(rt.Session.ID, sessions.Record{

@@ -175,9 +175,9 @@ func (m *Model) Init() tea.Cmd {
 	if m.initialPrompt != "" {
 		prompt := m.initialPrompt
 		m.initialPrompt = ""
-		return tea.Batch(tickCmd(tickIntervalFor(true)), m.waitApproval(), m.waitClarification(), m.startTurn(prompt), m.waitSubagentEvent())
+		return tea.Batch(tickCmd(tickIntervalFor(true)), m.waitApproval(), m.waitClarification(), m.startTurn(prompt), m.waitSubagentEvent(), m.waitParentMessages())
 	}
-	return tea.Batch(tickCmd(tickIntervalFor(false)), m.waitApproval(), m.waitClarification(), m.waitSubagentEvent())
+	return tea.Batch(tickCmd(tickIntervalFor(false)), m.waitApproval(), m.waitClarification(), m.waitSubagentEvent(), m.waitParentMessages())
 }
 
 // waitApproval blocks in a tea command until the runtime asks for permission.
@@ -280,6 +280,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case subagentEventMsg:
 		cmd := m.handleSubagentEvent(msg.event)
 		return m, tea.Batch(cmd, m.waitSubagentEvent())
+	case parentMessagesReadyMsg:
+		if msg.session != m.sessionID() {
+			return m, nil
+		}
+		if m.attached != nil || m.turnActive {
+			m.subagents.NotifyParentMessages()
+			return m, nil
+		}
+		if !m.subagents.HasMessages() {
+			return m, m.waitParentMessages()
+		}
+		// Start a neutral continuation; Runtime drains the mailbox into context.
+		return m, m.resumeSubagentTurn()
 	case nestedEventMsg:
 		return m, m.handleNestedEvent(msg)
 	case nestedEventClosedMsg:
@@ -332,6 +345,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.status = "ready"
 			m.agentState = "COMPLETED"
+		}
+		if m.subagents != nil && m.subagents.HasMessages() {
+			if errors.Is(msg.result.Err, context.Canceled) || errors.Is(msg.result.Err, context.DeadlineExceeded) {
+				return m, m.waitParentMessages()
+			}
+			return m, m.resumeSubagentTurn()
 		}
 		if len(m.queued) > 0 {
 			next := m.queued[0]
@@ -623,6 +642,15 @@ func (m *Model) handleInput(text string) tea.Cmd {
 	m.history = append(m.history, text)
 	m.historyAt = -1
 	switch {
+	case text == "/copy":
+		for i := len(m.snapshot) - 1; i >= 0; i-- {
+			msg := m.snapshot[i]
+			if msg.Role == "assistant" && strings.TrimSpace(msg.Content) != "" {
+				return m.copyToClipboard(msg.Content, "latest assistant message copied")
+			}
+		}
+		m.status = "no assistant message to copy"
+		return nil
 	case text == "/help":
 		m.overlay = "Commands: /new · /sessions · /model · /providers · /settings · /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /mcp · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
 	case text == "/new":
@@ -744,6 +772,20 @@ func (m *Model) startTurn(text string) tea.Cmd {
 	m.status = "working"
 	m.agentState = "THINKING"
 	m.addChatMessage("user", text)
+	return waitEvent(m.turnEvents)
+}
+
+func (m *Model) resumeSubagentTurn() tea.Cmd {
+	if m.runtime == nil || m.turnActive || m.subagents == nil {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.turnCancel = cancel
+	m.steering = nil
+	m.turnEvents, m.turnResult = m.runtime.ResumeMailbox(ctx)
+	m.turnActive = true
+	m.status = "working"
+	m.agentState = "THINKING"
 	return waitEvent(m.turnEvents)
 }
 

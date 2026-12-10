@@ -2,6 +2,15 @@
 
 All notable changes for FeatherAgent are documented here.
 
+## v0.2.0 (pre-alpha) — Subagent and TUI refinements
+
+### Added
+
+- Added the `/copy` slash command to copy chat content to the clipboard.
+- Parent agents automatically resume when a subagent finishes, including when waiting for worker completion.
+- Subagent messages are isolated by session, preventing messages from leaking across sessions.
+- Added regression tests for `/copy`, automatic parent resumption, and subagent-message session isolation.
+
 ## v0.1.0 (pre-alpha) — Milestone 10
 
 First public release candidate, built on the Milestone 1–9 runtime and the Milestone 10A/B deployment and live-testing fixes.

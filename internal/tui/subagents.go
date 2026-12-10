@@ -12,6 +12,7 @@ import (
 )
 
 type subagentEventMsg struct{ event subagents.Event }
+type parentMessagesReadyMsg struct{ session string }
 type nestedEventMsg struct {
 	id    string
 	event agent.Event
@@ -25,6 +26,22 @@ type nestedApprovalClosedMsg struct{ id string }
 type nestedClarificationMsg struct {
 	id      string
 	request *interaction.Request
+}
+
+func (m *Model) waitParentMessages() tea.Cmd {
+	if m.subagents == nil {
+		return nil
+	}
+	ready := m.subagents.MessagesReady()
+	session := m.sessionID()
+	return func() tea.Msg {
+		select {
+		case <-ready:
+			return parentMessagesReadyMsg{session: session}
+		case <-m.subagents.Done():
+			return nil
+		}
+	}
 }
 
 func (m *Model) waitSubagentEvent() tea.Cmd {

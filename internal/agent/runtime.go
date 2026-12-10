@@ -16,13 +16,23 @@ func (r *Runtime) Run(ctx context.Context, input string) (<-chan Event, <-chan R
 
 // RunWithSteering appends queued guidance before each provider round after the initial turn.
 func (r *Runtime) RunWithSteering(ctx context.Context, input string, steering <-chan string) (<-chan Event, <-chan Result) {
+	return r.runAsync(ctx, input, steering, false)
+}
+
+// ResumeMailbox starts a model round using queued mailbox messages without
+// adding a synthetic user prompt.
+func (r *Runtime) ResumeMailbox(ctx context.Context) (<-chan Event, <-chan Result) {
+	return r.runAsync(ctx, "", nil, true)
+}
+
+func (r *Runtime) runAsync(ctx context.Context, input string, steering <-chan string, mailboxOnly bool) (<-chan Event, <-chan Result) {
 	events := make(chan Event, 1)
 	results := make(chan Result, 1)
 	go func() {
 		defer close(events)
 		defer close(results)
 		runCtx, stop := context.WithCancel(ctx)
-		text, err := r.run(runCtx, input, steering, func(e Event) bool {
+		text, err := r.run(runCtx, input, steering, mailboxOnly, func(e Event) bool {
 			select {
 			case events <- e:
 				return true
@@ -54,7 +64,7 @@ func (r *Runtime) RunWithSteering(ctx context.Context, input string, steering <-
 	return events, results
 }
 
-func (r *Runtime) run(ctx context.Context, input string, steering <-chan string, emit func(Event) bool) (string, error) {
+func (r *Runtime) run(ctx context.Context, input string, steering <-chan string, mailboxOnly bool, emit func(Event) bool) (string, error) {
 	if r.Provider == nil {
 		return "", errors.New("provider is required")
 	}
@@ -81,7 +91,11 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 	if r.SystemPrompt != "" && (len(messages) == 0 || messages[0].Role != "system" || messages[0].Content != r.SystemPrompt) {
 		messages = append([]Message{{Role: "system", Content: r.SystemPrompt}}, messages...)
 	}
-	messages = append(messages, Message{Role: "user", Content: input})
+	if input != "" {
+		messages = append(messages, Message{Role: "user", Content: input})
+	} else if mailboxOnly && r.Mailbox == nil {
+		return "", errors.New("mailbox is unavailable")
+	}
 	steer := steering
 	loopCounts := map[string]int{}
 	progressByKey := map[string]uint64{}
@@ -130,6 +144,19 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 			return "", err
 		}
 		if len(calls) == 0 {
+			// A mailbox message arriving while the provider was generating must be
+			// consumed before ending this turn, rather than stranded until the next user turn.
+			if r.Mailbox != nil {
+				pending := r.Mailbox.DrainMessages()
+				for _, message := range pending {
+					if strings.TrimSpace(message.Content) != "" {
+						messages = append(messages, message)
+					}
+				}
+				if len(pending) > 0 {
+					continue
+				}
+			}
 			messages = append(messages, Message{Role: "assistant", Content: response})
 			if !emit(Event{Type: EventContextSnapshot, Messages: append([]Message(nil), messages...)}) {
 				return "", ctx.Err()

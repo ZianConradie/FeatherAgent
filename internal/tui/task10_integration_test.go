@@ -20,16 +20,31 @@ import (
 )
 
 type task10ScriptedProvider struct {
-	mu       sync.Mutex
-	requests []agent.Request
-	steps    [][]agent.StreamEvent
+	mu        sync.Mutex
+	requests  []agent.Request
+	steps     [][]agent.StreamEvent
+	active    int
+	maxActive int
+	started   chan int
+	gate      chan struct{}
 }
 
 func (p *task10ScriptedProvider) Stream(_ context.Context, request agent.Request) (<-chan agent.StreamEvent, <-chan error) {
 	p.mu.Lock()
 	p.requests = append(p.requests, request)
 	index := len(p.requests) - 1
+	p.active++
+	if p.active > p.maxActive {
+		p.maxActive = p.active
+	}
+	if p.started != nil {
+		p.started <- index
+	}
 	p.mu.Unlock()
+	if p.gate != nil {
+		<-p.gate
+	}
+	defer func() { p.mu.Lock(); p.active--; p.mu.Unlock() }()
 	out := make(chan agent.StreamEvent, len(p.steps[index]))
 	errs := make(chan error, 1)
 	for _, step := range p.steps[index] {
@@ -194,6 +209,188 @@ func TestQueuedMessageStartsRealRuntimeTurn(t *testing.T) {
 	}
 	if len(session.Messages) != 2 || session.Messages[0].Content != "queued request" || session.Messages[1].Content != "queued answer" {
 		t.Fatalf("persisted queued messages = %+v", session.Messages)
+	}
+}
+
+type mailboxTestProvider struct {
+	mu           sync.Mutex
+	calls        int
+	active       int
+	maxActive    int
+	requests     []agent.Request
+	firstStarted chan struct{}
+	release      chan struct{}
+}
+
+func (p *mailboxTestProvider) Stream(ctx context.Context, req agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	p.mu.Lock()
+	p.calls++
+	n := p.calls
+	p.active++
+	if p.active > p.maxActive {
+		p.maxActive = p.active
+	}
+	p.requests = append(p.requests, req)
+	p.mu.Unlock()
+	out := make(chan agent.StreamEvent, 2)
+	errs := make(chan error, 1)
+	go func() {
+		defer close(out)
+		defer close(errs)
+		defer func() { p.mu.Lock(); p.active--; p.mu.Unlock() }()
+		if n == 1 && p.release != nil {
+			close(p.firstStarted)
+			select {
+			case <-p.release:
+			case <-ctx.Done():
+				errs <- ctx.Err()
+				return
+			}
+		}
+		out <- agent.StreamEvent{TextDelta: fmt.Sprintf("answer-%d", n)}
+		out <- agent.StreamEvent{Finish: true}
+	}()
+	return out, errs
+}
+func (p *mailboxTestProvider) stats() (int, int, []agent.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls, p.maxActive, append([]agent.Request(nil), p.requests...)
+}
+
+func mailboxFixture(t *testing.T, provider agent.Provider, session string) (*Model, *subagents.Manager) {
+	t.Helper()
+	store := sessions.NewStore(t.TempDir())
+	meta, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session != "" {
+		meta.ID = session
+		if err := store.Append(meta.ID, sessions.Record{Type: "session_started", Content: meta.WorkingDir}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manager := subagents.NewManager(subagents.Options{SessionID: session})
+	rt := &sessions.Runtime{Agent: agent.Runtime{Provider: provider, Mailbox: manager}, Store: store, Session: meta, Subagents: manager}
+	model := New(rt)
+	return model, manager
+}
+func completeModelTurn(t *testing.T, m *Model) {
+	t.Helper()
+	for e := range m.turnEvents {
+		m.handleEvent(e)
+	}
+	r := <-m.turnResult
+	if r.Err != nil && r.Err != context.Canceled {
+		t.Fatalf("turn: %v", r.Err)
+	}
+}
+
+func TestSubagentReportAutomaticallyResumesIdleParent(t *testing.T) {
+	p := &mailboxTestProvider{}
+	m, manager := mailboxFixture(t, p, "")
+	defer manager.Close()
+	manager.QueueParentMessage("report one")
+	m.Update(parentMessagesReadyMsg{session: m.sessionID()})
+	if !m.turnActive {
+		t.Fatal("idle parent did not resume")
+	}
+	completeModelTurn(t, m)
+	calls, _, reqs := p.stats()
+	if calls != 1 {
+		t.Fatalf("model calls=%d", calls)
+	}
+	found := false
+	for _, x := range reqs[0].Messages {
+		if x.Content == "report one" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("report absent: %+v", reqs[0].Messages)
+	}
+}
+func TestSimultaneousSubagentReportsDeliveredOnce(t *testing.T) {
+	p := &mailboxTestProvider{}
+	m, manager := mailboxFixture(t, p, "")
+	defer manager.Close()
+	manager.QueueParentMessage("report one")
+	manager.QueueParentMessage("report two")
+	m.Update(parentMessagesReadyMsg{session: m.sessionID()})
+	completeModelTurn(t, m)
+	calls, _, reqs := p.stats()
+	if calls != 1 {
+		t.Fatalf("calls=%d", calls)
+	}
+	body := fmt.Sprint(reqs[0].Messages)
+	for _, r := range []string{"report one", "report two"} {
+		if strings.Count(body, r) != 1 {
+			t.Fatalf("%q delivered %d times: %s", r, strings.Count(body, r), body)
+		}
+	}
+}
+func TestSubagentReportDuringGenerationHasNoConcurrentRound(t *testing.T) {
+	p := &mailboxTestProvider{firstStarted: make(chan struct{}), release: make(chan struct{})}
+	m, manager := mailboxFixture(t, p, "")
+	defer manager.Close()
+	m.startTurn("prompt")
+	<-p.firstStarted
+	manager.QueueParentMessage("during generation")
+	close(p.release)
+	// Wait for original turn to complete; result handler should schedule a continuation.
+	completeModelTurn(t, m)
+	deadline := time.Now().Add(3 * time.Second)
+	for m.turnActive && time.Now().Before(deadline) {
+		completeModelTurn(t, m)
+	}
+	calls, maxActive, reqs := p.stats()
+	if calls < 2 || maxActive != 1 {
+		t.Fatalf("calls=%d max concurrent=%d", calls, maxActive)
+	}
+	if !strings.Contains(fmt.Sprint(reqs[1].Messages), "during generation") {
+		t.Fatalf("report missing: %+v", reqs[1].Messages)
+	}
+}
+func TestSessionRebindDiscardsPreviousSubagentReports(t *testing.T) {
+	p := &mailboxTestProvider{}
+	m, manager := mailboxFixture(t, p, "")
+	defer manager.Close()
+	manager.QueueParentMessage("old report")
+	store := m.runtime.Store
+	meta, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.rebindRuntime(&sessions.Runtime{Agent: agent.Runtime{Provider: p, Mailbox: manager}, Store: store, Session: meta, Subagents: manager})
+	if manager.HasMessages() {
+		t.Fatal("old report remains after switch")
+	}
+	if _, cmd := m.Update(parentMessagesReadyMsg{session: "stale-session"}); cmd != nil {
+		t.Fatal("stale wake restarted session")
+	}
+	calls, _, _ := p.stats()
+	if calls != 0 {
+		t.Fatalf("old report triggered calls: %d", calls)
+	}
+}
+func TestCancellationDoesNotRestartForPendingSubagentReport(t *testing.T) {
+	p := &mailboxTestProvider{firstStarted: make(chan struct{}), release: make(chan struct{})}
+	m, manager := mailboxFixture(t, p, "")
+	defer manager.Close()
+	m.startTurn("prompt")
+	<-p.firstStarted
+	manager.QueueParentMessage("pending report")
+	m.turnCancel()
+	close(p.release)
+	completeModelTurn(t, m)
+	deadline := time.Now().Add(2 * time.Second)
+	for m.turnActive && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	calls, _, _ := p.stats()
+	if calls != 1 {
+		t.Fatalf("cancelled turn restarted; calls=%d", calls)
 	}
 }
 

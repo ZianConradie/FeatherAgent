@@ -115,6 +115,7 @@ type Manager struct {
 	nextID  atomic.Uint64
 	inboxMu sync.Mutex
 	inbox   []agent.Message
+	wake    chan struct{}
 }
 
 func NewManager(options Options) *Manager {
@@ -132,7 +133,7 @@ func NewManager(options Options) *Manager {
 		profiles: profiles, maxConcurrent: limit, factory: options.Factory, tracker: options.Tracker,
 		sessionID: options.SessionID, parentProcess: options.ParentProcess, budget: options.Budget,
 		persist: options.Persist, parentPrompt: options.ParentPrompt, ctx: ctx, cancel: cancel, done: make(chan struct{}), workers: map[string]*Worker{},
-		events: make(chan Event, 128),
+		events: make(chan Event, 128), wake: make(chan struct{}, 1),
 	}
 }
 
@@ -146,6 +147,19 @@ func (m *Manager) SetSessionID(sessionID string) {
 	m.mu.Lock()
 	m.sessionID = sessionID
 	m.mu.Unlock()
+}
+
+// MessagesReady signals that parent messages are available. It is level-triggered:
+// callers drain the mailbox after receiving it and may safely coalesce wakes.
+func (m *Manager) MessagesReady() <-chan struct{} { return m.wake }
+
+func (m *Manager) NotifyParentMessages() {
+	if m != nil && m.HasMessages() {
+		select {
+		case m.wake <- struct{}{}:
+		default:
+		}
+	}
 }
 func (m *Manager) SetPersist(persist func(PersistedEvent) error) {
 	m.mu.Lock()
@@ -411,10 +425,39 @@ func (m *Manager) Send(from, to, content string) error {
 	return nil
 }
 
+// QueueParentMessage appends a parent-directed message (used by integration clients).
+func (m *Manager) QueueParentMessage(content string) { m.enqueueParent(content) }
+
 func (m *Manager) enqueueParent(content string) {
 	m.inboxMu.Lock()
 	m.inbox = append(m.inbox, agent.Message{Role: "user", Content: content})
 	m.inboxMu.Unlock()
+	m.NotifyParentMessages()
+}
+
+// DiscardMessages clears undelivered reports when a manager is rebound to a
+// different session, preventing cross-session delivery.
+func (m *Manager) DiscardMessages() {
+	if m == nil {
+		return
+	}
+	m.inboxMu.Lock()
+	m.inbox = nil
+	m.inboxMu.Unlock()
+	select {
+	case <-m.wake:
+	default:
+	}
+}
+
+// HasMessages reports whether parent messages are pending without consuming them.
+func (m *Manager) HasMessages() bool {
+	if m == nil {
+		return false
+	}
+	m.inboxMu.Lock()
+	defer m.inboxMu.Unlock()
+	return len(m.inbox) > 0
 }
 
 // DrainMessages implements agent.Mailbox for the parent runtime.
