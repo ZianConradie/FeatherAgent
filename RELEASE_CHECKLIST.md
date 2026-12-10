@@ -1,11 +1,11 @@
 # FeatherAgent 0.1.0 Pre-alpha Release Checklist
 
-This checklist records the readiness work for the first public release. Items below are what has been verified locally; anything marked pending must still be done before publish.
+This checklist records the readiness work for the first public release. Items below are what has been verified locally; Extended verification is deferred beyond the initial pre-alpha release.
 
 ## Repository state
 - Branch: `milestone-10b-overnight`
 - Ancestor of published releases: `origin/main` head is `fe29c33` (Milestone 10A)
-- Commit we are examining / ready to publish from: `e424d12` “perf: optimize TUI rendering and adaptive pane layout”
+- Release source: final verified v0.1.0 source tree.
 - Local verification script: `GIT_PAGER=cat bash verify.sh`
 
 ## 1. Release readiness audit
@@ -35,7 +35,7 @@ This checklist records the readiness work for the first public release. Items be
 - [x] Installed standalone binary is a runnable ELF x86-64 binary and responds to `--help`
 - [x] Re-running `install.sh` preserves existing `config.yaml`, `credentials.sh` and payload files in the isolated prefix
 - [x] Re-running `install.sh` preserves installed payload files byte-for-byte, except regenerated Python bytecode files
-- [ ] Verify reinstall preservation using the actual runtime-resolved configuration, credentials, session and usage paths.
+- [x] Verified reinstall preservation of runtime configuration, credentials, sessions, usage history and project memory.
 - [x] Reinstall tests were re-run inside isolated `HOME`/`XDG`/prefix directories; the previous isolated-test note was corrected because earlier runs did not set `FEATHERAGENT_PREFIX` and therefore modified the real `~/.local` installation
 - [x] Mac/PC packages are explicitly out of scope for this release
 
@@ -49,7 +49,7 @@ This checklist records the readiness work for the first public release. Items be
 - [x] Bundled skill docs reviewed and in place; SKILL.md references TUI performance work
 
 ## 4. Repository hygiene
-- [x] `.gitignore` covers credentials, local FeatherAgent state, Python caches, RTK build output, compiled artifacts, and the distribution directory
+- [x] Generated artifacts and credential files are excluded; untracked project state is excluded from the release commit
 - [x] No existing untracked files deleted
 - [x] License present: `LICENSE` (GPLv3), `LICENSE-rtk`, `rtk-ATTRIBUTION.md`
 - [x] Third-party attribution for RTK present in the distribution payload
@@ -70,8 +70,8 @@ These numbers are brief snapshots from one idle run. They are a real-machine ref
 - [x] `go test -race ./...` passed repeatedly
 - [x] Targeted TUI regressions passed: adaptive capacity, resize queue/admission, chat-size invariant, render-cache invalidation, viewport equivalence, long-chat streaming/resize/selection stress, idle-tick interval, repeated resize state preservation
 
-## Pending before publish
-- Real-provider smoke tests: streaming, tool calls, exposed reasoning, retries/rate limits, usage and cost reporting
+## Deferred verification and publication steps
+- Extended real-provider tests: exposed reasoning, retries/rate limits and cost reporting
 - Live terminal escape-sequence behavior: modifyOtherKeys/CSI-u, paste handling, Ctrl+Shift+C vs Alt+C fallback, alt-screen behavior, mouse edge auto-scroll
 - Live HTTP MCP endpoints and additional real stdio MCP process/authorization edge cases
 - Live web search/fetch: redirects, scheme-less destinations, SSRF/trust boundaries and network-failure behavior
@@ -85,5 +85,25 @@ These numbers are brief snapshots from one idle run. They are a real-machine ref
 
 ## Notes
 - This repository is public, so no access check is required for publication. The remaining pending items are behavioral verification against live providers and platforms, not repository visibility.
-- No API credits were spent and no credentials were modified during this readiness work.
+- Offline verification required no API credits. Live benchmarks and smoke tests used the configured provider.
 - Do not commit, push, publish a release, modify credentials, or change personal configuration during remaining verification unless explicitly asked.
+
+## Final pre-alpha verification — 2026-12-10
+
+- [x] Full offline verification suite passed after final code changes.
+- [x] Live token benchmarks against Codex and Hermes.
+- [x] Interactive idle RAM measurements.
+- [x] Benchmark results and limitations documented in LIVE_BENCHMARK.md.
+- [x] Isolated distribution installation and reinstall preservation.
+- [x] Live model streaming, terminal and file operations.
+- [x] Live web search and page extraction.
+- [x] Failed-command output recovery with shorter process IDs.
+- [x] Random ownership identifiers and existing permission checks retained.
+- [x] Race-enabled tests passed.
+
+Extended live MCP, subagent, compaction, cancellation and
+cross-platform verification remain pending for future releases.
+The supported release target remains Arch Linux x86-64.
+
+Live benchmarks are preliminary and were collected across
+pre-release builds, rather than exclusively from the final archive.

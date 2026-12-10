@@ -2,6 +2,10 @@
 
 This document records the deterministic Milestone 10C token baseline, the audit of avoidable overhead, the implemented optimizations, and the before/after comparison. All numbers below are **local `cl100k_base` estimates**, not claims about a live provider. No paid API credits were used.
 
+For live competitor measurements, see [LIVE_BENCHMARK.md](LIVE_BENCHMARK.md).
+
+The measurements in this document are historical deterministic results.
+
 ## How to reproduce
 
 ```sh
@@ -146,7 +150,7 @@ Ranked by measured impact, implementation difficulty and risk.
 - Full terminal/process output remains available through the output file, `process log` and the TUI pane.
 - Repeated-read elision never references content discarded by compaction: `FileSystem.InvalidateReads` resets the read state after successful compaction.
 - Stale-read protection, atomic writes, protected paths, permission checks, sandbox behavior and cancellation are unchanged.
-- Regression tests cover unchanged-read elision, pane preservation, terminal/process model bounds, fourth-read blocking, schema budget, determinism and provider-reported usage preservation.
+- Regression tests cover unchanged-read elision, pane preservation, terminal/process model bounds, fourth-read blocking, determinism and provider-reported usage preservation.
 
 ## External comparison methodology
 
@@ -174,7 +178,7 @@ Unavoidable differences should be listed next to every comparison table. No comp
 - The fixtures are intentionally small. The large-output workload is synthetic and one-sided; real coding sessions mix output sizes.
 - The compaction workload uses a short history to keep the suite fast; its 200k-character transcript budget is not stressed here.
 - Peak context is the largest single main/child request recorded; auxiliary compaction request size is not included in that peak.
-- No external competitor was run. The comparison section is a methodology, not a result.
+- No external competitor was run as part of this deterministic suite. The comparison section is a methodology, not a result.
 - A 32 KiB cap can require an extra `process log` or output-file read for unusually large output. That trade-off is intentional and covered by retrieval hints.
 
 ## Recommended next steps

@@ -36,6 +36,7 @@ mkdir -p "$out/bin" "$out/share"
 cp "$here/bin/featheragent" "$out/bin/featheragent"
 cp "$here/LICENSE" "$out/"
 cp "$here/README.md" "$out/"
+cp "$here/LIVE_BENCHMARK.md" "$here/TOKEN_BENCHMARK.md" "$here/TUI_BENCHMARK.md" "$here/CHANGELOG.md" "$out/"
 
 # RTK companion binary is required by the self-contained distribution.
 if [ ! -x "$here/integrations/rtk/target/release/feather-rtk" ]; then
@@ -112,6 +113,7 @@ mkdir -p "$bin_dir" "$lib_dir"
 rm -rf "$lib_dir/bin" "$lib_dir/share" "$lib_dir/LICENSE" "$lib_dir/LICENSE-rtk" "$lib_dir/rtk-ATTRIBUTION.md" "$lib_dir/README.md"
 cp -a "$here/bin" "$here/share" "$lib_dir/"
 cp "$here/LICENSE" "$here/README.md" "$lib_dir/"
+cp "$here/LIVE_BENCHMARK.md" "$here/TOKEN_BENCHMARK.md" "$here/TUI_BENCHMARK.md" "$here/CHANGELOG.md" "$lib_dir/"
 [ -f "$here/LICENSE-rtk" ] && cp "$here/LICENSE-rtk" "$lib_dir/"
 [ -f "$here/rtk-ATTRIBUTION.md" ] && cp "$here/rtk-ATTRIBUTION.md" "$lib_dir/"
 

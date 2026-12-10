@@ -8,7 +8,7 @@ First public release candidate, built on the Milestone 1–9 runtime and the Mil
 
 ### Readiness status
 
-This release was prepared from branch `milestone-10b-overnight`, commit `e424d12` (“perf: optimize TUI rendering and adaptive pane layout”). The ancestor of the publishable history is `origin/main` head `fe29c33` (“feat: complete milestone 10A - installation and setup”).
+This release was prepared from branch `milestone-10b-overnight`, including the final process-ID reliability improvements. The ancestor of the publishable history is `origin/main` head `fe29c33` (“feat: complete milestone 10A - installation and setup”).
 
 ### Implemented
 
@@ -24,16 +24,25 @@ This release was prepared from branch `milestone-10b-overnight`, commit `e424d12
 - Deterministic token benchmark suite and static overhead reductions (Milestone 10C).
 - Deterministic TUI benchmark suite and regressions for chat/Markdown caching, viewport-only rendering, adaptive pane capacity, queue-on-shrink/grow-to-admit, and idle-tick reduction (Milestone 10D).
 
+- Live provider activity and tool generation progress.
+- Improved terminal/process output retrieval guidance.
+- Removed arbitrary static prompt and tool-schema token ceilings.
+- Preliminary live token and idle RAM comparisons.
+
+- Shorter process IDs to improve model reliability and reduce token overhead.
+- Verified failed-command output recovery with a live provider.
+- Verified isolated installation and reinstall data preservation.
+
 ### Known limitations
 
 - Pre-alpha. Targeted at Arch Linux x86-64 only. macOS/Windows packaging is deferred.
-- Real-provider smoke tests, live terminal escape-sequence behavior, live HTTP/stdio MCP edge cases, live web redirect/SSRF behavior, live cancellation/mobile disconnects, live subagent orchestration, and long-session compaction against real providers are pending.
+- Extended real-provider testing, live terminal escape-sequence behavior, live HTTP/stdio MCP edge cases, live web redirect/SSRF behavior, live cancellation/mobile disconnects, live subagent orchestration, and long-session compaction against real providers are pending.
 - Plan-mode terminal execution remains disabled pending sandbox hardening; filesystem Unix sockets outside the private `/run` are not isolated.
 - The bundled DDGS environment works only when its interpreter and pinned packages run on the target machine; otherwise the installer rebuilds it from pinned requirements, which needs network access.
 - Ctrl+Shift+C can be intercepted by some terminal emulators; Alt+C is the portable copy fallback.
 - Web-search URL absolutization is still pending; DDGS may return scheme-less or redirect-href URLs.
 - `credentials.sh` is parsed only for `export NAME=value` lines.
-- Verification used a local mock provider and deterministic harnesses; no paid API credits were consumed during release preparation.
+- Offline verification used deterministic harnesses. Live provider benchmarks were also conducted; see LIVE_BENCHMARK.md.
 
 ### Verification
 

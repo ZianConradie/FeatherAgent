@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
@@ -375,15 +376,23 @@ type ProcessManager struct {
 }
 
 func NewProcessManager() *ProcessManager {
-	return &ProcessManager{items: map[string]*processEntry{}, owner: newProcessID()}
+	return &ProcessManager{items: map[string]*processEntry{}, owner: newProcessOwnerID()}
 }
 
-func newProcessID() string {
+func newProcessOwnerID() string {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err == nil {
 		return "p-" + hex.EncodeToString(id[:])
 	}
 	return fmt.Sprintf("p-%d", time.Now().UnixNano())
+}
+
+var processIDCounter atomic.Uint64
+var processIDNamespace = newProcessOwnerID()
+
+func newProcessID() string {
+	prefix := processIDNamespace[len(processIDNamespace)-8:]
+	return fmt.Sprintf("p-%s-%d", prefix, processIDCounter.Add(1))
 }
 
 func (m *ProcessManager) register(entry *processEntry) error {

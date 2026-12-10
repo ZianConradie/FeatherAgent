@@ -4,6 +4,26 @@
 
 A token-efficient, modular AI coding agent with a Hyprland-inspired tiling terminal interface. Inspired by the lightweight experience of [Claude Code](https://github.com/anthropics/claude-code), the capabilities of [Hermes Agent](https://github.com/NousResearch/hermes-agent), and the dynamic tiling of [Hyprland](https://github.com/hyprwm/Hyprland).
 
+
+## Performance
+
+In three preliminary live development benchmarks:
+
+| Agent | Total reported tokens | Average idle RAM |
+|---|---:|---:|
+| **FeatherAgent** | **131,804** | **37.2 MiB** |
+| Codex | 1,056,504 | 260.6 MiB |
+| Hermes | 734,637 | 270.1 MiB |
+
+FeatherAgent used **87.5% fewer reported tokens than Codex**
+and **82.1% fewer than Hermes** across these workloads.
+
+See [live benchmark results and methodology](LIVE_BENCHMARK.md)
+for correctness checks, configurations and limitations.
+These are preliminary measurements, not guaranteed savings
+or equivalent billing comparisons.
+
+
 > **Status: Pre-alpha.** First public release candidate, v0.1.0 (Milestone 10). Milestones 1–9 provide the Go runtime, configuration and sessions, verified local file/process tools, the fullscreen tiling TUI, runtime permissions, RTK compression, context compaction, session history search, token/cost analytics, budgets, resilient provider calls, DDGS web search and safe page extraction, project memory, Agent Skills, persistent todos, interactive clarification and lazy MCP integrations. Milestone 10A adds one-command development setup, an interactive `featheragent setup` wizard and a self-contained Arch Linux x86-64 distribution. Milestone 10B fixes defects found in live testing: credential auto-loading, DDGS discovery outside the repository, session restore, tiling invariants, per-turn pane cleanup, Markdown wrapping, read-file line numbers, failure rendering, live context usage, interactive approvals and drag selection/copy. Milestones 10C and 10D add deterministic token and TUI benchmarks, static overhead reductions, chat/Markdown caching, viewport-only rendering, adaptive pane capacity, queue-on-shrink/grow-to-admit, and idle-tick reduction. Plan-mode terminal execution remains disabled pending sandbox hardening. Roadmap features are marked below.
 
 ## Installation (Arch Linux x86-64)
@@ -278,7 +298,7 @@ Priority order:
 2. Clean, responsive interface.
 3. Runtime performance and other optimizations.
 
-An initial context under 20,000 tokens is a desirable target, not a hard limit. Implement functionality first, measure actual token consumption, then optimize the largest contributors. Avoid imposing a prescribed coding workflow on the model. User preferences belong in SOUL.md and skills; runtime safety, permissions and tool contracts remain enforced independently of prompt instructions.
+Use as many tokens as necessary, but as few as possible. Implement functionality first, measure actual token consumption, then optimize the largest contributors. Avoid imposing a prescribed coding workflow on the model. User preferences belong in SOUL.md and skills; runtime safety, permissions and tool contracts remain enforced independently of prompt instructions.
 
 ### 2. Architecture and dependencies
 
