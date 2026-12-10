@@ -56,7 +56,7 @@ func (t *TerminalTool) ObserveProgressKeys(raw json.RawMessage) []string {
 }
 
 func (t *TerminalTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "terminal", Description: "Run a shell command in the working directory. Use process for background work.", Parameters: json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","minLength":1},"timeout":{"type":"integer","minimum":1,"maximum":86400,"description":"Seconds, not milliseconds."},"workdir":{"type":"string"},"pty":{"type":"boolean"}},"required":["command"]}`)}
+	return agent.ToolSpec{Name: "terminal", Description: "Run shell commands. For failures or truncated output, use process action=log with process_id.", Parameters: json.RawMessage(`{"type":"object","properties":{"command":{"type":"string","minLength":1},"timeout":{"type":"integer","minimum":1,"maximum":86400,"description":"Seconds, not milliseconds."},"workdir":{"type":"string"},"pty":{"type":"boolean"}},"required":["command"]}`)}
 }
 
 func (t *TerminalTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {

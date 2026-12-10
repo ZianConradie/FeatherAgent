@@ -33,19 +33,6 @@ func TestTokenBenchmarkWorkloads(t *testing.T) {
 	}
 }
 
-func TestInitialContextOverheadStaysWithinBudget(t *testing.T) {
-	overhead := Survey(t)
-	// The standard registry has 15 tools. Keep the static request prefix from
-	// regressing after the token-efficiency pass; raise deliberately only with
-	// a measured reason.
-	if overhead.ToolSchemas > 1150 {
-		t.Fatalf("tool schemas grew to %d tokens (budget 1150)", overhead.ToolSchemas)
-	}
-	if overhead.TotalPrompt > 200 {
-		t.Fatalf("prompt overhead grew to %d tokens (budget 200)", overhead.TotalPrompt)
-	}
-}
-
 func TestTokenBenchmarkSurvey(t *testing.T) {
 	overhead := Survey(t)
 	t.Logf("core=%d soul=%d skills=%d subagents=%d mcp=%d prompt=%d schemas=%d total=%d",

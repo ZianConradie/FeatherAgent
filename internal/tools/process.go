@@ -17,7 +17,7 @@ import (
 type ProcessTool struct{ Manager *ProcessManager }
 
 func (t *ProcessTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "process", Description: "Inspect and control owned background processes. Full output remains on disk.", Parameters: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["list","poll","log","wait","write","submit","close","kill","handoff"]},"process_id":{"type":"string"},"data":{"type":"string"},"timeout":{"type":"integer"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["action"]}`)}
+	return agent.ToolSpec{Name: "process", Description: "Manage processes. Retrieve full output with action=log, process_id, offset and limit.", Parameters: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["list","poll","log","wait","write","submit","close","kill","handoff"]},"process_id":{"type":"string"},"data":{"type":"string"},"timeout":{"type":"integer"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["action"]}`)}
 }
 
 func (t *ProcessTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
