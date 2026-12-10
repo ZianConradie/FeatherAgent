@@ -69,7 +69,23 @@ func TestStreamAssemblesTextAndFragmentedToolCalls(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(got) != 4 || got[0].TextDelta != "hello " || got[1].ToolCall == nil || got[1].ToolCall.ID != "call_1" || got[1].ToolCall.Name != "say_hi" || string(got[1].ToolCall.Arguments) != `{"x":1}` || got[2].Usage == nil || got[2].Usage.InputTokens != 3 || !got[3].Finish {
+	if len(got) != 6 ||
+		got[0].TextDelta != "hello " ||
+		got[1].Activity != "GENERATING TOOL CALL" ||
+		got[1].ToolName != "say" ||
+		got[1].ByteCount != 5 ||
+		got[1].ToolCall != nil ||
+		got[2].Activity != "GENERATING TOOL CALL" ||
+		got[2].ToolName != "say_hi" ||
+		got[2].ByteCount != 7 ||
+		got[2].ToolCall != nil ||
+		got[3].ToolCall == nil ||
+		got[3].ToolCall.ID != "call_1" ||
+		got[3].ToolCall.Name != "say_hi" ||
+		string(got[3].ToolCall.Arguments) != `{"x":1}` ||
+		got[4].Usage == nil ||
+		got[4].Usage.InputTokens != 3 ||
+		!got[5].Finish {
 		t.Fatalf("events = %+v", got)
 	}
 }

@@ -56,13 +56,15 @@ var (
 
 // agentStatusLabels maps internal state names to display labels.
 var agentStatusLabels = map[string]string{
-	"READY":     "READY",
-	"THINKING":  "THINKING",
-	"WORKING":   "WORKING",
-	"WAITING":   "WAITING",
-	"COMPLETED": "COMPLETED",
-	"FAILED":    "FAILED",
-	"CANCELLED": "CANCELLED",
+	"READY":                "READY",
+	"THINKING":             "THINKING",
+	"STREAMING":            "STREAMING",
+	"GENERATING TOOL CALL": "GENERATING TOOL CALL",
+	"WORKING":              "WORKING",
+	"WAITING":              "WAITING",
+	"COMPLETED":            "COMPLETED",
+	"FAILED":               "FAILED",
+	"CANCELLED":            "CANCELLED",
 }
 
 // agentSpinnerFrames are the Braille frames cycled while a turn is busy.
@@ -72,7 +74,7 @@ func agentStatusStyle(state string) lipgloss.Style {
 	switch state {
 	case "READY", "COMPLETED":
 		return statusCompletedStyle
-	case "THINKING", "WORKING":
+	case "THINKING", "WORKING", "STREAMING", "GENERATING TOOL CALL":
 		return statusThinkingStyle
 	case "WAITING":
 		return statusWaitingStyle
@@ -94,7 +96,7 @@ func agentStatusIndicator(state string, frame int) string {
 		label = state
 	}
 	text := "● " + label
-	if state == "THINKING" || state == "WORKING" {
+	if state == "THINKING" || state == "WORKING" || state == "STREAMING" || state == "GENERATING TOOL CALL" {
 		if frame < len(agentSpinnerFrames) {
 			text += " " + agentSpinnerFrames[frame]
 		}

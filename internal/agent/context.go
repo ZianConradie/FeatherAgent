@@ -78,6 +78,21 @@ func (r *Runtime) streamOnce(ctx context.Context, messages []Message, tools []To
 	})
 	var response string
 	var calls []ToolCall
+	lastActivity := time.Time{}
+	lastState, lastName := "", ""
+	setActivity := func(state, name string, count int64, force bool) bool {
+		now := time.Now()
+		if !force && state == lastState && name == lastName && now.Sub(lastActivity) < 75*time.Millisecond {
+			return true
+		}
+		lastActivity = now
+		lastState, lastName = state, name
+		return emit(Event{Type: EventProviderActivity, Activity: state, ToolName: name, ByteCount: count})
+	}
+
+	if !setActivity("THINKING", "", 0, true) {
+		return "", nil, ctx.Err()
+	}
 	finishSeen := false
 	reasoningSeen := false
 	var reasoningStarted time.Time
@@ -101,6 +116,11 @@ func (r *Runtime) streamOnce(ctx context.Context, messages []Message, tools []To
 			if !ok {
 				stream = nil
 				continue
+			}
+			if event.Activity != "" {
+				if !setActivity(event.Activity, event.ToolName, event.ByteCount, false) {
+					return "", nil, ctx.Err()
+				}
 			}
 			if event.Usage != nil {
 				usage := *event.Usage
@@ -127,6 +147,9 @@ func (r *Runtime) streamOnce(ctx context.Context, messages []Message, tools []To
 				}
 			}
 			if event.TextDelta != "" {
+				if !setActivity("STREAMING", "", 0, false) {
+					return "", nil, ctx.Err()
+				}
 				if !finalizeReasoning() {
 					return "", nil, ctx.Err()
 				}
@@ -155,6 +178,9 @@ func (r *Runtime) streamOnce(ctx context.Context, messages []Message, tools []To
 				return "", nil, err
 			}
 		}
+	}
+	if !setActivity("THINKING", "", 0, true) {
+		return "", nil, ctx.Err()
 	}
 	if !finishSeen {
 		finalizeReasoning()

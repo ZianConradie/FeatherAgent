@@ -38,6 +38,9 @@ type Request struct {
 }
 
 type StreamEvent struct {
+	Activity         string
+	ToolName         string
+	ByteCount        int64
 	TextDelta        string
 	ReasoningDelta   string
 	ReasoningSummary string
@@ -73,6 +76,7 @@ type EventType string
 
 const (
 	EventStarted            EventType = "agent.started"
+	EventProviderActivity   EventType = "agent.provider_activity"
 	EventTextDelta          EventType = "agent.message.delta"
 	EventReasoningDelta     EventType = "agent.reasoning.delta"
 	EventReasoningSummary   EventType = "agent.reasoning.summary"
@@ -112,6 +116,8 @@ type Event struct {
 	Call              *ToolCall
 	Calls             []ToolCall
 	ToolName          string
+	Activity          string
+	ByteCount         int64
 	Output            string
 	Stream            string
 	Data              json.RawMessage

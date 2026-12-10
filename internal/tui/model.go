@@ -213,7 +213,7 @@ func (m *Model) isActive() bool {
 		return true
 	}
 	switch m.agentState {
-	case "THINKING", "WORKING", "WAITING":
+	case "THINKING", "WORKING", "WAITING", "STREAMING", "GENERATING TOOL CALL":
 		return true
 	}
 	for _, pane := range m.panes.Panes {
@@ -265,7 +265,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resizeNested()
 		return m, m.repositionInput()
 	case tickMsg:
-		if m.agentState == "THINKING" || m.agentState == "WORKING" {
+		if m.agentState == "THINKING" || m.agentState == "WORKING" ||
+			m.agentState == "STREAMING" || m.agentState == "GENERATING TOOL CALL" {
 			m.spinnerFrame = (m.spinnerFrame + 1) % len(agentSpinnerFrames)
 		}
 		m.expireTodoPane(time.Time(msg))
@@ -1086,6 +1087,13 @@ func (m *Model) handleEvent(event agent.Event) {
 	switch event.Type {
 	case agent.EventStarted:
 		m.agentState = "THINKING"
+	case agent.EventProviderActivity:
+		m.agentState = event.Activity
+		if event.Activity == "GENERATING TOOL CALL" {
+			m.status = fmt.Sprintf("%s %d bytes", event.ToolName, event.ByteCount)
+		} else {
+			m.status = ""
+		}
 	case agent.EventPermissionAsked:
 		m.agentState = "WAITING"
 	case agent.EventPermissionDone:
@@ -1110,6 +1118,7 @@ func (m *Model) handleEvent(event agent.Event) {
 		m.setSnapshot(event.Messages)
 		m.addChatMessage("notice", "\n[context compacted]\n")
 	case agent.EventRetry:
+		m.agentState = "WAITING"
 		m.status = event.Text
 	case agent.EventRecovery:
 		m.status = event.Text

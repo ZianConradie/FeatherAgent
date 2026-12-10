@@ -268,6 +268,13 @@ func (c *Client) stream(ctx context.Context, in agent.Request, emit func(agent.S
 				p.id += part.ID
 				p.name += part.Function.Name
 				p.args += part.Function.Arguments
+				if err := emit(agent.StreamEvent{
+					Activity:  "GENERATING TOOL CALL",
+					ToolName:  p.name,
+					ByteCount: int64(len(p.args)),
+				}); err != nil {
+					return err
+				}
 				if len(p.args) > maxToolArguments {
 					return fmt.Errorf("tool-call arguments exceed %d bytes", maxToolArguments)
 				}

@@ -51,7 +51,13 @@ func TestRuntimeSequentialCallsAndMultiround(t *testing.T) {
 		return &ToolCall{ID: id, Name: name, Arguments: json.RawMessage(`{}`)}
 	}
 	provider := &scriptedProvider{order: &order, steps: [][]StreamEvent{
-		{{ToolCall: call("1", "first")}, {ToolCall: call("2", "second")}, {Finish: true}},
+		{
+			{Activity: "GENERATING TOOL CALL", ToolName: "first", ByteCount: 2},
+			{Activity: "GENERATING TOOL CALL", ToolName: "second", ByteCount: 2},
+			{ToolCall: call("1", "first")},
+			{ToolCall: call("2", "second")},
+			{Finish: true},
+		},
 		{{TextDelta: "done"}, {Finish: true}},
 	}}
 	registry, err := NewRegistry(testTool{"first", &order}, testTool{"second", &order})
@@ -61,8 +67,16 @@ func TestRuntimeSequentialCallsAndMultiround(t *testing.T) {
 	r := Runtime{Provider: provider, Registry: registry, Model: "mock"}
 	events, result := r.Run(context.Background(), "go")
 	var types []EventType
+	var activities []StreamEvent
 	for e := range events {
 		types = append(types, e.Type)
+		if e.Type == EventProviderActivity {
+			activities = append(activities, StreamEvent{
+				Activity:  e.Activity,
+				ToolName:  e.ToolName,
+				ByteCount: e.ByteCount,
+			})
+		}
 	}
 	got := <-result
 	if got.Err != nil || got.Text != "done" {
@@ -79,7 +93,24 @@ func TestRuntimeSequentialCallsAndMultiround(t *testing.T) {
 	if types[len(types)-1] != EventCompleted {
 		t.Fatalf("last event = %v", types[len(types)-1])
 	}
-	if !reflect.DeepEqual(types[:4], []EventType{EventStarted, EventContextSnapshot, EventToolCalls, EventToolStarted}) {
+	expectedActivities := []StreamEvent{
+		{Activity: "THINKING"},
+		{Activity: "GENERATING TOOL CALL", ToolName: "first", ByteCount: 2},
+		{Activity: "GENERATING TOOL CALL", ToolName: "second", ByteCount: 2},
+		{Activity: "THINKING"},
+		{Activity: "THINKING"},
+		{Activity: "STREAMING"},
+		{Activity: "THINKING"},
+	}
+	if !reflect.DeepEqual(activities, expectedActivities) {
+		t.Fatalf("provider activities = %+v", activities)
+	}
+	if len(types) < 8 || !reflect.DeepEqual(types[:8], []EventType{
+		EventStarted, EventContextSnapshot,
+		EventProviderActivity, EventProviderActivity,
+		EventProviderActivity, EventProviderActivity,
+		EventToolCalls, EventToolStarted,
+	}) {
 		t.Fatalf("tool-call event ordering = %v", types)
 	}
 }
