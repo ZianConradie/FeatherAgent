@@ -104,6 +104,7 @@ jobs:
           # Bundled skills are compiled into the Windows launcher through Go embed.
           Set-Content -LiteralPath (Join-Path $install 'credentials.json') -Value 'preserve-me'
           Set-Content -LiteralPath (Join-Path $install '.featheragent') -Value 'preserve-session'
+          $userPath = [Environment]::GetEnvironmentVariable('Path','User')
           & (Join-Path $out 'install.ps1') -Archive (Join-Path $out 'FeatherAgent-windows-amd64.zip') -InstallDir $install -NoPath
           if ((Get-Content (Join-Path $install 'credentials.json')) -ne 'preserve-me') { throw 'Upgrade lost credentials' }
           if ((Get-Content (Join-Path $install '.featheragent')) -ne 'preserve-session') { throw 'Upgrade lost session data' }
