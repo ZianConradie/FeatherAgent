@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"fmt"
 	"io"
 	"os/exec"
 	"sync"
@@ -37,7 +38,12 @@ type execManagedProcess struct {
 }
 
 func newExecManagedProcess(cmd *exec.Cmd) *execManagedProcess { return &execManagedProcess{cmd: cmd} }
-func (p *execManagedProcess) Start() error                    { return p.cmd.Start() }
+func (p *execManagedProcess) Start() error {
+	if err := p.cmd.Start(); err != nil {
+		return fmt.Errorf("exec.Cmd.Start: %w", err)
+	}
+	return nil
+}
 func (p *execManagedProcess) Wait() (int, error) {
 	err := p.cmd.Wait()
 	if err == nil {
@@ -46,7 +52,7 @@ func (p *execManagedProcess) Wait() (int, error) {
 	if ee, ok := err.(*exec.ExitError); ok {
 		return ee.ExitCode(), processExitError{code: ee.ExitCode(), cause: ee}
 	}
-	return 0, err
+	return 0, fmt.Errorf("exec.Cmd.Wait: %w", err)
 }
 func (p *execManagedProcess) Cancel() error { return killProcess(p.cmd) }
 func (p *execManagedProcess) PID() int {
@@ -57,6 +63,6 @@ func (p *execManagedProcess) PID() int {
 }
 func (p *execManagedProcess) StdinPipe() (io.WriteCloser, error) { return p.cmd.StdinPipe() }
 func (p *execManagedProcess) Cleanup() error {
-	p.cleanupOnce.Do(func() { processFinished(p.cmd) })
+	p.cleanupOnce.Do(func() { p.cleanupErr = processFinished(p.cmd) })
 	return p.cleanupErr
 }

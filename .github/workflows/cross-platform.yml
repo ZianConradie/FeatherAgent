@@ -49,6 +49,25 @@ jobs:
       - name: Targeted native Windows ConPTY tests
         if: ${{ always() && matrix.goos == 'windows' }}
         run: go test -count=1 ./internal/tools -run '^TestWindows(ConPTY|Ordinary)' -timeout 75s -v
+      - name: Windows handle diagnostics (individual tests)
+        if: ${{ always() && matrix.goos == 'windows' }}
+        shell: pwsh
+        run: |
+          $tests = @(
+            'TestWindowsOrdinaryTerminalExecutionUnaffected',
+            'TestTerminalKeepsCompleteOutputBeyondModelLimit',
+            'TestWindowsConPTYProcessStartupAndCompletion',
+            'TestWindowsConPTYInteractiveInputUnicodeResizeAndNumericExit',
+            'TestWindowsConPTYCancelAndRepeatedCleanup',
+            'TestWindowsConPTYTerminalRunContextCancels'
+          )
+          $failed = $false
+          foreach ($test in $tests) {
+            Write-Host "=== $test ==="
+            go test -count=1 ./internal/tools -run "^$test$" -timeout 75s -v
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
       - name: Run complete Go test suite
         if: ${{ always() }}
         run: go test -count=1 ./...

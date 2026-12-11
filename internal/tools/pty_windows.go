@@ -33,6 +33,7 @@ type conptyManagedProcess struct {
 	started, waitStarted, closed bool
 	code                         int
 	waitErr                      error
+	drainErr                     error
 	cancelErr                    error
 	cleanupOnce                  sync.Once
 	cleanupErr                   error
@@ -63,24 +64,23 @@ func (p *conptyManagedProcess) Start() error {
 	}
 	cp, err := conpty.Start(strings.Join(args, " "), conpty.ConPtyWorkDir(p.cmd.Dir), conpty.ConPtyEnv(p.cmd.Env))
 	if err != nil {
-		return err
+		return fmt.Errorf("ConPTY startup: %w", err)
 	}
 	h, err := windows.CreateJobObject(nil, nil)
-	if err == nil {
-		err = windows.AssignProcessToJobObject(h, windows.Handle(cp.Pid()))
-	}
 	if err != nil {
-		if h != 0 {
-			_ = windows.CloseHandle(h)
-		}
 		_ = cp.Close()
-		return err
+		return fmt.Errorf("CreateJobObject (ConPTY pid %d): %w", cp.Pid(), err)
+	}
+	if err = windows.AssignProcessToJobObject(h, windows.Handle(cp.Pid())); err != nil {
+		closeErr := windows.CloseHandle(h)
+		cpErr := cp.Close()
+		return fmt.Errorf("AssignProcessToJobObject (ConPTY pid %d): %w (CloseHandle: %v; ConPTY.Close: %v)", cp.Pid(), err, closeErr, cpErr)
 	}
 	r, w, err := os.Pipe()
 	if err != nil {
-		_ = windows.CloseHandle(h)
-		_ = cp.Close()
-		return err
+		closeErr := windows.CloseHandle(h)
+		cpErr := cp.Close()
+		return fmt.Errorf("os.Pipe for ConPTY output: %w (CloseHandle: %v; ConPTY.Close: %v)", err, closeErr, cpErr)
 	}
 	p.cp, p.job, p.outR, p.outW, p.input = cp, h, r, w, &conptyInput{cp: cp}
 	p.drainDone = make(chan struct{})
@@ -92,10 +92,14 @@ func (p *conptyManagedProcess) Start() error {
 			n, e := cp.Read(buf)
 			if n > 0 {
 				if _, x := w.Write(buf[:n]); x != nil {
+					p.setDrainErr(fmt.Errorf("ConPTY output pipe Write: %w", x))
 					return
 				}
 			}
 			if e != nil {
+				if !errors.Is(e, io.EOF) {
+					p.setDrainErr(fmt.Errorf("ConPTY Read: %w", e))
+				}
 				return
 			}
 		}
@@ -149,7 +153,7 @@ func (p *conptyManagedProcess) Wait() (int, error) {
 	p.mu.Lock()
 	p.code = int(code)
 	if err != nil {
-		p.waitErr = err
+		p.waitErr = fmt.Errorf("ConPTY Wait (pid %d): %w", cp.Pid(), err)
 	} else if code != 0 {
 		p.waitErr = processExitError{code: int(code), cause: fmt.Errorf("process exited with code %d", code)}
 	}
@@ -164,7 +168,27 @@ func (p *conptyManagedProcess) Cancel() error {
 	if h == 0 {
 		return nil
 	}
-	return windows.TerminateJobObject(h, 1)
+	if err := windows.TerminateJobObject(h, 1); err != nil {
+		return fmt.Errorf("TerminateJobObject (ConPTY pid %d): %w", p.PID(), err)
+	}
+	return nil
+}
+func (p *conptyManagedProcess) setDrainErr(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.drainErr == nil {
+		p.drainErr = err
+	}
+}
+func (p *conptyManagedProcess) addCleanupErr(op string, err error) {
+	if err == nil {
+		return
+	}
+	if p.cleanupErr == nil {
+		p.cleanupErr = fmt.Errorf("%s: %w", op, err)
+	} else {
+		p.cleanupErr = fmt.Errorf("%v; %s: %w", p.cleanupErr, op, err)
+	}
 }
 func (p *conptyManagedProcess) Cleanup() error {
 	p.cleanupOnce.Do(func() {
@@ -180,19 +204,32 @@ func (p *conptyManagedProcess) Cleanup() error {
 		p.mu.Unlock()
 		// The reader must remain active while ClosePseudoConsole emits its final output.
 		if cp != nil {
-			_ = cp.Close()
+			if err := cp.Close(); err != nil {
+				p.addCleanupErr("ConPTY Close", err)
+			}
 		}
 		if w != nil {
-			_ = w.Close()
+			if err := w.Close(); err != nil {
+				p.addCleanupErr("ConPTY output pipe writer Close", err)
+			}
 		}
 		if drain != nil {
 			<-drain
 		}
+		p.mu.Lock()
+		if p.drainErr != nil {
+			p.addCleanupErr("ConPTY output drain", p.drainErr)
+		}
+		p.mu.Unlock()
 		if r != nil {
-			_ = r.Close()
+			if err := r.Close(); err != nil {
+				p.addCleanupErr("ConPTY output pipe reader Close", err)
+			}
 		}
 		if h != 0 {
-			p.cleanupErr = windows.CloseHandle(h)
+			if err := windows.CloseHandle(h); err != nil {
+				p.addCleanupErr("CloseHandle (ConPTY job object)", err)
+			}
 		}
 	})
 	return p.cleanupErr

@@ -7,9 +7,9 @@ import (
 	"syscall"
 )
 
-func configureProcess(cmd *exec.Cmd)     { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
-func processStarted(cmd *exec.Cmd) error { return nil }
-func processFinished(cmd *exec.Cmd)      {}
+func configureProcess(cmd *exec.Cmd)      { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
+func processStarted(cmd *exec.Cmd) error  { return nil }
+func processFinished(cmd *exec.Cmd) error { return nil }
 func killProcess(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return nil
