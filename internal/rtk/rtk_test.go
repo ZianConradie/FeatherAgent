@@ -145,7 +145,7 @@ func TestFindBinaryPathOnWindowsWithSpacesAndExtension(t *testing.T) {
 
 func TestCompressForwardsArgsWorkingDirectoryAndSpacedPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("fixture command uses a POSIX shell")
+		t.Skip("POSIX cwd/argument recorder")
 	}
 	root := filepath.Join(t.TempDir(), "work directory")
 	if err := os.MkdirAll(root, 0700); err != nil {

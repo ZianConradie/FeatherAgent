@@ -12,7 +12,7 @@ import (
 
 func TestCompressorForwardsArgumentsWorkingDirectoryAndSpacedPaths(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows has dedicated PATHEXT lookup coverage")
+		t.Skip("POSIX cwd recorder; Windows extension lookup covered separately")
 	}
 	root := filepath.Join(t.TempDir(), "work directory")
 	if err := os.MkdirAll(root, 0700); err != nil {
