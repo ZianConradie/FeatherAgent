@@ -267,6 +267,9 @@ func runDemo(args []string) error {
 	if err != nil {
 		return err
 	}
+	if resolved, resolveErr := filepath.EvalSymlinks(workingDir); resolveErr == nil {
+		workingDir = resolved
+	}
 	runtime, err := demo.NewRuntime()
 	if err != nil {
 		return err
@@ -291,6 +294,9 @@ func resolveArgs(args []string) (workingDir, input string) {
 	candidate, err := filepath.Abs(args[0])
 	if err == nil {
 		if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
+			if resolved, resolveErr := filepath.EvalSymlinks(candidate); resolveErr == nil {
+				candidate = resolved
+			}
 			return candidate, strings.TrimSpace(strings.Join(args[1:], " "))
 		}
 	}

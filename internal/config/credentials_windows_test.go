@@ -15,6 +15,9 @@ func TestWindowsCredentialACLPolicy(t *testing.T) {
 	if err := os.WriteFile(path, []byte("export TEST=value\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := SecureCredentialFile(path); err != nil {
+		t.Fatal(err)
+	}
 	if err := LoadCredentialFile(path); err != nil {
 		t.Fatalf("default private file ACL rejected: %v", err)
 	}

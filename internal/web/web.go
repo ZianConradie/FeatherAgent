@@ -64,6 +64,9 @@ func newDDGS(configuredPython, executable string, getenv func(string) string) *D
 		if err != nil {
 			resolved = filepath.Clean(dir)
 		}
+		if real, resolveErr := filepath.EvalSymlinks(resolved); resolveErr == nil {
+			resolved = real
+		}
 		if !seen[resolved] && trustedInstallRoot(resolved) {
 			seen[resolved] = true
 			roots = append(roots, resolved)

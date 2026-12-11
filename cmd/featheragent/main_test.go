@@ -64,7 +64,7 @@ func TestTUIFlagLaunchesWithoutPrompt(t *testing.T) {
 	called := false
 	previous := launchTUI
 	launchTUI = func(runtime *sessions.Runtime) error {
-		called = runtime != nil && runtime.Session.WorkingDir == workDir
+		called = runtime != nil && samePath(runtime.Session.WorkingDir, workDir)
 		return nil
 	}
 	t.Cleanup(func() { launchTUI = previous })
@@ -93,7 +93,7 @@ func TestDemoRoutesToSafeTUIAndRejectsConflicts(t *testing.T) {
 	called := false
 	previous := launchDemoTUI
 	launchDemoTUI = func(runtime *sessions.Runtime, prompt string) error {
-		called = runtime != nil && runtime.Agent.Model == "demo" && runtime.Store != nil && runtime.Session.WorkingDir == workDir && prompt == demo.Prompt
+		called = runtime != nil && runtime.Agent.Model == "demo" && runtime.Store != nil && samePath(runtime.Session.WorkingDir, workDir) && prompt == demo.Prompt
 		return nil
 	}
 	t.Cleanup(func() { launchDemoTUI = previous })
@@ -156,7 +156,7 @@ func TestMockCLIListAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	current, err := os.Getwd()
-	if err != nil || current != otherDir {
+	if err != nil || !samePath(current, otherDir) {
 		t.Fatalf("resume did not restore caller directory: %q, %v", current, err)
 	}
 	store, err := sessions.DefaultStore()
@@ -177,4 +177,18 @@ func TestMockCLIListAndResume(t *testing.T) {
 	if !found {
 		t.Fatalf("resumed message was not persisted: %+v", loaded.Messages)
 	}
+}
+
+func samePath(a, b string) bool {
+	aa, ea := filepath.Abs(a)
+	bb, eb := filepath.Abs(b)
+	if ea != nil || eb != nil {
+		return false
+	}
+	ra, ea := filepath.EvalSymlinks(aa)
+	rb, eb := filepath.EvalSymlinks(bb)
+	if ea == nil && eb == nil {
+		aa, bb = ra, rb
+	}
+	return filepath.Clean(aa) == filepath.Clean(bb)
 }

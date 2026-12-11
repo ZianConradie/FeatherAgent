@@ -17,6 +17,9 @@ func writeCredentialFile(t *testing.T, mode os.FileMode, body string) string {
 	if err := os.Chmod(path, mode); err != nil {
 		t.Fatal(err)
 	}
+	if err := SecureCredentialFile(path); err != nil {
+		t.Fatal(err)
+	}
 	return path
 }
 
