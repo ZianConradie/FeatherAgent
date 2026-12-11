@@ -153,7 +153,7 @@ Native shell integration checks cover shell selection and PowerShell command beh
 
 ### 4. Native interactive terminals — in progress
 
-macOS has native PTY setup and process-group termination code; native validation is pending. Windows ConPTY setup exists and command-line quoting now escapes embedded quotes and trailing backslashes, but it is not wired into `terminal.go`; input, resize, cancellation and cleanup remain unimplemented. Local Linux `go test ./internal/tools -count=1` passed. Windows `GOOS=windows GOARCH=amd64 go test -exec=true ./internal/tools` only compiled tests and is not runtime verification. Windows Job Object lifecycle and macOS process-group termination require native tests. No M4 component is complete.
+macOS has native PTY setup and process-group termination code; native validation is pending. A Windows ConPTY `ManagedProcess` adapter now launches in `Start`, reports PID safely, waits once for numeric exit status, supplies a non-session-closing input writer, terminates through a Windows Job Object, and performs idempotent cleanup coordinated with output draining. Linux `go test ./internal/tools -count=1` and Windows `GOOS=windows GOARCH=amd64 go test -exec=true ./internal/tools -run '^$'` passed; cross-compilation is not runtime verification. The adapter is not integrated into `terminal.go`. Native Windows verification remains pending; no M4 component is complete.
 
 Run #48810697396 showed M4 process cancellation tests still failing on both macOS architectures, despite the targeted M3 tests passing. The delegated implementation is unverified and not yet committed.
 

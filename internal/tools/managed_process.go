@@ -6,8 +6,21 @@ import (
 	"sync"
 )
 
-// ManagedProcess describes the lifecycle operations needed by terminal
-// execution and process management.
+// ProcessWaitError indicates a process completed unsuccessfully, distinct from
+// an infrastructure/lifecycle error. Numeric status is always returned by Wait.
+type ProcessWaitError interface {
+	error
+	ExitCode() int
+}
+type processExitError struct {
+	code  int
+	cause error
+}
+
+func (e processExitError) Error() string { return e.cause.Error() }
+func (e processExitError) Unwrap() error { return e.cause }
+func (e processExitError) ExitCode() int { return e.code }
+
 type ManagedProcess interface {
 	Start() error
 	Wait() (exitCode int, err error)
@@ -31,7 +44,7 @@ func (p *execManagedProcess) Wait() (int, error) {
 		return 0, nil
 	}
 	if ee, ok := err.(*exec.ExitError); ok {
-		return ee.ExitCode(), ee
+		return ee.ExitCode(), processExitError{code: ee.ExitCode(), cause: ee}
 	}
 	return 0, err
 }
