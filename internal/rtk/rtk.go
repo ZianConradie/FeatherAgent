@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,25 +68,54 @@ func FindBinary(explicit string) string {
 		if candidate == "" {
 			continue
 		}
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
+		if filepath.IsAbs(candidate) || strings.ContainsAny(candidate, `/\`) {
+			if resolved := resolveExecutable(candidate); resolved != "" {
+				return resolved
+			}
+			continue
 		}
-		return ""
+		if resolved := resolveExecutable(candidate); resolved != "" {
+			return resolved
+		}
 	}
 	for _, name := range []string{"feather-rtk", "rtk"} {
 		if path, err := exec.LookPath(name); err == nil {
 			return path
 		}
 	}
+
 	for _, relative := range []string{
-		filepath.Join("integrations", "rtk", "target", "release", "feather-rtk"),
-		filepath.Join("integrations", "rtk", "target", "debug", "feather-rtk"),
+		filepath.Join("integrations", "rtk", "target", "release", "feather-rtk"+executableSuffix()),
+		filepath.Join("integrations", "rtk", "target", "debug", "feather-rtk"+executableSuffix()),
 	} {
-		if info, err := os.Stat(relative); err == nil && !info.IsDir() {
-			if absolute, err := filepath.Abs(relative); err == nil {
+		if resolved := resolveExecutable(relative); resolved != "" {
+			return resolved
+		}
+	}
+	return ""
+}
+
+func executableSuffix() string {
+	if runtime.GOOS == "windows" {
+		return ".exe"
+	}
+	return ""
+}
+
+// resolveExecutable validates a configured executable and applies Windows
+// executable lookup semantics, including PATHEXT when an extension is omitted.
+func resolveExecutable(candidate string) string {
+	if candidate == "" {
+		return ""
+	}
+	if path, err := exec.LookPath(candidate); err == nil {
+		return path
+	}
+	if filepath.IsAbs(candidate) || strings.ContainsAny(candidate, `/\`) {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			if absolute, err := filepath.Abs(candidate); err == nil {
 				return absolute
 			}
-			return relative
 		}
 	}
 	return ""

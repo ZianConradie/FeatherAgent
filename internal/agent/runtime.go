@@ -334,6 +334,9 @@ func (r *Runtime) ControlLoop(ctx context.Context, controls <-chan Control) <-ch
 				case ControlCancel:
 					if cancel != nil {
 						cancel()
+						// Reserve room for the lifecycle notification so it cannot
+						// be displaced by a queued progress event before delivery.
+						pending = append(pending[:0], Event{Type: EventCancelled, Err: context.Canceled})
 					}
 				case ControlSubmit:
 					if events != nil || results != nil {

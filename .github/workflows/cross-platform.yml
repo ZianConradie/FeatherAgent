@@ -71,6 +71,18 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $failed = $true }
           }
           if ($failed) { exit 1 }
+      - name: Build native RTK companion
+        run: cargo build --manifest-path integrations/rtk/Cargo.toml --release --locked --bin feather-rtk
+      - name: Verify RTK target artifact
+        shell: bash
+        run: test -f "integrations/rtk/target/release/feather-rtk${{ matrix.goos == 'windows' && '.exe' || '' }}"
+      - name: Exercise native RTK pipe interface
+        shell: bash
+        run: |
+          printf 'raw line\n%.0s' {1..100} | integrations/rtk/target/release/feather-rtk${{ matrix.goos == 'windows' && '.exe' || '' }} pipe -f go-test > "$RUNNER_TEMP/rtk-output.txt"
+          test -s "$RUNNER_TEMP/rtk-output.txt"
+      - name: RTK compression tests
+        run: go test -count=1 ./internal/rtk ./internal/tools -run 'RTK|Compress' -v
       - name: Run complete Go test suite
         if: ${{ always() }}
         run: go test -count=1 ./...

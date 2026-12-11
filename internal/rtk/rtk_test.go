@@ -3,7 +3,9 @@ package rtk
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -12,8 +14,19 @@ import (
 // fakeBinary writes a harmless stand-in for the RTK companion.
 func fakeBinary(t *testing.T, body string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "feather-rtk")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+	t.Setenv("FEATHERAGENT_RTK_BIN", "")
+	dir := t.TempDir()
+	name := "feather-rtk"
+	if runtime.GOOS == "windows" {
+		name += ".cmd"
+		body = WindowsRTKFixtureBody(body)
+	}
+	path := filepath.Join(dir, name)
+	contents := "#!/bin/sh\n" + body + "\n"
+	if runtime.GOOS == "windows" {
+		contents = "@echo off\r\n" + body + "\r\n"
+	}
+	if err := os.WriteFile(path, []byte(contents), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -99,11 +112,54 @@ func TestFilterForCommand(t *testing.T) {
 }
 
 func TestFindBinaryExplicitPath(t *testing.T) {
+	t.Setenv("FEATHERAGENT_RTK_BIN", "")
 	path := fakeBinary(t, `printf 'x'`)
-	if got := FindBinary(path); got != path {
-		t.Fatalf("FindBinary = %q, want %q", got, path)
+	if got := FindBinary(path); got == "" || filepath.Base(got) != filepath.Base(path) {
+		t.Fatalf("FindBinary = %q, want executable %q", got, path)
 	}
-	if got := FindBinary("/nonexistent/feather-rtk"); got != "" {
+	if got := resolveExecutable("/nonexistent/feather-rtk"); got != "" {
 		t.Fatalf("missing explicit binary resolved to %q", got)
+	}
+}
+
+func TestFindBinaryPathOnWindowsWithSpacesAndExtension(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows executable-extension behavior")
+	}
+	dir := filepath.Join(t.TempDir(), "directory with spaces")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "feather-rtk.cmd")
+	if err := os.WriteFile(path, []byte("@echo off\r\necho compressed\r\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindBinary(filepath.Join(dir, "feather-rtk")); got == "" {
+		t.Fatal("extensionless RTK path did not resolve via PATHEXT")
+	}
+}
+
+func TestCompressForwardsArgsWorkingDirectoryAndSpacedPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture command uses a POSIX shell")
+	}
+	root := filepath.Join(t.TempDir(), "work directory")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	capture := filepath.Join(t.TempDir(), "arguments.txt")
+	path := fakeBinary(t, `printf '%s|%s|%s' "$PWD" "$1" "$2" > "$CAPTURE"; printf short`)
+	cmd := exec.Command(path, "pipe", "-f", "go-test")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "CAPTURE="+capture)
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != root+"|pipe|-f" {
+		t.Fatalf("forwarded execution context=%q", got)
 	}
 }

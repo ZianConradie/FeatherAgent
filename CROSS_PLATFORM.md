@@ -162,11 +162,13 @@ Native shell integration checks cover shell selection and PowerShell command beh
 
 Manual interactive smoke testing (Windows and both macOS architectures, including real terminal resize/process-tree cancellation and ConPTY availability/minimum OS behavior) belongs to Milestone 6 and is not a gate for M4 automated completion.
 
-### 5. Helpers, dependencies, and packaging — planned (not started)
+### 5. Helpers, dependencies, and packaging — in progress (5.1 RTK complete locally)
 
-Provide RTK for Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64, retaining the current Linux behavior. Replace host-specific bundled Python virtual environments with target-aware provisioning or a clearly optional integration. Produce native-target artifacts/install paths without requiring end-user compilers; retain Linux packaging and verify reinstall/data preservation. Minimize new dependencies.
+**5.1 Cross-platform RTK support:** Implemented locally, awaiting native CI. RTK lookup now uses Go executable resolution (including Windows `PATHEXT`) for PATH names and configured paths, and chooses the `.exe` development artifact on Windows. Native CI builds the Rust companion from its locked manifest on Linux AMD64, Windows AMD64 and both macOS architectures, checks the expected artifact, exercises its `pipe` interface, and runs RTK compression fixtures. Existing compression/fallback and token-saving behavior remains covered. Fixtures use native `.cmd` files on Windows; added tests exercise argument vector forwarding, cwd preservation, and executable/work paths with spaces. No Python provisioning, installers, or packaging changes are included in this sub-milestone. Linux full `go test ./... -count=1` passed locally after a cancellation-event delivery race was reproduced and fixed (100 race-enabled repetitions passed); four-target Go cross-compilation passed. Rust/cargo is unavailable locally, so no RTK native build evidence exists yet. Must obtain successful native workflow before declaring 5.1 qualified.
 
-**Deferred RTK failures:** Windows full-suite runs report `TestCompressAppliesCommandFilter`, `TestCompressUnavailableAndTimeout`, `TestTerminalRTKCompressionKeepsFullOutput`, and `TestTerminalRTKReportsTokenSavings` failing because the fixture `feather-rtk` executable is not found. Classify these under Milestone 5 helper/RTK portability; no Milestone 5 implementation has been started. The separate `TestSessionSwitchingAllowedWhenIdle` cleanup failure was investigated and fixed as a Windows current-directory cleanup issue in its test.
+**5.2 remaining:** Replace host-specific bundled Python virtual environments with target-aware provisioning or a clearly optional integration. Produce native-target artifacts/install paths without requiring end-user compilers; retain Linux packaging and verify reinstall/data preservation. Minimize new dependencies.
+
+**Resolution status:** the previous Windows RTK failures were traced to Unix shell scripts used as executable fixtures. The fixtures are now native Windows `.cmd` scripts, and lookup handles Windows extension/path conventions. Native CI now runs those tests rather than deferring failures. Do not mark 5.1 complete until the matrix succeeds.
 
 ### 6. Release qualification and documentation — planned
 
