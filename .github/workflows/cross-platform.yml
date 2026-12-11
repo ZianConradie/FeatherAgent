@@ -101,7 +101,7 @@ jobs:
           if (-not (Test-Path (Join-Path $install 'featheragent.exe'))) { throw 'Installer did not install launcher' }
           if (-not (Test-Path (Join-Path $install 'feather-rtk.exe'))) { throw 'RTK companion missing' }
           if (-not (Test-Path (Join-Path $install 'integrations/ddgs/ddgs_bridge.py'))) { throw 'DDGS files missing' }
-          if (-not (Test-Path (Join-Path $install 'skills/bundled/featheragent/SKILL.md'))) { throw 'Bundled skills missing' }
+          # Bundled skills are compiled into the Windows launcher through Go embed.
           Set-Content -LiteralPath (Join-Path $install 'credentials.json') -Value 'preserve-me'
           Set-Content -LiteralPath (Join-Path $install '.featheragent') -Value 'preserve-session'
           & (Join-Path $out 'install.ps1') -Archive (Join-Path $out 'FeatherAgent-windows-amd64.zip') -InstallDir $install -NoPath
