@@ -3,6 +3,7 @@ package web
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -186,6 +187,9 @@ func TestNewDDGSIgnoresWorldWritableInstallationDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	createFile(t, executable)
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix mode-bit trust fixture is covered on Unix; Windows ACL trust policy is separate")
+	}
 	if err := os.Chmod(root, 0o777); err != nil {
 		t.Fatal(err)
 	}
