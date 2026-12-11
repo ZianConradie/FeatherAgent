@@ -43,5 +43,7 @@ jobs:
         run: |
           test "$(go env GOOS)" = "${{ matrix.goos }}"
           test "$(go env GOARCH)" = "${{ matrix.goarch }}"
-      - name: Run Go tests
+      - name: Targeted Milestone 3 shell tests
+        run: go test -count=1 ./internal/tools -run 'Test(Shell|PowerShell|Terminal(HarmlessCommand|FailureIncludesOutput|CancellationAndBackgroundProcessActions|BackgroundStdinEOF|ProcessManagerRejectsUnknownActions|ForegroundProcessOutputLimit)|ProcessDocumentedActionsAndHandoff|TerminalKeepsCompleteOutputBeyondModelLimit)$' -v
+      - name: Run complete Go test suite
         run: go test -count=1 ./...
