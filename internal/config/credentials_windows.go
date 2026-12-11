@@ -48,6 +48,10 @@ func verifyCredentialSecurity(path string, _ os.FileInfo) error {
 	if err != nil {
 		return fmt.Errorf("resolve SYSTEM SID: %w", err)
 	}
+	adminsSID, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return fmt.Errorf("resolve Administrators SID: %w", err)
+	}
 	for i := uint32(0); i < uint32(acl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(acl, i, &ace); err != nil || ace == nil {
@@ -57,7 +61,7 @@ func verifyCredentialSecurity(path string, _ os.FileInfo) error {
 			continue
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-		if !sid.Equals(owner) && !sid.Equals(system) {
+		if !sid.Equals(owner) && !sid.Equals(system) && !sid.Equals(adminsSID) {
 			return fmt.Errorf("credentials file %s grants access to an untrusted Windows principal", path)
 		}
 	}
