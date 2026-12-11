@@ -19,24 +19,57 @@ The CI workflow uses native runners rather than cross-compiling on one host:
 
 Runner availability is controlled by GitHub and account/repository eligibility. The workflow fails explicitly if a runner's actual `go env GOOS` or `GOARCH` differs from the target, rather than silently testing under emulation. Runner labels and availability were checked against GitHub-hosted runner documentation and the runner-images notice for macOS Intel (`macos-15-intel`).
 
-## CI and local baseline (Milestone 1)
+## CI results — Milestone 1
 
-Workflow: `.github/workflows/cross-platform.yml`. It runs `go test -count=1 ./...` natively on all four targets for pushes, pull requests, and manual dispatch. No tests are excluded or marked passing without execution in CI.
+Workflow: `.github/workflows/cross-platform.yml`. It runs `go test -count=1 ./...` natively on all four targets for pushes, pull requests, and manual dispatch. Run [#48738277637](https://github.com/ZianConradie/FeatherAgent/actions/runs/48738277637) on branch `v0.3.0-cross-platform`, commit `5a4884b`: Linux AMD64 passed (58s); Windows AMD64 failed (1m27s); macOS AMD64 failed (3m8s); macOS ARM64 failed (1m3s). Architecture checks passed on every runner. The job log is authoritative; findings are grouped below by root cause.
 
 Local host: Linux AMD64, Go `go1.27.4-X:nodwarf5`.
 
 | Target | `GOOS=… GOARCH=… go build ./...` | Cross-target test compilation | Native runtime tests |
 |---|---|---|---|
-| Linux AMD64 | Passed | Covered by Linux test run | `./verify.sh` passed (includes uncached full suite and subsequent verification checks); native GitHub Actions run pending workflow execution. |
-| Windows AMD64 | Passed | `GOOS=windows GOARCH=amd64 go test -exec=true ./...` compiled all test packages; this is **not test execution**. | Not executable on the Linux host; native CI is required. |
-| macOS AMD64 | Passed | `GOOS=darwin GOARCH=amd64 go test -exec=true ./...` compiled all test packages; this is **not test execution**. | Not executable on the Linux host; native CI is required. |
-| macOS ARM64 | Passed | `GOOS=darwin GOARCH=arm64 go test -exec=true ./...` compiled all test packages; this is **not test execution**. | Not executable on the Linux host; native CI is required. |
+| Linux AMD64 | Passed | Covered by Linux test run | Local `./verify.sh` and native CI passed. |
+| Windows AMD64 | Passed | `GOOS=windows GOARCH=amd64 go test -exec=true ./...` compiled test packages only. | Native CI failed; findings above. |
+| macOS AMD64 | Passed | `GOOS=darwin GOARCH=amd64 go test -exec=true ./...` compiled test packages only. | Native CI failed; findings above. |
+| macOS ARM64 | Passed | `GOOS=darwin GOARCH=arm64 go test -exec=true ./...` compiled test packages only. | Native CI failed; findings above. |
 
 **Cross-compilation interpretation:** `go build ./...` passed for all four target tuples. An initial plain `GOOS=windows GOARCH=amd64 go test ./...` compiled tests but then failed trying to execute Windows `.exe` test binaries on Linux (`exec format error`). Likewise `GOOS=darwin GOARCH=arm64 go test -run '^$' ./...` failed at runtime with `exec format error`. These are host execution limitations, not compile failures. The later `-exec=true` invocations compile test binaries and use a no-op executor; their `ok` lines do not mean tests ran. No emulator was used.
 
-### Test portability assessment
+### Windows AMD64 native failures
 
-No tests have been skipped to obtain a green result. CI currently runs the full suite natively on each runner. The suite contains Unix-dependent runtime cases (for example `bash` in `cmd/featheragent/setup_test.go`; Unix shell syntax and tools such as `sh`, `sleep`, `cat`, `head`, `tr`, and `/dev/zero` in `internal/tools/process_lifecycle_test.go`; and platform-specific cancellation tests). Those tests have not been excluded: their native Windows failures, if any, should surface in CI and be fixed by making tests portable or placing genuinely OS-specific implementations/tests behind appropriate build constraints with equivalent target coverage. Do not replace execution with compile-only checks in CI.
+The full native Windows job failed; the findings below are grouped by evidence/root cause, not dismissed:
+
+**Application compatibility issues:**
+- `internal/tools/process_command.go` selects `/bin/sh` and passes `-lc`. Failures across `internal/tools/terminal_test.go`, `process_lifecycle_test.go`, `rtk_terminal_test.go`, `sandbox_test.go`, and agent/tool integration tests repeatedly report `exec: "/bin/sh": executable file not found in %PATH%`. Some commands are also Unix-specific, but production shell selection itself is incompatible.
+- `internal/config/credentials.go` rejects Windows credentials with mode `0666` and `chmod 600` guidance. Unix mode-bit reasoning is not a Windows ACL check; implement a Windows-appropriate privacy policy.
+- Directory `File.Sync` calls fail with `Access is denied` in filesystem, memory and todo tests (`internal/tools/filesystem_test.go`, `memory_test.go`, `todo_test.go`, `internal/subagents/subagents_test.go`, and TUI todo tests). Directory fsync is unsupported on Windows; make directory sync platform-aware without suppressing file-sync errors.
+- `TestSessionSwitchingAllowedWhenIdle` cannot remove a temp directory because files remain open. This may reflect resource/process cleanup, potentially downstream of shell launch failures; retest after process behavior is corrected.
+- RTK tests cannot launch fixtures because they create `feather-rtk` rather than Windows `feather-rtk.exe`. Production helper resolution/packaging must support Windows naming; tests also need target-native fixtures.
+- Web trust tests assume Unix world-writable mode bits and do not validate Windows ACL security. Implement and test target-appropriate trust behavior.
+
+**Platform-specific test assumptions:**
+- `cmd/featheragent/launcher_test.go:TestDistributionLauncherDoesNotSourceCredentials` runs a Unix shell stub named `featheragent`; Windows cannot execute it. Add a Windows launcher equivalent while retaining Unix execution coverage.
+- `cmd/featheragent/setup_test.go` assumes XDG paths and invokes Bash to source `credentials.sh`; native Windows uses a different config directory and does not provide Bash. Test against the OS user-config root and validate quoting with supported shell-specific tests or direct format assertions.
+- Tool tests embed Unix commands (`sh`, `sleep`, `cat`, `head`, `tr`, `/dev/zero`, background `&`, `true`). Replace with portable helpers or PowerShell equivalents; do not skip behavior.
+- `internal/web/ddgs_test.go` compares raw temp path strings: actual path used `C:\\Users\\runneradmin\\...`, expected used `C:\\Users\\RUNNER~1\\...`. Compare canonical/volume-aware paths.
+- Agent tests in `internal/agent/reread_test.go` and `internal/tools/runtime_integration_test.go` depend on terminal completion and appear downstream of `/bin/sh` startup failure; rerun after portable terminal tests are in place.
+- `TestProviderMenuPreventsRemovingReferencedProvider` displays `provider "mockprovider" is inherited from global configuration and cannot be removed`, apparently the intended result. Verify/correct its test assertion if confirmed.
+
+### macOS AMD64 and ARM64 native failures
+
+Both architectures failed with substantially identical output.
+
+**Application compatibility issue:**
+- `internal/tools/process_command_other.go:killProcess` kills only the direct shell. `TestForegroundCancellationStopsChildProcess` and `TestForegroundTimeoutStopsChildProcess` fail on both runners: descendants survive and create marker files. Implement process-group termination on macOS and retain these behavioral assertions.
+
+**Platform-specific test assumptions (correct and rerun):**
+- Setup/config tests set `XDG_CONFIG_HOME`, but macOS `os.UserConfigDir` uses native Application Support conventions. Tests inspect a different directory from the application. Isolate the native config root or inject it; do not write into runner user config.
+- `cmd/featheragent/setup_test.go:TestSetupWizardQuotesCredentialSpecialCharacters` invokes Bash and reports an empty sourced value. Use a deliberately selected compatible shell and verify credential output; this alone does not demonstrate application failure.
+- `internal/web/ddgs_test.go` raw path equality fails because macOS resolves `/var/...` as `/private/var/...`; normalize paths or compare filesystem identity. Distribution layout discovery shows the same alias mismatch.
+- `TestDemoRoutesToSafeTUIAndRejectsConflicts` and `TestMockCLIListAndResume` fail launch/path assertions; resume reports `/private/var/...` where expected is `/var/...`. Investigate path normalization and fixture setup before attributing to production behavior.
+- Config merge/credential/context/prompt/provider/MCP failures share native config-dir setup mismatch and must be rerun with isolated native paths.
+- `TestProviderMenuPreventsRemovingReferencedProvider` displays the inherited-provider denial message while failing its assertion; verify expected test state/message.
+
+No tests were skipped to obtain a green result. Keep full native runs in CI and preserve equivalent behavior coverage when changing test helpers.
 
 ### Known platform limitations / failures to resolve
 
@@ -59,9 +92,9 @@ No tests have been skipped to obtain a green result. CI currently runs the full 
 - [x] Assert actual native runner `GOOS`/`GOARCH`.
 - [x] Cross-build application packages locally for all four tuples.
 - [x] Compile test packages locally for Windows and both macOS targets without claiming runtime execution.
-- [ ] Run the existing Linux verification suite and record its exact result.
-- [ ] Observe native GitHub Actions results; repair test assumptions without skipping failures.
-- [ ] Port or split Unix-only tests into portable shared tests and equivalent platform-specific coverage as native failures establish the required changes.
+- [x] Run Linux verification: local `./verify.sh` and native Linux job passed.
+- [x] Trigger and inspect native workflow run #48738277637; document failures above.
+- [ ] Correct test assumptions and application issues surfaced by CI; rerun all suites natively without blanket skips.
 
 ### 2. Paths, configuration, storage, and permissions — planned
 
