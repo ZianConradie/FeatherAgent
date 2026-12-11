@@ -240,24 +240,29 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 			}
 		}()
 	}
-	waitResult := make(chan struct {
+	type waitResultType struct {
 		code int
 		err  error
-	}, 1)
+	}
+	waitResult := make(chan waitResultType, 1)
+	waitFinished := make(chan struct{})
 	go func() {
+		defer close(waitFinished)
 		code, waitErr := entry.process.Wait()
-		waitResult <- struct {
-			code int
-			err  error
-		}{code, waitErr}
+		waitResult <- waitResultType{code, waitErr}
 	}()
 	var exitCode int
 	var waitErr error
-	select {
-	case result := <-waitResult:
-		exitCode, waitErr = result.code, result.err
-	case <-runCtx.Done():
-		_ = entry.process.Cancel()
+	if _, isConPTY := entry.process.(nativeConPTYProcess); isConPTY {
+		select {
+		case result := <-waitResult:
+			exitCode, waitErr = result.code, result.err
+		case <-runCtx.Done():
+			_ = entry.process.Cancel()
+			result := <-waitResult
+			exitCode, waitErr = result.code, result.err
+		}
+	} else {
 		result := <-waitResult
 		exitCode, waitErr = result.code, result.err
 	}
