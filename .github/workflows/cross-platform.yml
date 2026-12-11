@@ -44,9 +44,11 @@ jobs:
           test "$(go env GOOS)" = "${{ matrix.goos }}"
           test "$(go env GOARCH)" = "${{ matrix.goarch }}"
       - name: Targeted Milestone 3 shell tests
+        if: ${{ always() }}
         run: go test -count=1 ./internal/tools -run 'Test(Shell|PowerShell|Foreground(Cancellation|Timeout)StopsChildProcess|Terminal(HarmlessCommand|FailureIncludesOutput|CancellationAndBackgroundProcessActions|BackgroundStdinEOF|ProcessManagerRejectsUnknownActions|ForegroundProcessOutputLimit)|ProcessDocumentedActionsAndHandoff|TerminalKeepsCompleteOutputBeyondModelLimit)$' -v
       - name: Targeted native Windows ConPTY tests
-        if: matrix.goos == 'windows'
+        if: ${{ always() && matrix.goos == 'windows' }}
         run: go test -count=1 ./internal/tools -run '^TestWindows(ConPTY|Ordinary)' -timeout 75s -v
       - name: Run complete Go test suite
+        if: ${{ always() }}
         run: go test -count=1 ./...
