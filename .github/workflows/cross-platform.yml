@@ -88,6 +88,34 @@ jobs:
       - name: Verify DDGS optional provisioner syntax
         shell: bash
         run: bash -n integrations/ddgs/setup.sh setup.sh
+      - name: Build and install Windows distribution in isolated spaced path
+        if: ${{ matrix.goos == 'windows' }}
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'Feather Agent Distribution'
+          $install = Join-Path $env:RUNNER_TEMP 'Isolated Feather Agent Install'
+          $userPath = [Environment]::GetEnvironmentVariable('Path','User')
+          & ./packaging/windows/build.ps1 -OutputDir $out
+          if ($LASTEXITCODE -ne 0) { throw 'Windows package build failed' }
+          & (Join-Path $out 'install.ps1') -Archive (Join-Path $out 'FeatherAgent-windows-amd64.zip') -InstallDir $install
+          if (-not (Test-Path (Join-Path $install 'featheragent.exe'))) { throw 'Installer did not install launcher' }
+          if (-not (Test-Path (Join-Path $install 'feather-rtk.exe'))) { throw 'RTK companion missing' }
+          if (-not (Test-Path (Join-Path $install 'integrations/ddgs/ddgs_bridge.py'))) { throw 'DDGS files missing' }
+          if (-not (Test-Path (Join-Path $install 'skills/bundled/featheragent/SKILL.md'))) { throw 'Bundled skills missing' }
+          Set-Content -LiteralPath (Join-Path $install 'credentials.json') -Value 'preserve-me'
+          Set-Content -LiteralPath (Join-Path $install '.featheragent') -Value 'preserve-session'
+          & (Join-Path $out 'install.ps1') -Archive (Join-Path $out 'FeatherAgent-windows-amd64.zip') -InstallDir $install -NoPath
+          if ((Get-Content (Join-Path $install 'credentials.json')) -ne 'preserve-me') { throw 'Upgrade lost credentials' }
+          if ((Get-Content (Join-Path $install '.featheragent')) -ne 'preserve-session') { throw 'Upgrade lost session data' }
+          $user = Join-Path $env:RUNNER_TEMP 'Feather Agent User Data'
+          New-Item -ItemType Directory -Force -Path $user | Out-Null
+          $env:FEATHERAGENT_CONFIG_HOME = $user
+          & (Join-Path $install 'featheragent.exe') -h
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged launcher failed' }
+          & (Join-Path $out 'uninstall.ps1') -InstallDir $install
+          if (Test-Path $install) { throw 'Uninstaller left installation directory' }
+          if ([Environment]::GetEnvironmentVariable('Path','User') -ne $userPath) { throw 'NoPath install unexpectedly changed user PATH' }
+          Remove-Item $out,$install -Recurse -Force -ErrorAction SilentlyContinue
       - name: Run complete Go test suite
         if: ${{ always() }}
         run: go test -count=1 ./...

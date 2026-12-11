@@ -1,0 +1,33 @@
+[CmdletBinding()]
+param([string]$OutputDir = (Join-Path $PSScriptRoot 'dist'))
+$ErrorActionPreference = 'Stop'
+$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+$OutputDir = [IO.Path]::GetFullPath($OutputDir)
+$payload = Join-Path $OutputDir 'FeatherAgent'
+$archive = Join-Path $OutputDir 'FeatherAgent-windows-amd64.zip'
+New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+if (Test-Path $payload) { Remove-Item $payload -Recurse -Force }
+$oldGoos = $env:GOOS; $oldGoarch = $env:GOARCH
+New-Item -ItemType Directory -Path $payload | Out-Null
+Push-Location $root
+try {
+  go build -trimpath -ldflags='-s -w' -o (Join-Path $payload 'featheragent.exe') ./cmd/featheragent
+  cargo build --manifest-path integrations/rtk/Cargo.toml --release --locked --bin feather-rtk
+} finally {
+  Pop-Location
+  if ($null -eq $oldGoos) { Remove-Item Env:GOOS -ErrorAction SilentlyContinue } else { $env:GOOS=$oldGoos }
+  if ($null -eq $oldGoarch) { Remove-Item Env:GOARCH -ErrorAction SilentlyContinue } else { $env:GOARCH=$oldGoarch }
+}
+Copy-Item (Join-Path $root 'integrations/rtk/target/release/feather-rtk.exe') (Join-Path $payload 'feather-rtk.exe')
+New-Item -ItemType Directory -Path (Join-Path $payload 'integrations/ddgs') -Force | Out-Null
+Copy-Item (Join-Path $root 'integrations/ddgs/ddgs_bridge.py') (Join-Path $payload 'integrations/ddgs/')
+Copy-Item (Join-Path $root 'integrations/ddgs/requirements.lock') (Join-Path $payload 'integrations/ddgs/')
+Copy-Item (Join-Path $PSScriptRoot 'setup-ddgs.ps1') (Join-Path $payload 'integrations/ddgs/setup.ps1')
+Copy-Item (Join-Path $root 'LICENSE') (Join-Path $payload 'LICENSE')
+Copy-Item (Join-Path $root 'integrations/rtk/LICENSE') (Join-Path $payload 'LICENSE-RTK')
+Copy-Item (Join-Path $root 'integrations/rtk/ATTRIBUTION.md') (Join-Path $payload 'RTK-ATTRIBUTION.md')
+Copy-Item (Join-Path $PSScriptRoot 'install.ps1') (Join-Path $OutputDir 'install.ps1')
+Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1') (Join-Path $OutputDir 'uninstall.ps1')
+if (Test-Path $archive) { Remove-Item $archive -Force }
+Compress-Archive -Path $payload -DestinationPath $archive -CompressionLevel Optimal
+Write-Host "Created $archive"

@@ -84,6 +84,14 @@ func FindBinary(explicit string) string {
 		}
 	}
 
+	if executable, err := os.Executable(); err == nil {
+		base := filepath.Dir(executable)
+		for _, candidate := range []string{filepath.Join(base, "feather-rtk"+executableSuffix()), filepath.Join(base, "integrations", "rtk", "target", "release", "feather-rtk"+executableSuffix()), filepath.Join(base, "..", "lib", "featheragent", "feather-rtk"+executableSuffix())} {
+			if resolved := resolveExecutable(candidate); resolved != "" {
+				return resolved
+			}
+		}
+	}
 	for _, relative := range []string{
 		filepath.Join("integrations", "rtk", "target", "release", "feather-rtk"+executableSuffix()),
 		filepath.Join("integrations", "rtk", "target", "debug", "feather-rtk"+executableSuffix()),

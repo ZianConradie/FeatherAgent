@@ -1,0 +1,62 @@
+[CmdletBinding()]
+param(
+  [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\FeatherAgent'),
+  [switch]$NoPath,
+  [switch]$ProvisionDDGS,
+  [string]$Archive
+)
+$ErrorActionPreference = 'Stop'
+$InstallDir = [IO.Path]::GetFullPath($InstallDir)
+if (-not $Archive) { $Archive = Join-Path $PSScriptRoot 'FeatherAgent-windows-amd64.zip' }
+if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) { throw "Distribution ZIP not found: $Archive" }
+$parent = Split-Path -Parent $InstallDir
+New-Item -ItemType Directory -Force -Path $parent | Out-Null
+$stage = Join-Path $parent ('.featheragent-stage-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
+  Expand-Archive -LiteralPath $Archive -DestinationPath $stage -Force
+  $payload = Join-Path $stage 'FeatherAgent'
+  if (-not (Test-Path -LiteralPath (Join-Path $payload 'featheragent.exe'))) { throw 'ZIP is missing FeatherAgent/featheragent.exe' }
+  if (Test-Path -LiteralPath $InstallDir) {
+    $backup = Join-Path $stage 'preserved'
+    New-Item -ItemType Directory -Path $backup | Out-Null
+    foreach ($name in @('config','credentials.json','memory','sessions','usage','.featheragent')) {
+      $existing = Join-Path $InstallDir $name
+      if (Test-Path -LiteralPath $existing) { Move-Item -LiteralPath $existing -Destination (Join-Path $backup $name) }
+    }
+    # Keep existing user-owned data in place while replacing only packaged files.
+    foreach ($item in Get-ChildItem -LiteralPath $payload -Force) {
+      $dest = Join-Path $InstallDir $item.Name
+      if (Test-Path -LiteralPath $dest) {
+        if ($item.PSIsContainer) {
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Copy-Item -Path (Join-Path $item.FullName '*') -Destination $dest -Recurse -Force
+        } else { Copy-Item -LiteralPath $item.FullName -Destination $dest -Force }
+      } else { Move-Item -LiteralPath $item.FullName -Destination $dest }
+    }
+    Remove-Item -LiteralPath $payload -Recurse -Force
+    foreach ($saved in Get-ChildItem -LiteralPath $backup -Force) {
+      $dest = Join-Path $InstallDir $saved.Name
+      if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+      Move-Item -LiteralPath $saved.FullName -Destination $dest
+    }
+  } else {
+    Move-Item -LiteralPath $payload -Destination $InstallDir
+  }
+} finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+if (-not $NoPath) {
+  $bin = $InstallDir
+  $current = [Environment]::GetEnvironmentVariable('Path','User')
+  $entries = @($current -split ';' | Where-Object { $_ })
+  if (-not ($entries | Where-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') -ieq $bin.TrimEnd('\') })) {
+    [Environment]::SetEnvironmentVariable('Path', (($entries + $bin) -join ';'), 'User')
+  }
+}
+Write-Host "FeatherAgent installed to: $InstallDir"
+if ($ProvisionDDGS) {
+  $provisioner = Join-Path $InstallDir 'integrations\ddgs\setup.ps1'
+  if (Test-Path -LiteralPath $provisioner) { & $provisioner }
+  else { Write-Warning 'DDGS provisioning files are absent; core application remains usable.' }
+} else { Write-Host 'Web search is optional. Run integrations\ddgs\setup.ps1 to provision it.' }
+Write-Host 'Upgrade by rerunning this installer; existing config and user data are preserved.'
+Write-Host 'Uninstall: run packaging\windows\uninstall.ps1 (or remove this directory and its PATH entry).'
