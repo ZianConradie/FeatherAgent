@@ -240,7 +240,27 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 			}
 		}()
 	}
-	exitCode, waitErr := entry.process.Wait()
+	waitResult := make(chan struct {
+		code int
+		err  error
+	}, 1)
+	go func() {
+		code, waitErr := entry.process.Wait()
+		waitResult <- struct {
+			code int
+			err  error
+		}{code, waitErr}
+	}()
+	var exitCode int
+	var waitErr error
+	select {
+	case result := <-waitResult:
+		exitCode, waitErr = result.code, result.err
+	case <-runCtx.Done():
+		_ = entry.process.Cancel()
+		result := <-waitResult
+		exitCode, waitErr = result.code, result.err
+	}
 	if ptyFile != nil {
 		if runtime.GOOS != "windows" {
 			_ = ptyFile.Close()
