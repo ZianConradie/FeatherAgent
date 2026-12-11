@@ -11,8 +11,6 @@ import (
 	"github.com/UserExistsError/conpty"
 )
 
-// The Windows terminal path launches directly through ConPTY; callers must use
-// setupPTYCommand because an exec.Cmd cannot represent ConPTY's process handle.
 func setupPTY(*exec.Cmd) (*os.File, func(), error) {
 	return nil, nil, fmt.Errorf("ConPTY requires the native Windows launch path")
 }
@@ -21,10 +19,11 @@ func setupPTYCommand(cmd *exec.Cmd) (*conpty.ConPty, *os.File, func(), error) {
 	if !conpty.IsConPtyAvailable() {
 		return nil, nil, nil, conpty.ErrConPtyUnsupported
 	}
-	// Quote each Windows argument rather than joining raw text, preserving spaces.
 	args := append([]string{cmd.Path}, cmd.Args[1:]...)
-	line := strings.Join(args, " ")
-	cp, err := conpty.Start(line, conpty.ConPtyWorkDir(cmd.Dir), conpty.ConPtyEnv(cmd.Env))
+	for i := range args {
+		args[i] = windowsQuoteArg(args[i])
+	}
+	cp, err := conpty.Start(strings.Join(args, " "), conpty.ConPtyWorkDir(cmd.Dir), conpty.ConPtyEnv(cmd.Env))
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -51,4 +50,29 @@ func setupPTYCommand(cmd *exec.Cmd) (*conpty.ConPty, *os.File, func(), error) {
 	}()
 	closeFn := func() { _ = r.Close(); _ = w.Close(); _ = cp.Close(); <-done }
 	return cp, r, closeFn, nil
+}
+
+// windowsQuoteArg implements the CommandLineToArgvW escaping convention.
+func windowsQuoteArg(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	slashes := 0
+	for _, r := range s {
+		if r == '\\' {
+			slashes++
+			continue
+		}
+		if r == '"' {
+			b.WriteString(strings.Repeat("\\", slashes*2+1))
+			b.WriteRune(r)
+			slashes = 0
+			continue
+		}
+		b.WriteString(strings.Repeat("\\", slashes))
+		slashes = 0
+		b.WriteRune(r)
+	}
+	b.WriteString(strings.Repeat("\\", slashes*2))
+	b.WriteByte('"')
+	return b.String()
 }
