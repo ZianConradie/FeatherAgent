@@ -109,7 +109,11 @@ func TestLoadCredentialsUsesUserConfigDir(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "credentials.sh"), []byte("export FEATHER_TEST_GLOBAL='from global'\n"), 0o600); err != nil {
+	path := filepath.Join(dir, "credentials.sh")
+	if err := os.WriteFile(path, []byte("export FEATHER_TEST_GLOBAL='from global'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SecureCredentialFile(path); err != nil {
 		t.Fatal(err)
 	}
 	os.Unsetenv("FEATHER_TEST_GLOBAL")

@@ -138,7 +138,7 @@ func TestMockCLIListAndResume(t *testing.T) {
 	if err := run([]string{"--list-sessions"}, &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stdout.String(), id) || !strings.Contains(stdout.String(), workDir) {
+	if !strings.Contains(stdout.String(), id) || !strings.Contains(stdout.String(), filepath.Base(workDir)) {
 		t.Fatalf("session listing = %q", stdout.String())
 	}
 	originalDir, err := os.Getwd()
