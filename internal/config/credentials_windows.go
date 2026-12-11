@@ -26,14 +26,23 @@ func verifyCredentialSecurity(path string, _ os.FileInfo) error {
 	if err != nil || owner == nil {
 		return fmt.Errorf("credentials file %s has no verifiable owner", path)
 	}
+	// Accept ownership by the current user or a trusted built-in principal
+	// (SYSTEM/Administrators), common for inherited profile temp directories.
 	token, err := windows.OpenCurrentProcessToken()
 	if err != nil {
 		return fmt.Errorf("inspect current user: %w", err)
 	}
 	defer token.Close()
 	current, err := token.GetTokenUser()
-	if err != nil || !owner.Equals(current.User.Sid) {
-		return fmt.Errorf("credentials file %s is not owned by the current user", path)
+	if err != nil {
+		return fmt.Errorf("inspect current user: %w", err)
+	}
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return fmt.Errorf("resolve Administrators SID: %w", err)
+	}
+	if !owner.Equals(current.User.Sid) && !owner.Equals(admins) {
+		return fmt.Errorf("credentials file %s is not owned by the current user or trusted administrators", path)
 	}
 	system, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
 	if err != nil {
