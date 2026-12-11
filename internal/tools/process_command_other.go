@@ -1,10 +1,8 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package tools
 
-import (
-	"os/exec"
-)
+import "os/exec"
 
 func configureProcess(cmd *exec.Cmd) {}
 func killProcess(cmd *exec.Cmd) error {
