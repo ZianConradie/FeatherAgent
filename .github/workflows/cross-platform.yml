@@ -83,6 +83,11 @@ jobs:
           test -s "$RUNNER_TEMP/rtk-output.txt"
       - name: RTK compression tests
         run: go test -count=1 ./internal/rtk ./internal/tools -run 'RTK|Compress' -v
+      - name: DDGS provisioning and runtime-layout tests
+        run: go test -count=1 ./internal/web -run 'DDGS|Provision' -v
+      - name: Verify DDGS optional provisioner syntax
+        shell: bash
+        run: bash -n integrations/ddgs/setup.sh setup.sh
       - name: Run complete Go test suite
         if: ${{ always() }}
         run: go test -count=1 ./...
