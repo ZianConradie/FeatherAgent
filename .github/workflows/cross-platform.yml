@@ -1,0 +1,47 @@
+name: Cross-platform Go CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AMD64
+            runner: ubuntu-24.04
+            goos: linux
+            goarch: amd64
+          - name: Windows AMD64
+            runner: windows-2025
+            goos: windows
+            goarch: amd64
+          - name: macOS AMD64
+            runner: macos-15-intel
+            goos: darwin
+            goarch: amd64
+          - name: macOS ARM64
+            runner: macos-15
+            goos: darwin
+            goarch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify native runner architecture
+        shell: bash
+        run: |
+          test "$(go env GOOS)" = "${{ matrix.goos }}"
+          test "$(go env GOARCH)" = "${{ matrix.goarch }}"
+      - name: Run Go tests
+        run: go test -count=1 ./...
