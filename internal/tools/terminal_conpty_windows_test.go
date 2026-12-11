@@ -59,25 +59,31 @@ func TestWindowsConPTYProcessStartupAndCompletion(t *testing.T) {
 	}
 }
 
-func TestWindowsConPTYInteractiveInputUnicodeResizeAndNumericExit(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := shellCommandWithShell(ctx, "$line = [Console]::ReadLine(); [Console]::WriteLine('got:' + $line); exit 7", "", testShell(t))
-	p := newConPTYManagedProcess(cmd)
+func startInteractiveConPTY(t *testing.T, command string) (*conptyManagedProcess, context.Context, context.CancelFunc) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	p := newConPTYManagedProcess(shellCommandWithShell(ctx, command, "", testShell(t)))
 	if err := p.Start(); err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	defer p.Cleanup()
-	if err := p.Resize(100, 35); err != nil {
-		t.Fatalf("resize: %v", err)
-	}
+	t.Cleanup(func() { _ = p.Cleanup(); cancel() })
+	return p, ctx, cancel
+}
+
+func sendConPTYLine(t *testing.T, p *conptyManagedProcess, text string) {
+	t.Helper()
 	input, err := p.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = io.WriteString(input, "héllo-世界\r\n"); err != nil {
-		t.Fatal(err)
+	if _, err := io.WriteString(input, text+"\r"); err != nil {
+		t.Fatalf("ConPTY input write: %v", err)
 	}
+}
+
+func awaitConPTYOutput(t *testing.T, ctx context.Context, p *conptyManagedProcess, want string) {
+	t.Helper()
 	read := make(chan string, 1)
 	go func() {
 		b := make([]byte, 1024)
@@ -86,7 +92,7 @@ func TestWindowsConPTYInteractiveInputUnicodeResizeAndNumericExit(t *testing.T) 
 			n, e := p.OutputFile().Read(b)
 			if n > 0 {
 				s.Write(b[:n])
-				if strings.Contains(s.String(), "got:héllo-世界") {
+				if strings.Contains(s.String(), want) {
 					read <- s.String()
 					return
 				}
@@ -99,15 +105,49 @@ func TestWindowsConPTYInteractiveInputUnicodeResizeAndNumericExit(t *testing.T) 
 	}()
 	select {
 	case got := <-read:
-		if !strings.Contains(got, "got:héllo-世界") {
-			t.Fatalf("unicode output=%q", got)
+		if !strings.Contains(got, want) {
+			t.Fatalf("output %q missing %q", got, want)
 		}
 	case <-ctx.Done():
-		t.Fatal("interactive input/output timeout")
+		t.Fatalf("waiting for output %q: %v", want, ctx.Err())
 	}
-	code, waitErr := p.Wait()
+}
+
+func TestWindowsConPTYBasicASCIIInputOutput(t *testing.T) {
+	p, ctx, _ := startInteractiveConPTY(t, "$line = [Console]::ReadLine(); [Console]::WriteLine('got:' + $line); exit 0")
+	sendConPTYLine(t, p, "hello")
+	awaitConPTYOutput(t, ctx, p, "got:hello")
+	code, err := p.Wait()
+	if err != nil || code != 0 {
+		t.Fatalf("Wait=(%d,%v)", code, err)
+	}
+}
+
+func TestWindowsConPTYUnicodeInputOutput(t *testing.T) {
+	p, ctx, _ := startInteractiveConPTY(t, "$line = [Console]::ReadLine(); [Console]::WriteLine('got:' + $line); exit 0")
+	sendConPTYLine(t, p, "héllo-世界")
+	awaitConPTYOutput(t, ctx, p, "got:héllo-世界")
+	code, err := p.Wait()
+	if err != nil || code != 0 {
+		t.Fatalf("Wait=(%d,%v)", code, err)
+	}
+}
+
+func TestWindowsConPTYResize(t *testing.T) {
+	p, _, _ := startInteractiveConPTY(t, "[Console]::Write('ready'); Start-Sleep -Milliseconds 250; exit 0")
+	if err := p.Resize(100, 35); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+	if _, err := p.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWindowsConPTYNonzeroExitStatus(t *testing.T) {
+	p, _, _ := startInteractiveConPTY(t, "exit 7")
+	code, err := p.Wait()
 	if code != 7 {
-		t.Fatalf("numeric exit code=%d err=%v, want 7", code, waitErr)
+		t.Fatalf("exit code=%d err=%v, want 7", code, err)
 	}
 }
 
