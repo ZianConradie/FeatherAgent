@@ -19,6 +19,10 @@ The CI workflow uses native runners rather than cross-compiling on one host:
 
 Runner availability is controlled by GitHub and account/repository eligibility. The workflow fails explicitly if a runner's actual `go env GOOS` or `GOARCH` differs from the target, rather than silently testing under emulation. Runner labels and availability were checked against GitHub-hosted runner documentation and the runner-images notice for macOS Intel (`macos-15-intel`).
 
+## Milestone 2 native CI findings
+
+Run [#48744330668](https://github.com/ZianConradie/FeatherAgent/actions/runs/48744330668), commit `00d1c14`: Linux passed; Windows, macOS AMD64 and macOS ARM64 failed. Windows still rejects inherited credential ACL principals, so credential privacy is not validated. Other failures include Windows launcher/shell/tool fixtures and macOS path alias and process-tree cleanup assertions. A later commit changed the ACL allowlist but has not received a native CI run yet.
+
 ## CI results — Milestone 1
 
 Workflow: `.github/workflows/cross-platform.yml`. It runs `go test -count=1 ./...` natively on all four targets for pushes, pull requests, and manual dispatch. Initial run [#48738277637](https://github.com/ZianConradie/FeatherAgent/actions/runs/48738277637) used commit `5a4884b`; documentation-update rerun [#48739355200](https://github.com/ZianConradie/FeatherAgent/actions/runs/48739355200) used `2633cb2`. Both runs failed overall: Linux AMD64 passed; Windows AMD64, macOS AMD64, and macOS ARM64 failed tests. All runner architecture checks passed. The second run confirms failures persist after documentation-only changes. Initial job times: Linux 58s, Windows 1m27s, macOS AMD64 3m8s, macOS ARM64 1m3s. Findings are grouped below by root cause.
@@ -96,15 +100,16 @@ No tests were skipped to obtain a green result. Keep full native runs in CI and 
 - [x] Trigger and inspect native workflow run #48738277637; document failures above.
 - [ ] Correct test assumptions and application issues surfaced by CI; rerun all suites natively without blanket skips.
 
-### 2. Paths, configuration, storage, and permissions — implemented locally; native CI pending
+### 2. Paths, configuration, storage, and permissions — implementation in progress; native CI unresolved
 
 - [x] Add a native-user-config-root override for isolated tests while preserving `os.UserConfigDir()` defaults and project-local `.featheragent`.
-- [x] Use Windows ACL inspection for credential files; retain Unix group/other mode rejection.
+- [x] Introduce platform-specific credential validation and a Windows ACL regression test (native validation still fails on inherited ACEs; do not treat the policy as accepted).
 - [x] Make directory sync unsupported on Windows only; file sync errors remain meaningful.
 - [x] Reject tool filesystem absolute paths and paths escaping the work root through traversal or symlinks.
-- [ ] Run and inspect native Windows/macOS CI; verify native ACL runtime behavior and correct any further failures.
+- [ ] Correct and natively verify Windows credential ACL policy and storage privacy.
+- [ ] Rerun native CI until Milestone 2 failures are resolved.
 
-Linux `go test ./...`, `./verify.sh`, and `go build ./...` pass (one timing-sensitive failure each passed on retry). Cross-build and test compilation passed for Windows AMD64 and both macOS targets; this is not native runtime validation.
+Local Linux `go test ./... -count=1` passed; `./verify.sh` passed on retry after one timing-sensitive TUI failure; Linux build passed. Cross-build and test compilation passed for Windows AMD64 and both macOS targets. Native run [#48744330668](https://github.com/ZianConradie/FeatherAgent/actions/runs/48744330668), commit `00d1c14`, passed Linux but failed on Windows and both macOS targets. Windows credential validation still rejects inherited ACL principals. The Windows shell/fixture failures and macOS path-alias/process-cancellation failures remain and are recorded above. Cross-compilation is not runtime validation.
 
 ### 3. Shell and process execution — planned
 
