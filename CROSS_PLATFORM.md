@@ -21,11 +21,28 @@ Runner availability is controlled by GitHub and account/repository eligibility. 
 
 ## Latest native CI — Milestone 2 remains in progress
 
-Workflow run [#48747939465](https://github.com/ZianConradie/FeatherAgent/actions/runs/48747939465), commit `7ccea31`: Linux AMD64 passed. Windows AMD64, macOS AMD64, and macOS ARM64 failed. Windows credential setup/loading checks passed; remaining Windows failures include POSIX shell/executable fixtures, terminal mock assumptions, RTK executable fixtures, bundled-skill lookup, and Unix mode-bit assertions. macOS path-alias/canonicalization failures are resolved; remaining failures are process cancellation/timeout tests, explicitly deferred to a later milestone. No native target is fully green, so Milestone 2 is not complete.
+Workflow run [#48747939465](https://github.com/ZianConradie/FeatherAgent/actions/runs/48747939465), commit `7ccea31`: Linux AMD64 passed. Windows AMD64, macOS AMD64, and macOS ARM64 failed. Windows credential setup/loading checks passed. The bundled-skill lookup and Windows Unix-mode assertion were Milestone 2 issues and are fixed in the current changes, pending native confirmation. Other failures are assigned below: shell/executable fixtures to Milestone 3; terminal/process cancellation lifecycle tests to Milestone 4; RTK helper fixtures to Milestone 5. macOS path-alias failures are resolved. Keep all tests enabled. Milestone 2 can be marked complete after its specific fixes are confirmed on all four native targets, regardless of independently classified later-milestone failures.
 
 Earlier run [#48745171639](https://github.com/ZianConradie/FeatherAgent/actions/runs/48745171639) exposed macOS `/var`/`/private/var` aliases and Windows inherited credential ACL rejection. Commits `bbf406c`, `4e5ca73`, and `7ccea31` added protected owner/SYSTEM/Administrators Windows credential ACL creation and validation, canonical path handling, and fixture adjustments. Later native runs confirmed Windows credential checks pass and macOS path equality failures disappeared. Preserve the protected DACL policy; do not weaken credential security to silence tests.
 
 Milestone 2 must remain in progress until all non-deferred filesystem/configuration portability failures are fixed and native CI verifies every target. Cross-compilation is compile-only, not runtime validation.
+
+## Native failure milestone assignments
+
+| Test/failure | Platform | Milestone | Reason |
+|---|---|---|---|
+| `TestDistributionLauncherDoesNotSourceCredentials` (tries executing a Unix fixture) | Windows | 3 | Shell/launcher executable fixture; keep test enabled and provide native fixture. |
+| `TestTerminalRepeatedAfterSourceChangesSucceeds`, `TestTerminalIdenticalCallWithoutProgressStops` | Windows | 4 | Terminal lifecycle and completion. |
+| `TestForegroundCancellationStopsChildProcess`, `TestForegroundTimeoutStopsChildProcess` | macOS AMD64/ARM64 | 4 | Process cancellation/descendant lifecycle. |
+| `TestCompressAppliesCommandFilter`, `TestCompressUnavailableAndTimeout` | Windows | 5 | RTK helper executable integration. |
+| `TestSkillsValidateMutationsAndBundledReadOnly` (bundled skill not found) | Windows | 2 | Embed FS path separator bug; fixed in current changes with slash-separated `io/fs` paths. |
+| `TestMemoryReadsMissingFileAsEmptyAndRoundTripsWrites` (Unix permission bits asserted) | Windows | 2 | Invalid Windows ACL inference from `FileMode.Perm`; assertion now applies only on Unix, storage round-trip remains active. |
+| `TestMockCLIListAndResume` path-text mismatch | Windows | 2 | OS-specific path display assertion; compare stable path component. |
+| Credential ACL / macOS canonical path checks | Windows/macOS | 2 | Passed in run #48747939465. |
+| Remaining POSIX tool/shell fixtures, where failure is shell startup/command semantics | Windows | 3 | Shell execution portability; keep enabled with native equivalents. |
+| PTY/terminal process cleanup and cancellation | macOS/Windows | 4 | Terminal lifecycle/process tree behavior. |
+
+No tests are skipped. Native failures assigned to later milestones do not block Milestone 2 completion once Milestone 2-specific requirements pass on all four native targets.
 
 ## CI results — Milestone 1
 
@@ -104,18 +121,19 @@ No tests were skipped to obtain a green result. Keep full native runs in CI and 
 - [x] Trigger and inspect native workflow run #48738277637; document failures above.
 - [ ] Correct test assumptions and application issues surfaced by CI; rerun all suites natively without blanket skips.
 
-### 2. Paths, configuration, storage, and permissions — in progress; native CI unresolved
+### 2. Paths, configuration, storage, and permissions — in progress; targeted native confirmation pending
 
 - [x] Add a native-user-config-root override for isolated tests while preserving `os.UserConfigDir()` defaults and project-local `.featheragent`.
 - [x] Introduce Unix mode validation and protected Windows ACL creation/validation; credential checks passed in native run #48747939465.
 - [x] Make directory sync unsupported on Windows only; file sync errors remain meaningful.
 - [x] Reject tool filesystem absolute paths and paths escaping the work root through traversal or symlinks.
 - [x] Correct and natively verify Windows credential ACL privacy (native credential tests passed).
-- [ ] Resolve remaining Windows configuration/filesystem/fixture portability failures; obtain a green native Windows run.
-- [ ] Obtain green macOS runs apart from process cancellation/timeout failures deferred to Milestone 3.
-- [ ] Rerun native CI until all Milestone 2 requirements are verified across targets.
+- [x] Fix bundled-skill embed path resolution using slash-separated `io/fs` paths.
+- [x] Keep storage behavior tested on Windows while limiting Unix permission-bit assertions to Unix.
+- [x] Classify remaining shell/terminal/RTK native failures to Milestones 3/4/5 without disabling tests.
+- [ ] Run native CI on the current changes; verify every Milestone 2-specific requirement on all four targets. If these pass, mark Milestone 2 complete even if unrelated later-milestone failures remain.
 
-Local Linux `go test ./... -count=1`, `./verify.sh`, and `go build ./...` passed. Cross-build and test-package compilation passed for Windows AMD64 and both macOS targets; `-exec=true` is compile-only, not runtime verification. Native run #48747939465 passed Linux but failed Windows and both macOS targets. The latest findings are summarized above.
+Local Linux `go test ./... -count=1` and `./verify.sh` passed after the latest edits. Cross-target compilation is not runtime verification. Native run #48747939465 is the latest native evidence, and does not include the current bundled-skill/storage fixes. Trigger and inspect a new native run before declaring Milestone 2 complete.
 
 ### 3. Shell and process execution — planned
 

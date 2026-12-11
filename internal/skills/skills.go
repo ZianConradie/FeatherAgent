@@ -151,7 +151,7 @@ func bundledSkills() ([]Skill, error) {
 		if !entry.IsDir() || !validName.MatchString(entry.Name()) {
 			continue
 		}
-		data, err := bundled.ReadFile(filepath.Join("bundled", entry.Name(), SkillFile))
+		data, err := fs.ReadFile(bundled, "bundled/"+entry.Name()+"/"+SkillFile)
 		if err != nil {
 			continue
 		}
@@ -193,7 +193,7 @@ func (m *Manager) Read(name, file string) (Skill, string, error) {
 		if file != SkillFile {
 			return Skill{}, "", errors.New("bundled skills only provide SKILL.md")
 		}
-		data, err := bundled.ReadFile(filepath.Join("bundled", name, SkillFile))
+		data, err := fs.ReadFile(bundled, "bundled/"+name+"/"+SkillFile)
 		if err != nil {
 			return Skill{}, "", err
 		}
