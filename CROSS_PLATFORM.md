@@ -151,15 +151,20 @@ Local Linux `go test ./... -count=1` and `./verify.sh` passed. Native run #48753
 
 Native shell integration checks cover shell selection and PowerShell command behavior including pipelines, spaces, environment/cwd, stdout/stderr, and exit status. Shell/executable fixtures remain enabled. M4 owns descendant cancellation and interactive PTY; M5 owns RTK portability.
 
-### 4. Native interactive terminals — in progress
+### 4. Native interactive terminals — in progress (qualification incomplete)
 
-macOS has native PTY setup and process-group termination code; native validation is pending. The Windows ConPTY `ManagedProcess` adapter is integrated into foreground PTY terminal execution. Ordinary Windows non-PTY and background execution still use the exec.Cmd adapter. Terminal output drains from ConPTY, process input writes through its non-session-closing stdin adapter, process wait/status/cancel/cleanup use ManagedProcess, and the process resize action calls ConPTY resize where supported. Linux `go test ./internal/tools -count=1`, Windows build and cross-target test compilation passed; these do not verify native runtime behavior. Native Windows PTY input/output/resize/cancel/cleanup and macOS cancellation still require native verification. Milestone 4 remains incomplete.
+- [x] macOS native PTY setup and process-group termination code is present; native macOS AMD64 full-suite CI passed in run #48865671017, and the foreground process-group cancellation test passed on macOS AMD64 in #48862804001. Earlier results in #48861417081 passed both macOS architectures, but the latest ARM64 job was cancelled before it could provide qualification evidence. Repeat the M4-targeted tests on both architectures in one successful run.
+- [x] Windows ConPTY is integrated into foreground PTY terminal execution. Input/output, resize, exit status, cancellation via Windows Job Object, context cancellation, cleanup, and ordinary non-PTY behavior have native targeted test coverage.
+- [x] Native Windows targeted ConPTY tests and individual lifecycle diagnostics passed in run [#48865671017](https://github.com/ZianConradie/FeatherAgent/actions/runs/48865671017). This includes Unicode input round-trip using a PowerShell fixture that explicitly sets UTF-8 input and output encoding and checks the actual received characters, as well as resize, numeric exit code, process cancellation/repeated cleanup, context cancellation, startup/completion, and ordinary execution. An invalid-handle error during ConPTY output drain was fixed after #48862804001.
+- [ ] M4 is not yet complete: the complete Windows suite still fails on RTK fixture portability and an independent session-switching test; Linux also had a transient `TestControlLoopRejectsBusyAndCancels` failure in #48865671017. These are separately tracked and do not invalidate the successful targeted ConPTY tests, but a final complete targeted M4 matrix for Windows, macOS AMD64, and macOS ARM64 is required.
 
-Run #48810697396 showed M4 process cancellation tests still failing on both macOS architectures, despite the targeted M3 tests passing. The delegated implementation is unverified and not yet committed.
+**Manual testing still required:** on Windows, exercise PowerShell and another interactive console program with UTF-8 input/output, resize during active output, cancellation/Ctrl-C and repeated start/stop while monitoring process and handle counts. On Intel and Apple Silicon macOS, smoke-test PTY input/output, resize, and child/grandchild process-group cancellation in a real terminal. Also verify ConPTY availability/fallback messaging on supported Windows versions and document the minimum OS requirement. Headless CI does not replace these release smoke tests.
 
-### 5. Helpers, dependencies, and packaging — planned
+### 5. Helpers, dependencies, and packaging — planned (not started)
 
 Provide RTK for Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64, retaining the current Linux behavior. Replace host-specific bundled Python virtual environments with target-aware provisioning or a clearly optional integration. Produce native-target artifacts/install paths without requiring end-user compilers; retain Linux packaging and verify reinstall/data preservation. Minimize new dependencies.
+
+**Deferred RTK failures:** Windows full-suite runs report `TestCompressAppliesCommandFilter`, `TestCompressUnavailableAndTimeout`, `TestTerminalRTKCompressionKeepsFullOutput`, and `TestTerminalRTKReportsTokenSavings` failing because the fixture `feather-rtk` executable is not found. Classify these under Milestone 5 helper/RTK portability; no Milestone 5 implementation has been started. `TestSessionSwitchingAllowedWhenIdle` also failed in a Windows full-suite run and remains separately unclassified pending investigation; do not assume it is an RTK failure.
 
 ### 6. Release qualification and documentation — planned
 
