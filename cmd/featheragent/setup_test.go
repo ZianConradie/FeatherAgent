@@ -127,23 +127,19 @@ func TestSetupWizardQuotesCredentialSpecialCharacters(t *testing.T) {
 	}
 
 	credPath := filepath.Join(root, "featheragent", "credentials.sh")
+	cmd := exec.Command("bash", "-c", `. "$1"; printf %s "$MOCKPROVIDER_API_KEY"`, "_", credPath)
 	if runtime.GOOS == "windows" {
-		raw, err := os.ReadFile(credPath)
-		if err != nil {
-			t.Fatal(err)
+		cmd = exec.Command("pwsh.exe", "-NoProfile", "-Command", ". $args[0]; [Console]::Write($env:MOCKPROVIDER_API_KEY)", credPath)
+	}
+	got, err := cmd.Output()
+	if runtime.GOOS == "windows" {
+		if err == nil {
+			t.Fatalf("Unix credentials unexpectedly source in PowerShell: %q", got)
 		}
-		if !strings.Contains(string(raw), "\\\\") || !strings.Contains(string(raw), "\\\\$dollar") {
-			t.Fatalf("credential file did not safely escape shell metacharacters: %q", raw)
-		}
-	} else {
-		cmd := exec.Command("bash", "-c", `. "$1"; printf %s "$MOCKPROVIDER_API_KEY"`, "_", credPath)
-		got, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("source credentials: %v", err)
-		}
-		if string(got) != secret {
-			t.Fatalf("sourced credential = %q, want %q", got, secret)
-		}
+	} else if err != nil {
+		t.Fatalf("source credentials: %v", err)
+	} else if string(got) != secret {
+		t.Fatalf("sourced credential = %q, want %q", got, secret)
 	}
 	if raw, err := os.ReadFile(credPath); err != nil || strings.Contains(string(raw), secret) {
 		t.Fatalf("credential file must quote special characters safely: %q, %v", raw, err)

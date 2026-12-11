@@ -35,7 +35,11 @@ func TestProcessDocumentedActionsAndHandoff(t *testing.T) {
 	terminal := &TerminalTool{WorkDir: root, Manager: child, Enabled: true}
 	process := &ProcessTool{Manager: child}
 
-	id, err := terminal.startBackground(context.Background(), `echo ready; IFS= read -r first; IFS= read -r second; echo "$first|$second"`, root)
+	command := `echo ready; IFS= read -r first; IFS= read -r second; echo "$first|$second"`
+	if runtime.GOOS == "windows" {
+		command = `Write-Output ready; $first = [Console]::ReadLine(); $second = [Console]::ReadLine(); Write-Output ($first + '|' + $second)`
+	}
+	id, err := terminal.startBackground(context.Background(), command, root)
 	if err != nil {
 		t.Fatal(err)
 	}
