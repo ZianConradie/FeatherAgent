@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -147,18 +148,21 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 	}
 	entry := &processEntry{id: newProcessID(), output: spool, started: time.Now(), workdir: workdir, command: in.Command, done: make(chan struct{}), owner: t.Manager.owner, cancel: cancel}
 	entry.process = newExecManagedProcess(cmd)
+	if in.PTY && runtime.GOOS == "windows" {
+		entry.process = newPlatformPTYProcess(cmd)
+	}
 	start := time.Now()
 	out := &streamBuffer{outputSpool: spool, emit: emit, cancel: cancel}
 	var ptyFile *os.File
 	var closePTY func()
-	if in.PTY {
+	if in.PTY && runtime.GOOS != "windows" {
 		ptyFile, closePTY, err = setupPTY(cmd)
 		if err != nil {
 			_ = spool.Remove()
 			return "", err
 		}
 	}
-	if ptyFile == nil {
+	if ptyFile == nil && !(in.PTY && runtime.GOOS == "windows") {
 		cmd.Stdout, cmd.Stderr = out, out
 	}
 	if err := entry.process.Start(); err != nil {
@@ -168,19 +172,33 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 		_ = spool.Remove()
 		return "", err
 	}
-	if err := processStarted(cmd); err != nil {
-		_ = entry.process.Cancel()
-		_, _ = entry.process.Wait()
-		if ptyFile != nil {
-			_ = ptyFile.Close()
-			closePTY()
+	if _, ok := entry.process.(*execManagedProcess); ok {
+		if err := processStarted(cmd); err != nil {
+			_ = entry.process.Cancel()
+			_, _ = entry.process.Wait()
+			_ = entry.process.Cleanup()
+			if ptyFile != nil {
+				_ = ptyFile.Close()
+				closePTY()
+			}
+			_ = spool.Remove()
+			return "", err
 		}
-		_ = spool.Remove()
-		return "", err
+	}
+	if in.PTY && runtime.GOOS == "windows" {
+		entry.stdin, err = entry.process.StdinPipe()
+		if err != nil {
+			_ = entry.process.Cancel()
+			_, _ = entry.process.Wait()
+			_ = entry.process.Cleanup()
+			_ = spool.Remove()
+			return "", err
+		}
 	}
 	if err := t.Manager.register(entry); err != nil {
 		_ = entry.process.Cancel()
 		_, _ = entry.process.Wait()
+		_ = entry.process.Cleanup()
 		if ptyFile != nil {
 			_ = ptyFile.Close()
 			closePTY()
@@ -205,13 +223,34 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 			}
 		}()
 	}
-	exitCode, waitErr := entry.process.Wait()
-	_ = entry.process.Cleanup()
-	if ptyFile != nil {
-		_ = ptyFile.Close()
-		<-ptyDone
-		closePTY()
+	if cp, ok := entry.process.(interface{ OutputFile() *os.File }); ok {
+		ptyFile = cp.OutputFile()
+		ptyDone = make(chan struct{})
+		go func() {
+			defer close(ptyDone)
+			buf := make([]byte, 4096)
+			for {
+				n, e := ptyFile.Read(buf)
+				if n > 0 {
+					_, _ = out.WriteStream(buf[:n], "pty")
+				}
+				if e != nil {
+					return
+				}
+			}
+		}()
 	}
+	exitCode, waitErr := entry.process.Wait()
+	if ptyFile != nil {
+		if runtime.GOOS != "windows" {
+			_ = ptyFile.Close()
+		}
+		<-ptyDone
+		if closePTY != nil {
+			closePTY()
+		}
+	}
+	_ = entry.process.Cleanup()
 	waitErr = t.Manager.finish(entry, exitCode, waitErr)
 	elapsed := time.Since(start)
 	output := spool.String()

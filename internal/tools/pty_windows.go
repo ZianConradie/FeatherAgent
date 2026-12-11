@@ -17,7 +17,7 @@ import (
 )
 
 func setupPTY(*exec.Cmd) (*os.File, func(), error) {
-	return nil, nil, fmt.Errorf("ConPTY requires the native Windows launch path")
+	return nil, nil, fmt.Errorf("use the ConPTY ManagedProcess adapter")
 }
 
 // conptyManagedProcess owns a ConPTY session and its output-draining goroutine.
@@ -102,6 +102,16 @@ func (p *conptyManagedProcess) Start() error {
 	}()
 	return nil
 }
+func (p *conptyManagedProcess) Resize(width, height int) error {
+	p.mu.Lock()
+	cp := p.cp
+	p.mu.Unlock()
+	if cp == nil {
+		return errors.New("process not started")
+	}
+	return cp.Resize(width, height)
+}
+func (p *conptyManagedProcess) OutputFile() *os.File { p.mu.Lock(); defer p.mu.Unlock(); return p.outR }
 func (p *conptyManagedProcess) PID() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -144,7 +154,6 @@ func (p *conptyManagedProcess) Wait() (int, error) {
 		p.waitErr = processExitError{code: int(code), cause: fmt.Errorf("process exited with code %d", code)}
 	}
 	p.mu.Unlock()
-	_ = p.Cleanup()
 	close(p.waitDone)
 	return int(code), p.waitErr
 }
