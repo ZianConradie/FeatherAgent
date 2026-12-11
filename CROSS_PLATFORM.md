@@ -21,7 +21,7 @@ Runner availability is controlled by GitHub and account/repository eligibility. 
 
 ## CI results — Milestone 1
 
-Workflow: `.github/workflows/cross-platform.yml`. It runs `go test -count=1 ./...` natively on all four targets for pushes, pull requests, and manual dispatch. Run [#48738277637](https://github.com/ZianConradie/FeatherAgent/actions/runs/48738277637) on branch `v0.3.0-cross-platform`, commit `5a4884b`: Linux AMD64 passed (58s); Windows AMD64 failed (1m27s); macOS AMD64 failed (3m8s); macOS ARM64 failed (1m3s). Architecture checks passed on every runner. The job log is authoritative; findings are grouped below by root cause.
+Workflow: `.github/workflows/cross-platform.yml`. It runs `go test -count=1 ./...` natively on all four targets for pushes, pull requests, and manual dispatch. Initial run [#48738277637](https://github.com/ZianConradie/FeatherAgent/actions/runs/48738277637) used commit `5a4884b`; documentation-update rerun [#48739355200](https://github.com/ZianConradie/FeatherAgent/actions/runs/48739355200) used `2633cb2`. Both runs failed overall: Linux AMD64 passed; Windows AMD64, macOS AMD64, and macOS ARM64 failed tests. All runner architecture checks passed. The second run confirms failures persist after documentation-only changes. Initial job times: Linux 58s, Windows 1m27s, macOS AMD64 3m8s, macOS ARM64 1m3s. Findings are grouped below by root cause.
 
 Local host: Linux AMD64, Go `go1.27.4-X:nodwarf5`.
 
