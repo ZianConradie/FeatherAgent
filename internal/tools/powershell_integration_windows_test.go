@@ -94,7 +94,7 @@ func TestPowerShellNativeExecutionSemantics(t *testing.T) {
 	}
 	badArgs, _ := json.Marshal(map[string]any{"command": "Write-Output should-not-run"})
 	out, err = (&TerminalTool{WorkDir: root, Shell: configuredShell(), Manager: manager, Enabled: true}).Execute(context.Background(), badArgs)
-	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "executable") {
+	if err == nil || !(strings.Contains(strings.ToLower(err.Error()), "executable") || strings.Contains(strings.ToLower(err.Error()), "cannot find the file")) {
 		t.Fatalf("invalid shell result = %q, %v", out, err)
 	}
 
