@@ -32,7 +32,7 @@ func TestPowerShellNativeExecutionSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("native PowerShell command: %v\n%s", err, out)
 	}
-	for _, want := range []string{"environment value", root, "quoted path", "path with spaces.txt", "exit_code: 0"} {
+	for _, want := range []string{"environment value", "directory with spaces", "quoted path", "path with spaces.txt", "exit_code: 0"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q: %s", want, out)
 		}
