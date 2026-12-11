@@ -105,7 +105,7 @@ func (p *conptyManagedProcess) Start() error {
 				}
 			}
 			if e != nil {
-				if !errors.Is(e, io.EOF) {
+				if !isConPTYOutputEOF(e) {
 					p.setDrainErr(fmt.Errorf("ConPTY Read: %w", e))
 				}
 				return
@@ -114,6 +114,13 @@ func (p *conptyManagedProcess) Start() error {
 	}()
 	return nil
 }
+
+// ConPTY closes its output pipe when the child exits. Windows reports that
+// normal end-of-stream as ERROR_BROKEN_PIPE (and, on some paths, ERROR_PIPE_NOT_CONNECTED).
+func isConPTYOutputEOF(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, windows.ERROR_PIPE_NOT_CONNECTED)
+}
+
 func (p *conptyManagedProcess) Resize(width, height int) error {
 	p.mu.Lock()
 	cp := p.cp
