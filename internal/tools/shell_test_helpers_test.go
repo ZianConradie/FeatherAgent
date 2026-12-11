@@ -22,3 +22,11 @@ func commandJSON(windows, unix string) json.RawMessage {
 	data, _ := json.Marshal(map[string]string{"command": command})
 	return data
 }
+
+func commandForOS(t *testing.T, windows, unix string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return windows
+	}
+	return unix
+}

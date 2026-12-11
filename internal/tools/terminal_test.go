@@ -74,7 +74,7 @@ func TestTerminalCancellationAndBackgroundProcessActions(t *testing.T) {
 	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
-	_, err := tool.Execute(ctx, json.RawMessage(`{"command":"sleep 5","timeout":10}`))
+	_, err := tool.Execute(ctx, commandJSON("Start-Sleep -Seconds 5", `sleep 5`))
 	if err == nil {
 		t.Fatal("cancelled command succeeded")
 	}
@@ -116,7 +116,7 @@ func TestConcurrentProcessStdinWriteAndClose(t *testing.T) {
 	manager := NewProcessManager()
 	t.Cleanup(func() { _ = manager.Close() })
 	terminal := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
-	id, err := terminal.startBackground(context.Background(), "cat >/dev/null", root)
+	id, err := terminal.startBackground(context.Background(), commandForOS(t, "$null = [Console]::ReadToEnd()", "cat >/dev/null"), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestLongTerminalServiceDetection(t *testing.T) {
 	t.Cleanup(func() { _ = manager.Close() })
 	manager.Classifier = fixedServiceDetector(true)
 	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
-	out, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"sleep 5","timeout":601}`))
+	out, err := tool.Execute(context.Background(), commandJSON("Start-Sleep -Seconds 5", `sleep 5`))
 	if err != nil {
 		t.Fatal(err)
 	}
