@@ -23,7 +23,7 @@ func TestTerminalRunsAndStreamsHarmlessCommand(t *testing.T) {
 	t.Cleanup(func() { _ = manager.Close() })
 	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
 	var events []string
-	out, err := tool.ExecuteWithEvents(context.Background(), json.RawMessage(`{"command":"printf 'hello\\n'; printf 'bad' >&2"}`), func(e agent.ToolEvent) bool { events = append(events, string(e.Type)+":"+e.Stream); return true })
+	out, err := tool.ExecuteWithEvents(context.Background(), commandJSON("[Console]::Out.WriteLine('hello'); [Console]::Error.Write('bad')", `printf 'hello\\n'; printf 'bad' >&2`), func(e agent.ToolEvent) bool { events = append(events, string(e.Type)+":"+e.Stream); return true })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestTerminalFailurePreservesOutputAndExitStatus(t *testing.T) {
 	defer manager.Close()
 	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
 	var events []agent.ToolEvent
-	out, err := tool.ExecuteWithEvents(context.Background(), json.RawMessage(`{"command":"printf stdout; printf stderr >&2; exit 7"}`), func(e agent.ToolEvent) bool { events = append(events, e); return true })
+	out, err := tool.ExecuteWithEvents(context.Background(), commandJSON("[Console]::Out.Write('stdout'); [Console]::Error.Write('stderr'); exit 7", "printf stdout; printf stderr >&2; exit 7"), func(e agent.ToolEvent) bool { events = append(events, e); return true })
 	if err == nil || !strings.Contains(err.Error(), "code 7") {
 		t.Fatalf("err=%v", err)
 	}
