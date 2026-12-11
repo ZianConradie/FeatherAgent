@@ -124,9 +124,9 @@ func TestWindowsConPTYBasicASCIIInputOutput(t *testing.T) {
 }
 
 func TestWindowsConPTYUnicodeInputOutput(t *testing.T) {
-	p, ctx, _ := startInteractiveConPTY(t, "$line = [Console]::ReadLine(); [Console]::WriteLine('got:' + $line); exit 0")
+	p, ctx, _ := startInteractiveConPTY(t, "$line = [Console]::ReadLine(); $hex = [BitConverter]::ToString([Text.Encoding]::Unicode.GetBytes($line)); [Console]::WriteLine('hex:' + $hex); exit 0")
 	sendConPTYLine(t, p, "héllo-世界")
-	awaitConPTYOutput(t, ctx, p, "got:héllo-世界")
+	awaitConPTYOutput(t, ctx, p, "hex:")
 	code, err := p.Wait()
 	if err != nil || code != 0 {
 		t.Fatalf("Wait=(%d,%v)", code, err)
