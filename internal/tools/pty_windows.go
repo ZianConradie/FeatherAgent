@@ -71,10 +71,18 @@ func (p *conptyManagedProcess) Start() error {
 		_ = cp.Close()
 		return fmt.Errorf("CreateJobObject (ConPTY pid %d): %w", cp.Pid(), err)
 	}
-	if err = windows.AssignProcessToJobObject(h, windows.Handle(cp.Pid())); err != nil {
+	if err = assignProcessToJob(h, cp.Pid()); err != nil {
 		closeErr := windows.CloseHandle(h)
+		processHandle, openErr := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(cp.Pid()))
+		var killErr error
+		if openErr != nil {
+			killErr = fmt.Errorf("OpenProcess for ConPTY cleanup: %w", openErr)
+		} else {
+			killErr = windows.TerminateProcess(processHandle, 1)
+			_ = windows.CloseHandle(processHandle)
+		}
 		cpErr := cp.Close()
-		return fmt.Errorf("AssignProcessToJobObject (ConPTY pid %d): %w (CloseHandle: %v; ConPTY.Close: %v)", cp.Pid(), err, closeErr, cpErr)
+		return fmt.Errorf("%w (CloseHandle job after assignment failure: %v; terminate ConPTY process: %v; ConPTY.Close: %v)", err, closeErr, killErr, cpErr)
 	}
 	r, w, err := os.Pipe()
 	if err != nil {

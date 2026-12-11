@@ -13,20 +13,39 @@ var jobsMu sync.Mutex
 var jobByPID = map[int]windows.Handle{}
 
 func configureProcess(cmd *exec.Cmd) {}
+
+// assignProcessToJob opens the PID as a real Windows process handle. A PID is
+// not an OS handle and must never be converted to windows.Handle.
+func assignProcessToJob(job windows.Handle, pid int) error {
+	if job == 0 {
+		return fmt.Errorf("AssignProcessToJobObject: invalid job handle")
+	}
+	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil {
+		return fmt.Errorf("OpenProcess for job assignment (pid %d): %w", pid, err)
+	}
+	defer windows.CloseHandle(process)
+	if err := windows.AssignProcessToJobObject(job, process); err != nil {
+		return fmt.Errorf("AssignProcessToJobObject (pid %d): %w", pid, err)
+	}
+	return nil
+}
+
 func processStarted(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
 		return nil
 	}
-	h, err := windows.CreateJobObject(nil, nil)
+	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return fmt.Errorf("CreateJobObject: %w", err)
 	}
-	if err = windows.AssignProcessToJobObject(h, windows.Handle(cmd.Process.Pid)); err != nil {
-		closeErr := windows.CloseHandle(h)
-		return fmt.Errorf("AssignProcessToJobObject: %w (CloseHandle after assignment failure: %v)", err, closeErr)
+	if err = assignProcessToJob(job, cmd.Process.Pid); err != nil {
+		closeErr := windows.CloseHandle(job)
+		killErr := cmd.Process.Kill()
+		return fmt.Errorf("%w (CloseHandle job after assignment failure: %v; Process.Kill after assignment failure: %v)", err, closeErr, killErr)
 	}
 	jobsMu.Lock()
-	jobByPID[cmd.Process.Pid] = h
+	jobByPID[cmd.Process.Pid] = job
 	jobsMu.Unlock()
 	return nil
 }
