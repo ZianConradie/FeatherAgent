@@ -18,7 +18,7 @@ func (d fixedServiceDetector) ClassifyService(context.Context, string, string) (
 
 func TestTerminalRunsAndStreamsHarmlessCommand(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("FEATHERAGENT_SHELL", testShell(t))
 	manager := NewProcessManager()
 	t.Cleanup(func() { _ = manager.Close() })
 	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
@@ -43,7 +43,7 @@ func TestTerminalRunsAndStreamsHarmlessCommand(t *testing.T) {
 
 func TestTerminalFailurePreservesOutputAndExitStatus(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("FEATHERAGENT_SHELL", testShell(t))
 	manager := NewProcessManager()
 	defer manager.Close()
 	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
@@ -68,7 +68,7 @@ func TestTerminalFailurePreservesOutputAndExitStatus(t *testing.T) {
 
 func TestTerminalCancellationAndBackgroundProcessActions(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("FEATHERAGENT_SHELL", testShell(t))
 	manager := NewProcessManager()
 	t.Cleanup(func() { _ = manager.Close() })
 	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
@@ -112,7 +112,7 @@ func TestTerminalCancellationAndBackgroundProcessActions(t *testing.T) {
 
 func TestConcurrentProcessStdinWriteAndClose(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("FEATHERAGENT_SHELL", testShell(t))
 	manager := NewProcessManager()
 	t.Cleanup(func() { _ = manager.Close() })
 	terminal := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
@@ -144,7 +144,7 @@ func TestConcurrentProcessStdinWriteAndClose(t *testing.T) {
 
 func TestLongTerminalServiceDetection(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("FEATHERAGENT_SHELL", testShell(t))
 	manager := NewProcessManager()
 	t.Cleanup(func() { _ = manager.Close() })
 	manager.Classifier = fixedServiceDetector(true)

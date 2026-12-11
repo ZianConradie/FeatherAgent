@@ -4,7 +4,7 @@
 
 **Targets:** Linux AMD64 (regression baseline), Windows AMD64, macOS AMD64, macOS ARM64.
 
-This document tracks the six planned milestones. Milestones 1 and 2 are in scope for the current implementation. Platform-specific limitations below are recorded, not claimed as fixed.
+This document tracks the six planned milestones. Milestones 1–3 are in scope for the current implementation. Platform-specific limitations below are recorded, not claimed as fixed.
 
 ## GitHub-hosted runner availability
 
@@ -164,3 +164,10 @@ Run native automated suites and manual TUI/terminal smoke tests for all targets;
 - Windows interactive PTY and RTK support across every target are release requirements.
 - Linux behavior remains a regression gate throughout implementation.
 - Prefer standard library/shared code and minimal dependencies where practical.
+
+
+## Milestone 3 — native shell execution (in progress)
+
+Terminal foreground and background execution share the platform shell resolver. `FEATHERAGENT_SHELL` explicitly selects a shell; otherwise Windows prefers PowerShell 7 (`pwsh`) and falls back to Windows PowerShell, while Unix honors `SHELL` and then uses `/bin/sh`. MCP integrations continue to launch configured executables and argument vectors directly, never through this shell. The system prompt reports OS, selected shell and syntax, working-directory semantics, and exit-code reporting. PowerShell native executable exit status is propagated where available; PowerShell script errors follow the shell's native non-terminating-error behavior.
+
+Portable fixtures were added for shell-selection and command-execution paths. Linux verification is performed locally; Windows/macOS native CI is still required before this milestone can be marked complete. Process-tree cancellation, PTY semantics, and RTK portability remain deferred to Milestones 4 and 5. No tests are disabled.

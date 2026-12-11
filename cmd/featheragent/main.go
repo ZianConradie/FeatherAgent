@@ -543,6 +543,8 @@ func loadRuntime(workingDir, sessionID string, live, interactive bool, store *se
 			prompt = strings.TrimRight(prompt, "\n") + "\n\n" + strings.Join(index, "\n") + "\n"
 		}
 	}
+	goos, shell, syntax := tools.ShellEnvironment()
+	prompt = strings.TrimRight(prompt, "\n") + fmt.Sprintf("\n\nExecution environment: OS=%s; shell=%s (%s). Use only this shell syntax for terminal commands. Quote paths and values using its rules; use native environment-variable assignment and command chaining. The terminal workdir sets the command current directory, and the tool reports the process exit code. Do not assume Unix commands or POSIX syntax on Windows.\n", goos, shell, syntax)
 	runtime.SystemPrompt = prompt
 	return runtime, skillManager, clarifications, subagentManager, nil
 }

@@ -42,6 +42,9 @@ func launcherFromPackaging(t *testing.T) string {
 }
 
 func TestDistributionLauncherDoesNotSourceCredentials(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell launcher is Unix packaging; Windows shell is covered by native command tests")
+	}
 	prefix := t.TempDir()
 	binDir := filepath.Join(prefix, "bin")
 	rootBin := filepath.Join(prefix, "lib", "featheragent", "bin")
@@ -74,7 +77,20 @@ func TestDistributionLauncherDoesNotSourceCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command(filepath.Join(binDir, "featheragent"), "arg one")
+	launcher := filepath.Join(binDir, "featheragent")
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		bash, err := exec.LookPath("bash.exe")
+		if err != nil {
+			bash, err = exec.LookPath("bash")
+		}
+		if err != nil {
+			t.Fatalf("Git Bash required for testing Unix distribution wrapper: %v", err)
+		}
+		cmd = exec.Command(bash, launcher, "arg one")
+	} else {
+		cmd = exec.Command(launcher, "arg one")
+	}
 	cmd.Env = append(os.Environ(),
 		"HOME="+t.TempDir(),
 		"FEATHERAGENT_CONFIG_HOME="+configHome,

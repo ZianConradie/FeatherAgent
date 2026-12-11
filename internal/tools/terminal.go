@@ -30,6 +30,7 @@ const (
 // Bubblewrap sandbox. BwrapPath is an optional override for tests.
 type TerminalTool struct {
 	WorkDir    string
+	Shell      string
 	Manager    *ProcessManager
 	Enabled    bool
 	RTK        *rtk.Compressor
@@ -135,7 +136,7 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 	if plan {
 		cmd, err = t.sandboxedShellCommand(runCtx, in.Command, workdir)
 	} else {
-		cmd = shellCommand(runCtx, in.Command, workdir)
+		cmd = shellCommandWithShell(runCtx, in.Command, workdir, t.Shell)
 	}
 	if err != nil {
 		return "", err
@@ -597,7 +598,7 @@ func (t *TerminalTool) startBackground(ctx context.Context, command, workdir str
 		cancel()
 		return "", err
 	}
-	cmd := shellCommand(cmdCtx, command, workdir)
+	cmd := shellCommandWithShell(cmdCtx, command, workdir, t.Shell)
 	entry := &processEntry{id: newProcessID(), cmd: cmd, output: spool, started: time.Now(), workdir: workdir, command: command, owner: manager.owner, done: make(chan struct{}), cancel: cancel}
 	pipe, err := cmd.StdinPipe()
 	if err != nil {

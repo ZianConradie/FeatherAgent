@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -180,7 +181,12 @@ func TestTerminalRepeatedAfterSourceChangesSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const args = `{"command":"cat source.txt"}`
+	command := "cat source.txt"
+	if runtime.GOOS == "windows" {
+		command = "Get-Content source.txt -Raw"
+	}
+	encoded, _ := json.Marshal(map[string]string{"command": command})
+	args := string(encoded)
 	if err := os.WriteFile(filepath.Join(root, "source.txt"), []byte("v0"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -223,8 +229,13 @@ func TestTerminalIdenticalCallWithoutProgressStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	var steps [][]agent.StreamEvent
+	command := "true"
+	if runtime.GOOS == "windows" {
+		command = "Write-Output ok"
+	}
+	args, _ := json.Marshal(map[string]string{"command": command})
 	for i := 0; i < 4; i++ {
-		steps = append(steps, toolStep(fmt.Sprintf("run-%d", i), "terminal", `{"command":"true"}`))
+		steps = append(steps, toolStep(fmt.Sprintf("run-%d", i), "terminal", string(args)))
 	}
 	events, results := (&agent.Runtime{Provider: &scriptProvider{steps: steps}, Registry: registry}).Run(context.Background(), "loop")
 	completed := 0

@@ -44,7 +44,7 @@ func NewSystemRegistryWithFS(workDir string, fs *FileSystem, manager *ProcessMan
 	if manager == nil {
 		manager = NewProcessManager()
 	}
-	terminal := &TerminalTool{WorkDir: workDir, Manager: manager, Enabled: true, RTK: rtk.New(rtkPath)}
+	terminal := &TerminalTool{WorkDir: workDir, Shell: configuredShell(), Manager: manager, Enabled: true, RTK: rtk.New(rtkPath)}
 	registry, err := agent.NewRegistry(terminal, &ProcessTool{Manager: manager}, &ReadFileTool{FS: fs}, &EditFileTool{FS: fs}, &WriteFileTool{FS: fs})
 	if err != nil {
 		return nil, nil, nil, err
