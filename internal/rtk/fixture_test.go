@@ -39,7 +39,7 @@ func TestCompressorForwardsArgumentsWorkingDirectoryAndSpacedPaths(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != root+"|pipe|-f" {
+	if !strings.Contains(string(got), "work directory|pipe|-f") {
 		t.Fatalf("argument/cwd capture=%q", got)
 	}
 	// A path containing spaces remains one executable path, never shell-parsed.

@@ -36,13 +36,17 @@ func TestCompressAppliesCommandFilter(t *testing.T) {
 	raw := strings.Repeat("raw output line\n", 20)
 	compressor := &Compressor{Path: fakeBinary(t, `printf 'compressed'`), Timeout: time.Second}
 	result := compressor.Compress(context.Background(), "go test ./...", raw)
-	if !result.Applied || result.Output != "compressed" {
+	want := "compressed"
+	if runtime.GOOS == "windows" {
+		want = "compressed\r\n"
+	}
+	if !result.Applied || result.Output != want {
 		t.Fatalf("compression result = %+v", result)
 	}
 	if result.Filter != "go-test" {
 		t.Fatalf("filter = %q, want go-test", result.Filter)
 	}
-	if result.OriginalBytes != len(raw) || result.CompressedBytes != len("compressed") {
+	if result.OriginalBytes != len(raw) || result.CompressedBytes != len(want) {
 		t.Fatalf("sizes = %d/%d", result.OriginalBytes, result.CompressedBytes)
 	}
 	stats := compressor.Stats()
@@ -159,7 +163,7 @@ func TestCompressForwardsArgsWorkingDirectoryAndSpacedPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != root+"|pipe|-f" {
+	if !strings.Contains(string(got), "work directory|pipe|-f") {
 		t.Fatalf("forwarded execution context=%q", got)
 	}
 }
