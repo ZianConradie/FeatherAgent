@@ -22,21 +22,21 @@ func setupPTY(*exec.Cmd) (*os.File, func(), error) {
 
 // conptyManagedProcess owns a ConPTY session and its output-draining goroutine.
 type conptyManagedProcess struct {
-	cmd                          *exec.Cmd
-	mu                           sync.Mutex
-	cp                           *conpty.ConPty
-	job                          windows.Handle
-	input                        *conptyInput
-	outR, outW                   *os.File
-	drainDone                    chan struct{}
-	waitDone                     chan struct{}
-	started, waitStarted, closed bool
-	code                         int
-	waitErr                      error
-	drainErr                     error
-	cancelErr                    error
-	cleanupOnce                  sync.Once
-	cleanupErr                   error
+	cmd                                        *exec.Cmd
+	mu                                         sync.Mutex
+	cp                                         *conpty.ConPty
+	job                                        windows.Handle
+	input                                      *conptyInput
+	outR, outW                                 *os.File
+	drainDone                                  chan struct{}
+	waitDone                                   chan struct{}
+	started, waitStarted, waitComplete, closed bool
+	code                                       int
+	waitErr                                    error
+	drainErr                                   error
+	cancelErr                                  error
+	cleanupOnce                                sync.Once
+	cleanupErr                                 error
 }
 type conptyInput struct{ cp *conpty.ConPty }
 
@@ -105,7 +105,7 @@ func (p *conptyManagedProcess) Start() error {
 				}
 			}
 			if e != nil {
-				if !isConPTYOutputEOF(e) {
+				if !isConPTYOutputEOF(e) && !p.processExited() {
 					p.setDrainErr(fmt.Errorf("ConPTY Read: %w", e))
 				}
 				return
@@ -173,6 +173,9 @@ func (p *conptyManagedProcess) Wait() (int, error) {
 		p.waitErr = processExitError{code: int(code), cause: fmt.Errorf("process exited with code %d", code)}
 	}
 	p.mu.Unlock()
+	p.mu.Lock()
+	p.waitComplete = true
+	p.mu.Unlock()
 	close(p.waitDone)
 	return int(code), p.waitErr
 }
@@ -188,6 +191,12 @@ func (p *conptyManagedProcess) Cancel() error {
 	}
 	return nil
 }
+func (p *conptyManagedProcess) processExited() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.waitStarted && p.waitDone != nil && p.waitComplete
+}
+
 func (p *conptyManagedProcess) setDrainErr(err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
