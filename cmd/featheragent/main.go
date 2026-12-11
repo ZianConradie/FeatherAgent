@@ -438,7 +438,7 @@ func loadRuntime(workingDir, sessionID string, live, interactive bool, store *se
 			terminal.TokenCount = counter.CountText
 		}
 		runtime.Authorizer = permissionsManager
-		configDir, err := os.UserConfigDir()
+		configDir, err := config.UserConfigDir()
 		if err != nil {
 			return agent.Runtime{}, nil, nil, nil, err
 		}

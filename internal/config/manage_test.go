@@ -19,7 +19,7 @@ func writeTestConfig(t *testing.T, path, content string) {
 
 func TestSaveSettingsPersistsManagedKeysAndPreservesOthers(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "user-config"))
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "user-config"))
 	project := filepath.Join(root, "project")
 	writeTestConfig(t, filepath.Join(project, ".featheragent", "config.yaml"), `providers:
   openai:
@@ -86,7 +86,7 @@ context:
 
 func TestSaveSettingsRejectsInvalidValues(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "user-config"))
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "user-config"))
 	project := filepath.Join(root, "project")
 	writeTestConfig(t, filepath.Join(project, ".featheragent", "config.yaml"), "context:\n  window_tokens: 1000\n")
 	cfg, err := Load(project)
@@ -108,7 +108,7 @@ func TestSaveSettingsRejectsInvalidValues(t *testing.T) {
 
 func TestSaveProvidersAddsEditsRemovesAndPreservesConfig(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "user-config"))
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "user-config"))
 	project := filepath.Join(root, "project")
 	writeTestConfig(t, filepath.Join(root, "user-config", "featheragent", "config.yaml"), `providers:
   legacy:
@@ -246,7 +246,7 @@ rtk:
 
 func TestSaveProvidersRejectsInvalidProvider(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "user-config"))
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "user-config"))
 	project := filepath.Join(root, "project")
 	writeTestConfig(t, filepath.Join(project, ".featheragent", "config.yaml"), "context:\n  window_tokens: 1000\n")
 	providers := map[string]Provider{"bad": {BaseURL: "not-a-url", APIKeyEnv: "KEY"}}

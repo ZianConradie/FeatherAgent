@@ -97,7 +97,7 @@ func TestLoadCredentialFileRejectsMalformedLines(t *testing.T) {
 
 func TestLoadCredentialsUsesUserConfigDir(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", root)
 	dir := filepath.Join(root, "featheragent")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)

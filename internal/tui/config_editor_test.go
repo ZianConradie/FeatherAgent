@@ -18,7 +18,7 @@ import (
 func configEditorModel(t *testing.T, content string) (*Model, string) {
 	t.Helper()
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "user-config"))
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "user-config"))
 	project := filepath.Join(root, "project")
 	path := filepath.Join(project, ".featheragent", "config.yaml")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {

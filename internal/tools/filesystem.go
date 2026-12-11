@@ -116,16 +116,27 @@ func (f *FileSystem) resolve(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", errors.New("path is required")
 	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(f.WorkDir, path)
+	if filepath.IsAbs(path) {
+		return "", errors.New("absolute paths are outside the working directory")
 	}
-	abs, err := filepath.Abs(path)
+	abs, err := filepath.Abs(filepath.Join(f.WorkDir, path))
 	if err != nil {
 		return "", err
 	}
+	root, rootErr := filepath.EvalSymlinks(f.WorkDir)
+	if rootErr != nil {
+		root, rootErr = filepath.Abs(f.WorkDir)
+	}
+	if rootErr != nil {
+		return "", rootErr
+	}
 	resolved, err := filepath.EvalSymlinks(abs)
 	if err == nil {
-		return filepath.Clean(resolved), nil
+		resolved = filepath.Clean(resolved)
+		if !withinPath(root, resolved) {
+			return "", errors.New("path escapes the working directory")
+		}
+		return resolved, nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("resolve path: %w", err)
@@ -134,7 +145,11 @@ func (f *FileSystem) resolve(path string) (string, error) {
 	for {
 		resolved, statErr := filepath.EvalSymlinks(parent)
 		if statErr == nil {
-			return filepath.Join(resolved, base), nil
+			resolved = filepath.Join(resolved, base)
+			if !withinPath(root, resolved) {
+				return "", errors.New("path escapes the working directory")
+			}
+			return resolved, nil
 		}
 		if !errors.Is(statErr, fs.ErrNotExist) {
 			return "", fmt.Errorf("resolve parent: %w", statErr)
@@ -146,6 +161,11 @@ func (f *FileSystem) resolve(path string) (string, error) {
 		base = filepath.Join(filepath.Base(parent), base)
 		parent = next
 	}
+}
+
+func withinPath(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 func protectedPath(path string) bool {

@@ -4,7 +4,7 @@
 
 **Targets:** Linux AMD64 (regression baseline), Windows AMD64, macOS AMD64, macOS ARM64.
 
-This document tracks the six planned milestones. Only Milestone 1 is in scope for the current implementation. Platform-specific limitations below are recorded, not claimed as fixed.
+This document tracks the six planned milestones. Milestones 1 and 2 are in scope for the current implementation. Platform-specific limitations below are recorded, not claimed as fixed.
 
 ## GitHub-hosted runner availability
 
@@ -96,9 +96,15 @@ No tests were skipped to obtain a green result. Keep full native runs in CI and 
 - [x] Trigger and inspect native workflow run #48738277637; document failures above.
 - [ ] Correct test assumptions and application issues surfaced by CI; rerun all suites natively without blanket skips.
 
-### 2. Paths, configuration, storage, and permissions — planned
+### 2. Paths, configuration, storage, and permissions — implemented locally; native CI pending
 
-Audit every global store (config, credentials, sessions, usage, skills, todos, memory) and use appropriate user directories; preserve project-local `.featheragent`. Define Windows credential privacy/ACL behavior, retain Unix permissions on Linux/macOS, and test drive/UNC/case/path-boundary behavior. Preserve Linux storage semantics.
+- [x] Add a native-user-config-root override for isolated tests while preserving `os.UserConfigDir()` defaults and project-local `.featheragent`.
+- [x] Use Windows ACL inspection for credential files; retain Unix group/other mode rejection.
+- [x] Make directory sync unsupported on Windows only; file sync errors remain meaningful.
+- [x] Reject tool filesystem absolute paths and paths escaping the work root through traversal or symlinks.
+- [ ] Run and inspect native Windows/macOS CI; verify native ACL runtime behavior and correct any further failures.
+
+Linux `go test ./...`, `./verify.sh`, and `go build ./...` pass (one timing-sensitive failure each passed on retry). Cross-build and test compilation passed for Windows AMD64 and both macOS targets; this is not native runtime validation.
 
 ### 3. Shell and process execution — planned
 

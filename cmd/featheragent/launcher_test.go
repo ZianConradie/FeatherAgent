@@ -77,7 +77,7 @@ func TestDistributionLauncherDoesNotSourceCredentials(t *testing.T) {
 	cmd := exec.Command(filepath.Join(binDir, "featheragent"), "arg one")
 	cmd.Env = append(os.Environ(),
 		"HOME="+t.TempDir(),
-		"XDG_CONFIG_HOME="+configHome,
+		"FEATHERAGENT_CONFIG_HOME="+configHome,
 		"FEATHER_TEST=from-environment",
 		"OUT="+output,
 	)

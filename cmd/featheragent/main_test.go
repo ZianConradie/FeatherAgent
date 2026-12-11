@@ -56,7 +56,7 @@ func TestSubagentEventsPersistWithAgentID(t *testing.T) {
 
 func TestTUIFlagLaunchesWithoutPrompt(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "config"))
 	workDir := filepath.Join(root, "project")
 	if err := os.MkdirAll(workDir, 0700); err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ func TestDemoRoutesToSafeTUIAndRejectsConflicts(t *testing.T) {
 
 func TestMockCLIListAndResume(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "config"))
 	workDir := filepath.Join(root, "project")
 	if err := os.MkdirAll(workDir, 0700); err != nil {
 		t.Fatal(err)

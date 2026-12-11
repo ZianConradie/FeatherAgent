@@ -18,7 +18,7 @@ func writeIntegrationFile(t *testing.T, dir, name, body string) {
 
 func TestLoadDiscoversGlobalAndProjectIntegrations(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "user-config"))
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "user-config"))
 	globalDir := filepath.Join(root, "user-config", "featheragent")
 	project := filepath.Join(root, "project")
 	if err := os.MkdirAll(globalDir, 0700); err != nil {

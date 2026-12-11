@@ -27,7 +27,7 @@ func writeStdioProject(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(integrationDir, "int.yaml"), []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("XDG_CONFIG_HOME", configDir)
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", configDir)
 	return project
 }
 

@@ -52,7 +52,7 @@ func setupEntry(stdin io.Reader, stdout, stderr io.Writer) error {
 		return n, nil
 	}
 
-	configDir, err := os.UserConfigDir()
+	configDir, err := config.UserConfigDir()
 	if err != nil {
 		return err
 	}

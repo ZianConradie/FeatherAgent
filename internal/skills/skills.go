@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/featheragent/featheragent/internal/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -55,7 +56,7 @@ func NewManager(workingDir string) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	configDir, err := os.UserConfigDir()
+	configDir, err := config.UserConfigDir()
 	if err != nil {
 		return nil, err
 	}

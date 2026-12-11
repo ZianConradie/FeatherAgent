@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/config"
 )
 
 type Metadata struct {
@@ -53,7 +54,7 @@ type Store struct{ Root string }
 func NewStore(root string) *Store { return &Store{Root: root} }
 
 func DefaultStore() (*Store, error) {
-	dir, err := os.UserConfigDir()
+	dir, err := config.UserConfigDir()
 	if err != nil {
 		return nil, err
 	}

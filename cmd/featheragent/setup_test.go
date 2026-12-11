@@ -37,7 +37,7 @@ func scriptedSetupInput() string {
 
 func TestSetupWizardWritesValidConfigurationAndCredentials(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", root)
 
 	var stdout, stderr bytes.Buffer
 	if err := setupEntry(strings.NewReader(scriptedSetupInput()), &stdout, &stderr); err != nil {
@@ -114,7 +114,7 @@ func TestSetupWizardWritesValidConfigurationAndCredentials(t *testing.T) {
 
 func TestSetupWizardQuotesCredentialSpecialCharacters(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", root)
 
 	secret := `sk-'quote space $dollar \backslash & amp`
 	input := strings.Replace(scriptedSetupInput(), "sk-test-secret", secret, 1)
@@ -138,7 +138,7 @@ func TestSetupWizardQuotesCredentialSpecialCharacters(t *testing.T) {
 
 func TestSetupWizardPreservesExistingFilesAndValidatesInput(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", root)
 	cfgDir := filepath.Join(root, "featheragent")
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		t.Fatal(err)
