@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -92,8 +93,11 @@ func TestSetupWizardWritesValidConfigurationAndCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("credentials permissions = %v", info.Mode().Perm())
+	}
+	if err := config.LoadCredentialFile(credPath); err != nil {
+		t.Fatalf("credential security check failed: %v", err)
 	}
 
 	// The credential resolves through the existing infrastructure.

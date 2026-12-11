@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -68,6 +69,9 @@ func TestLoadCredentialFileIgnoresMissingFile(t *testing.T) {
 }
 
 func TestLoadCredentialFileRejectsInsecurePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("use TestWindowsCredentialACLPolicy for Windows ACL-specific coverage")
+	}
 	path := writeCredentialFile(t, 0o644, "export FEATHER_TEST_INSECURE='value'\n")
 	os.Unsetenv("FEATHER_TEST_INSECURE")
 	err := LoadCredentialFile(path)
