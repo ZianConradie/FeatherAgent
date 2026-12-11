@@ -21,11 +21,11 @@ Runner availability is controlled by GitHub and account/repository eligibility. 
 
 ## Latest native CI — Milestone 2 remains in progress
 
-Workflow run [#48747939465](https://github.com/ZianConradie/FeatherAgent/actions/runs/48747939465), commit `7ccea31`: Linux AMD64 passed. Windows AMD64, macOS AMD64, and macOS ARM64 failed. Windows credential setup/loading checks passed. The bundled-skill lookup and Windows Unix-mode assertion were Milestone 2 issues and are fixed in the current changes, pending native confirmation. Other failures are assigned below: shell/executable fixtures to Milestone 3; terminal/process cancellation lifecycle tests to Milestone 4; RTK helper fixtures to Milestone 5. macOS path-alias failures are resolved. Keep all tests enabled. Milestone 2 can be marked complete after its specific fixes are confirmed on all four native targets, regardless of independently classified later-milestone failures.
+Latest native run [#48753710268](https://github.com/ZianConradie/FeatherAgent/actions/runs/48753710268), commit `f13ce10`; preceding run [#48747939465](https://github.com/ZianConradie/FeatherAgent/actions/runs/48747939465), commit `7ccea31`: Linux AMD64 passed. Windows AMD64, macOS AMD64, and macOS ARM64 failed. Windows credential setup/loading checks passed. The bundled-skill lookup and Windows Unix-mode assertion were Milestone 2 issues and are fixed in commit `f13ce10` and passed in the latest run: Windows bundled skill lookup now succeeds and memory storage no longer asserts Unix mode semantics there. Other failures are assigned below: shell/executable fixtures to Milestone 3; terminal/process cancellation lifecycle tests to Milestone 4; RTK helper fixtures to Milestone 5. macOS path-alias failures are resolved. Keep all tests enabled. Milestone 2 can be marked complete after its specific fixes are confirmed on all four native targets, regardless of independently classified later-milestone failures.
 
 Earlier run [#48745171639](https://github.com/ZianConradie/FeatherAgent/actions/runs/48745171639) exposed macOS `/var`/`/private/var` aliases and Windows inherited credential ACL rejection. Commits `bbf406c`, `4e5ca73`, and `7ccea31` added protected owner/SYSTEM/Administrators Windows credential ACL creation and validation, canonical path handling, and fixture adjustments. Later native runs confirmed Windows credential checks pass and macOS path equality failures disappeared. Preserve the protected DACL policy; do not weaken credential security to silence tests.
 
-Milestone 2 must remain in progress until all non-deferred filesystem/configuration portability failures are fixed and native CI verifies every target. Cross-compilation is compile-only, not runtime validation.
+Milestone 2 is marked complete based on native verification of its specific requirements in run #48753710268. Failures assigned to Milestones 3–5 remain enabled and do not negate the completed Milestone 2 criteria.
 
 ## Native failure milestone assignments
 
@@ -39,6 +39,12 @@ Milestone 2 must remain in progress until all non-deferred filesystem/configurat
 | `TestMemoryReadsMissingFileAsEmptyAndRoundTripsWrites` (Unix permission bits asserted) | Windows | 2 | Invalid Windows ACL inference from `FileMode.Perm`; assertion now applies only on Unix, storage round-trip remains active. |
 | `TestMockCLIListAndResume` path-text mismatch | Windows | 2 | OS-specific path display assertion; compare stable path component. |
 | Credential ACL / macOS canonical path checks | Windows/macOS | 2 | Passed in run #48747939465. |
+| `TestProcessDocumentedActionsAndHandoff`, `TestTerminalKeepsCompleteOutputBeyondModelLimit` (shell startup) | Windows | 3 | Shell invocation and Unix command fixtures. |
+| `TestProcessManagerCleanupStopsProcessesAndRemovesSpools` | Windows | 4 | Process/terminal lifecycle cleanup. |
+| `TestTerminalRTKCompressionKeepsFullOutput`, `TestTerminalRTKReportsTokenSavings` | Windows | 5 | RTK terminal integration fixtures. |
+| `TestProcessDocumentedActionsAndHandoff`, `TestTerminalKeepsCompleteOutputBeyondModelLimit` (shell startup) | Windows | 3 | Shell invocation and Unix command fixtures. |
+| `TestProcessManagerCleanupStopsProcessesAndRemovesSpools` | Windows | 4 | Process/terminal lifecycle cleanup. |
+| `TestTerminalRTKCompressionKeepsFullOutput`, `TestTerminalRTKReportsTokenSavings` | Windows | 5 | RTK terminal integration fixtures. |
 | Remaining POSIX tool/shell fixtures, where failure is shell startup/command semantics | Windows | 3 | Shell execution portability; keep enabled with native equivalents. |
 | PTY/terminal process cleanup and cancellation | macOS/Windows | 4 | Terminal lifecycle/process tree behavior. |
 
@@ -119,9 +125,9 @@ No tests were skipped to obtain a green result. Keep full native runs in CI and 
 - [x] Compile test packages locally for Windows and both macOS targets without claiming runtime execution.
 - [x] Run Linux verification: local `./verify.sh` and native Linux job passed.
 - [x] Trigger and inspect native workflow run #48738277637; document failures above.
-- [ ] Correct test assumptions and application issues surfaced by CI; rerun all suites natively without blanket skips.
+- [ ] Resolve remaining failures assigned to later milestones; keep tests enabled.
 
-### 2. Paths, configuration, storage, and permissions — in progress; targeted native confirmation pending
+### 2. Paths, configuration, storage, and permissions — complete
 
 - [x] Add a native-user-config-root override for isolated tests while preserving `os.UserConfigDir()` defaults and project-local `.featheragent`.
 - [x] Introduce Unix mode validation and protected Windows ACL creation/validation; credential checks passed in native run #48747939465.
@@ -131,9 +137,9 @@ No tests were skipped to obtain a green result. Keep full native runs in CI and 
 - [x] Fix bundled-skill embed path resolution using slash-separated `io/fs` paths.
 - [x] Keep storage behavior tested on Windows while limiting Unix permission-bit assertions to Unix.
 - [x] Classify remaining shell/terminal/RTK native failures to Milestones 3/4/5 without disabling tests.
-- [ ] Run native CI on the current changes; verify every Milestone 2-specific requirement on all four targets. If these pass, mark Milestone 2 complete even if unrelated later-milestone failures remain.
+- [x] Native run #48753710268 verified Milestone 2-specific checks on all targets: Linux passed; Windows skills and storage tests passed; macOS config/skills/storage passed, with only M4 cancellation tests failing. Credential ACL checks passed in #48747939465 and remained passing.
 
-Local Linux `go test ./... -count=1` and `./verify.sh` passed after the latest edits. Cross-target compilation is not runtime verification. Native run #48747939465 is the latest native evidence, and does not include the current bundled-skill/storage fixes. Trigger and inspect a new native run before declaring Milestone 2 complete.
+Local Linux `go test ./... -count=1` and `./verify.sh` passed. Native run #48753710268 passed Linux and showed Milestone 2-specific checks passing on Windows and both macOS targets. Remaining failures are classified to later milestones above. Cross-target compilation is not runtime verification.
 
 ### 3. Shell and process execution — planned
 
