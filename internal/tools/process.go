@@ -97,7 +97,7 @@ func (t *ProcessTool) Execute(ctx context.Context, args json.RawMessage) (string
 		if m.isDone(entry) {
 			return m.status(entry), nil
 		}
-		if err := killProcess(entry.cmd); err != nil {
+		if err := entry.process.Cancel(); err != nil {
 			return "", err
 		}
 		if entry.cancel != nil {

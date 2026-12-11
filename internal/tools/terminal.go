@@ -146,7 +146,7 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 		return "", err
 	}
 	entry := &processEntry{id: newProcessID(), output: spool, started: time.Now(), workdir: workdir, command: in.Command, done: make(chan struct{}), owner: t.Manager.owner, cancel: cancel}
-	entry.cmd = cmd
+	entry.process = &execManagedProcess{cmd: cmd}
 	start := time.Now()
 	out := &streamBuffer{outputSpool: spool, emit: emit, cancel: cancel}
 	var ptyFile *os.File
@@ -205,7 +205,7 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 			}
 		}()
 	}
-	waitErr := cmd.Wait()
+	waitErr := entry.process.Wait()
 	processFinished(cmd)
 	if ptyFile != nil {
 		_ = ptyFile.Close()
@@ -356,7 +356,7 @@ func (b *streamBuffer) WriteStream(p []byte, stream string) (int, error) {
 
 type processEntry struct {
 	id         string
-	cmd        *exec.Cmd
+	process    ManagedProcess
 	stdin      io.WriteCloser
 	stdinMu    sync.Mutex
 	output     *outputSpool
@@ -465,7 +465,7 @@ func (m *ProcessManager) Close() error {
 		if entry.cancel != nil {
 			entry.cancel()
 		}
-		_ = killProcess(entry.cmd)
+		_ = entry.process.Cancel()
 	}
 	var errs []error
 	for _, entry := range entries {
@@ -610,7 +610,7 @@ func (t *TerminalTool) startBackground(ctx context.Context, command, workdir str
 		return "", err
 	}
 	cmd := shellCommandWithShell(cmdCtx, command, workdir, t.Shell)
-	entry := &processEntry{id: newProcessID(), cmd: cmd, output: spool, started: time.Now(), workdir: workdir, command: command, owner: manager.owner, done: make(chan struct{}), cancel: cancel}
+	entry := &processEntry{id: newProcessID(), process: &execManagedProcess{cmd: cmd}, output: spool, started: time.Now(), workdir: workdir, command: command, owner: manager.owner, done: make(chan struct{}), cancel: cancel}
 	pipe, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -633,7 +633,7 @@ func (t *TerminalTool) startBackground(ctx context.Context, command, workdir str
 		_ = spool.Remove()
 		return "", err
 	}
-	go func() { manager.finish(entry, cmd.Wait()) }()
+	go func() { manager.finish(entry, entry.process.Wait()) }()
 	return entry.id, nil
 }
 
