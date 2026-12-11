@@ -233,6 +233,8 @@ func TestForegroundCancellationStopsChildProcess(t *testing.T) {
 	marker := filepath.Join(root, "child-finished")
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
+	// Keep a real descendant alive while the outer shell waits. The marker
+	// distinguishes killing only the shell from terminating its process group.
 	command := fmt.Sprintf("sh -c 'sleep 0.25; touch %q' & wait", marker)
 	if _, err := terminal.Execute(ctx, json.RawMessage(fmt.Sprintf(`{"command":%q}`, command))); err == nil {
 		t.Fatal("cancelled foreground command succeeded")

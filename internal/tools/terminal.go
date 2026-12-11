@@ -168,6 +168,16 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 		_ = spool.Remove()
 		return "", err
 	}
+	if err := processStarted(cmd); err != nil {
+		_ = killProcess(cmd)
+		_ = cmd.Wait()
+		if ptyFile != nil {
+			_ = ptyFile.Close()
+			closePTY()
+		}
+		_ = spool.Remove()
+		return "", err
+	}
 	if err := t.Manager.register(entry); err != nil {
 		_ = killProcess(cmd)
 		_ = cmd.Wait()
@@ -196,6 +206,7 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 		}()
 	}
 	waitErr := cmd.Wait()
+	processFinished(cmd)
 	if ptyFile != nil {
 		_ = ptyFile.Close()
 		<-ptyDone

@@ -23,3 +23,6 @@ func killProcess(cmd *exec.Cmd) error {
 	}
 	return err
 }
+
+func processStarted(cmd *exec.Cmd) error { return nil }
+func processFinished(cmd *exec.Cmd)      {}
