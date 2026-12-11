@@ -742,6 +742,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 name = "feather-rtk"
 version = "0.1.0"
 dependencies = [
+ "windows-sys 0.61.2",
  "anyhow",
  "base16ct",
  "chrono",

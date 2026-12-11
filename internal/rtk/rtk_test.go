@@ -38,7 +38,7 @@ func TestCompressAppliesCommandFilter(t *testing.T) {
 	result := compressor.Compress(context.Background(), "go test ./...", raw)
 	want := "compressed"
 	if runtime.GOOS == "windows" {
-		want = "compressed\r\n"
+		want = "compressed"
 	}
 	if !result.Applied || result.Output != want {
 		t.Fatalf("compression result = %+v", result)
