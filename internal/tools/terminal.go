@@ -146,7 +146,7 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 		return "", err
 	}
 	entry := &processEntry{id: newProcessID(), output: spool, started: time.Now(), workdir: workdir, command: in.Command, done: make(chan struct{}), owner: t.Manager.owner, cancel: cancel}
-	entry.process = &execManagedProcess{cmd: cmd}
+	entry.process = newExecManagedProcess(cmd)
 	start := time.Now()
 	out := &streamBuffer{outputSpool: spool, emit: emit, cancel: cancel}
 	var ptyFile *os.File
@@ -161,7 +161,7 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 	if ptyFile == nil {
 		cmd.Stdout, cmd.Stderr = out, out
 	}
-	if err := cmd.Start(); err != nil {
+	if err := entry.process.Start(); err != nil {
 		if closePTY != nil {
 			closePTY()
 		}
@@ -169,8 +169,8 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 		return "", err
 	}
 	if err := processStarted(cmd); err != nil {
-		_ = killProcess(cmd)
-		_ = cmd.Wait()
+		_ = entry.process.Cancel()
+		_ = entry.process.Wait()
 		if ptyFile != nil {
 			_ = ptyFile.Close()
 			closePTY()
@@ -179,8 +179,8 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 		return "", err
 	}
 	if err := t.Manager.register(entry); err != nil {
-		_ = killProcess(cmd)
-		_ = cmd.Wait()
+		_ = entry.process.Cancel()
+		_ = entry.process.Wait()
 		if ptyFile != nil {
 			_ = ptyFile.Close()
 			closePTY()
@@ -610,8 +610,8 @@ func (t *TerminalTool) startBackground(ctx context.Context, command, workdir str
 		return "", err
 	}
 	cmd := shellCommandWithShell(cmdCtx, command, workdir, t.Shell)
-	entry := &processEntry{id: newProcessID(), process: &execManagedProcess{cmd: cmd}, output: spool, started: time.Now(), workdir: workdir, command: command, owner: manager.owner, done: make(chan struct{}), cancel: cancel}
-	pipe, err := cmd.StdinPipe()
+	entry := &processEntry{id: newProcessID(), process: newExecManagedProcess(cmd), output: spool, started: time.Now(), workdir: workdir, command: command, owner: manager.owner, done: make(chan struct{}), cancel: cancel}
+	pipe, err := entry.process.StdinPipe()
 	if err != nil {
 		cancel()
 		_ = spool.Remove()
@@ -619,7 +619,7 @@ func (t *TerminalTool) startBackground(ctx context.Context, command, workdir str
 	}
 	entry.stdin = pipe
 	cmd.Stdout, cmd.Stderr = spool, spool
-	if err := cmd.Start(); err != nil {
+	if err := entry.process.Start(); err != nil {
 		cancel()
 		_ = pipe.Close()
 		_ = spool.Remove()
@@ -627,8 +627,8 @@ func (t *TerminalTool) startBackground(ctx context.Context, command, workdir str
 	}
 	if err := manager.register(entry); err != nil {
 		cancel()
-		_ = killProcess(cmd)
-		_ = cmd.Wait()
+		_ = entry.process.Cancel()
+		_ = entry.process.Wait()
 		_ = pipe.Close()
 		_ = spool.Remove()
 		return "", err
