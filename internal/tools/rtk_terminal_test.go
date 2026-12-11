@@ -105,7 +105,13 @@ func TestTerminalRTKReportsTokenSavings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "rtk_original_tokens: "+strconv.Itoa(len(raw)+1)) || !strings.Contains(out, "rtk_saved_tokens: "+strconv.Itoa(len(raw)+1-len("COMPRESSED"))) {
+	// Windows cmd.exe fixtures emit a CRLF after echoing their payload; those
+	// two bytes are counted as tokens by this deliberately byte-based estimator.
+	compressedTokens := len("COMPRESSED")
+	if runtime.GOOS == "windows" {
+		compressedTokens += 2
+	}
+	if !strings.Contains(out, "rtk_original_tokens: "+strconv.Itoa(len(raw)+1)) || !strings.Contains(out, "rtk_saved_tokens: "+strconv.Itoa(len(raw)+1-compressedTokens)) {
 		t.Fatalf("token savings missing from %q", out)
 	}
 }
