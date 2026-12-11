@@ -46,6 +46,9 @@ jobs:
       - name: Targeted Milestone 3 shell tests
         if: ${{ always() }}
         run: go test -count=1 ./internal/tools -run 'Test(Shell|PowerShell|Foreground(Cancellation|Timeout)StopsChildProcess|Terminal(HarmlessCommand|FailureIncludesOutput|CancellationAndBackgroundProcessActions|BackgroundStdinEOF|ProcessManagerRejectsUnknownActions|ForegroundProcessOutputLimit)|ProcessDocumentedActionsAndHandoff|TerminalKeepsCompleteOutputBeyondModelLimit)$' -v
+      - name: Targeted Milestone 4 process lifecycle tests
+        if: ${{ always() }}
+        run: go test -count=1 ./internal/agent ./internal/tui -run '^(TestControlLoopRejectsBusyAndCancels|TestForegroundCancellationStopsChildProcess|TestForegroundTimeoutStopsChildProcess|TestSessionSwitchingAllowedWhenIdle)$' -timeout 90s -v
       - name: Targeted native Windows ConPTY tests
         if: ${{ always() && matrix.goos == 'windows' }}
         run: go test -count=1 ./internal/tools -run '^TestWindows(ConPTY|Ordinary)' -timeout 75s -v

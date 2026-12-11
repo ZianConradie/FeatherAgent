@@ -268,6 +268,9 @@ func TestSessionSwitchingBlockedWhileSubagentsActive(t *testing.T) {
 }
 
 func TestSessionSwitchingAllowedWhenIdle(t *testing.T) {
+	// Session switching resets the process-wide working directory; serialize it
+	// with other tests and restore it before TempDir cleanup on Windows.
+	t.Chdir(t.TempDir())
 	store := sessions.NewStore(t.TempDir())
 	workDir := t.TempDir()
 	first, err := store.Create(workDir)
