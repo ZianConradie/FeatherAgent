@@ -113,9 +113,9 @@ jobs:
           $env:FEATHERAGENT_CONFIG_HOME = $user
           & (Join-Path $install 'featheragent.exe') -h
           if ($LASTEXITCODE -ne 0) { throw 'Packaged launcher failed' }
+          if ([Environment]::GetEnvironmentVariable('Path','User') -ne $userPath) { throw 'NoPath upgrade unexpectedly changed user PATH' }
           & (Join-Path $out 'uninstall.ps1') -InstallDir $install
           if (Test-Path $install) { throw 'Uninstaller left installation directory' }
-          if ([Environment]::GetEnvironmentVariable('Path','User') -ne $userPath) { throw 'NoPath install unexpectedly changed user PATH' }
           Remove-Item $out,$install -Recurse -Force -ErrorAction SilentlyContinue
       - name: Run complete Go test suite
         if: ${{ always() }}
