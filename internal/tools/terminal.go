@@ -170,7 +170,7 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 	}
 	if err := processStarted(cmd); err != nil {
 		_ = entry.process.Cancel()
-		_ = entry.process.Wait()
+		_, _ = entry.process.Wait()
 		if ptyFile != nil {
 			_ = ptyFile.Close()
 			closePTY()
@@ -180,7 +180,7 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 	}
 	if err := t.Manager.register(entry); err != nil {
 		_ = entry.process.Cancel()
-		_ = entry.process.Wait()
+		_, _ = entry.process.Wait()
 		if ptyFile != nil {
 			_ = ptyFile.Close()
 			closePTY()
@@ -205,14 +205,14 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 			}
 		}()
 	}
-	waitErr := entry.process.Wait()
-	processFinished(cmd)
+	exitCode, waitErr := entry.process.Wait()
+	_ = entry.process.Cleanup()
 	if ptyFile != nil {
 		_ = ptyFile.Close()
 		<-ptyDone
 		closePTY()
 	}
-	waitErr = t.Manager.finish(entry, waitErr)
+	waitErr = t.Manager.finish(entry, exitCode, waitErr)
 	elapsed := time.Since(start)
 	output := spool.String()
 	truncated := spool.Truncated()
@@ -237,12 +237,10 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 			rtkSavedTokens = rtkOriginalTokens - rtkCompressedTokens
 		}
 	}
-	code := 0
+	code := exitCode
 	if waitErr != nil {
 		var exit *exec.ExitError
-		if errors.As(waitErr, &exit) {
-			code = exit.ExitCode()
-		} else {
+		if !errors.As(waitErr, &exit) {
 			return "", waitErr
 		}
 	}
@@ -420,7 +418,7 @@ func (m *ProcessManager) register(entry *processEntry) error {
 	return nil
 }
 
-func (m *ProcessManager) finish(entry *processEntry, err error) error {
+func (m *ProcessManager) finish(entry *processEntry, exitCode int, err error) error {
 	err = errors.Join(err, entry.output.Close())
 	entry.stdinMu.Lock()
 	if entry.stdin != nil {
@@ -430,12 +428,7 @@ func (m *ProcessManager) finish(entry *processEntry, err error) error {
 	entry.stdinMu.Unlock()
 	entry.mu.Lock()
 	entry.err = err
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			entry.exitCode = exit.ExitCode()
-		}
-	}
+	entry.exitCode = exitCode
 	entry.mu.Unlock()
 	select {
 	case <-entry.done:
@@ -628,12 +621,16 @@ func (t *TerminalTool) startBackground(ctx context.Context, command, workdir str
 	if err := manager.register(entry); err != nil {
 		cancel()
 		_ = entry.process.Cancel()
-		_ = entry.process.Wait()
+		_, _ = entry.process.Wait()
 		_ = pipe.Close()
 		_ = spool.Remove()
 		return "", err
 	}
-	go func() { manager.finish(entry, entry.process.Wait()) }()
+	go func() {
+		code, waitErr := entry.process.Wait()
+		_ = entry.process.Cleanup()
+		manager.finish(entry, code, waitErr)
+	}()
 	return entry.id, nil
 }
 
