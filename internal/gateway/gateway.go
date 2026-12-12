@@ -22,10 +22,12 @@ var (
 )
 
 type Options struct {
-	Store       *sessions.Store
-	UsageStore  *usage.Store
-	Live        bool
-	Interactive bool
+	Store            *sessions.Store
+	UsageStore       *usage.Store
+	Live             bool
+	Interactive      bool
+	ReplayLimit      int
+	SubscriberBuffer int
 }
 type Gateway struct {
 	mu                sync.Mutex
@@ -33,21 +35,35 @@ type Gateway struct {
 	sessions          map[string]*entry
 	store             *sessions.Store
 	usageStore        *usage.Store
+	replayLimit       int
+	subscriberBuffer  int
 	live, interactive bool
 }
 type entry struct {
-	mu        sync.Mutex
-	session   *sessions.Runtime
-	active    *turn
-	steering  chan string
-	closing   bool
-	closed    bool
-	closeErr  error
-	closeDone chan struct{}
+	mu             sync.Mutex
+	session        *sessions.Runtime
+	active         *turn
+	steering       chan string
+	sequence       uint64
+	replay         eventRing
+	subscribers    map[uint64]*subscriber
+	nextSubscriber uint64
+	state          []agent.Message
+	closing        bool
+	closed         bool
+	closeErr       error
+	closeDone      chan struct{}
 }
 type turn struct {
+	id     string
 	cancel context.CancelFunc
 	done   chan struct{}
+}
+type subscriber struct {
+	id     uint64
+	ch     chan Event
+	done   chan struct{}
+	closed bool
 }
 type Handle struct {
 	Events <-chan agent.Event
@@ -71,7 +87,15 @@ func New(opts Options) (*Gateway, error) {
 			return nil, err
 		}
 	}
-	return &Gateway{sessions: map[string]*entry{}, store: store, usageStore: us, live: opts.Live, interactive: opts.Interactive}, nil
+	replay := opts.ReplayLimit
+	if replay <= 0 {
+		replay = 1024
+	}
+	buffer := opts.SubscriberBuffer
+	if buffer <= 0 {
+		buffer = 64
+	}
+	return &Gateway{sessions: map[string]*entry{}, store: store, usageStore: us, live: opts.Live, interactive: opts.Interactive, replayLimit: replay, subscriberBuffer: buffer}, nil
 }
 func (g *Gateway) Create(ctx context.Context, dir string) (*sessions.Runtime, error) {
 	if err := ctx.Err(); err != nil {
@@ -138,7 +162,7 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 			return nil, err
 		}
 	}
-	g.sessions[meta.ID] = &entry{session: wrapped, steering: make(chan string, 32)}
+	g.sessions[meta.ID] = &entry{session: wrapped, steering: make(chan string, 32), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...)}
 	return wrapped, nil
 }
 func (g *Gateway) Get(id string) (*sessions.Runtime, error) {
@@ -177,7 +201,7 @@ func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan s
 		return Handle{}, ErrBusy
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
-	t := &turn{cancel: cancel, done: make(chan struct{})}
+	t := &turn{id: newTurnID(), cancel: cancel, done: make(chan struct{})}
 	e.active = t
 	var queue <-chan string = e.steering
 	if steering != nil {
@@ -191,9 +215,12 @@ func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan s
 		defer close(result)
 		defer close(t.done)
 		for item := range ev {
+			e.publish(t.id, item, g.replayLimit)
+			// Compatibility turn handles are best-effort observers. The gateway
+			// persists and records the event first; an unread handle must not stall it.
 			select {
 			case out <- item:
-			case <-runCtx.Done():
+			default:
 			}
 		}
 		got := <-res
@@ -207,6 +234,7 @@ func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan s
 		}
 		e.mu.Unlock()
 	}()
+
 	return Handle{Events: out, Result: result}, nil
 }
 func (g *Gateway) Cancel(id string) error {
@@ -263,6 +291,14 @@ func closeEntry(e *entry) error {
 		err = e.session.Agent.Close()
 	}
 	e.mu.Lock()
+	for id, sub := range e.subscribers {
+		if !sub.closed {
+			sub.closed = true
+			close(sub.ch)
+			close(sub.done)
+		}
+		delete(e.subscribers, id)
+	}
 	e.closeErr = err
 	close(done)
 	e.mu.Unlock()
@@ -315,5 +351,80 @@ func (g *Gateway) Queue(id, input string) error {
 		return nil
 	default:
 		return errors.New("session steering queue is full")
+	}
+}
+
+// Subscribe atomically establishes snapshot/replay and an incremental stream. If
+// after is zero a snapshot is returned. If the cursor predates the ring, a
+// current snapshot is returned with RecoveryRequired set.
+func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
+	g.mu.Lock()
+	e := g.sessions[id]
+	closed := g.closed
+	g.mu.Unlock()
+	if closed {
+		return nil, ErrClosed
+	}
+	if e == nil {
+		return nil, ErrNotFound
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closing {
+		return nil, ErrClosed
+	}
+	snapshot := Snapshot{Session: e.session.Session, Messages: append([]agent.Message(nil), e.state...), Sequence: e.sequence}
+	events := e.replay.all()
+	recovery := false
+	var replay []Event
+	if after > 0 {
+		if len(events) > 0 && after < events[0].Sequence-1 {
+			recovery = true
+		} else {
+			for _, event := range events {
+				if event.Sequence > after {
+					replay = append(replay, event)
+				}
+			}
+		}
+	}
+	if after == 0 || recovery {
+		replay = nil
+	}
+	e.nextSubscriber++
+	sub := &subscriber{id: e.nextSubscriber, ch: make(chan Event, g.subscriberBuffer), done: make(chan struct{})}
+	e.subscribers[sub.id] = sub
+	subscription := &Subscription{Snapshot: snapshot, Replay: replay, Events: sub.ch, RecoveryRequired: recovery, done: sub.done}
+	subscription.cancel = func() { g.unsubscribe(e, sub.id) }
+	return subscription, nil
+}
+func (g *Gateway) unsubscribe(e *entry, id uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if sub := e.subscribers[id]; sub != nil && !sub.closed {
+		sub.closed = true
+		delete(e.subscribers, id)
+		close(sub.ch)
+		close(sub.done)
+	}
+}
+func (e *entry) publish(turnID string, event agent.Event, capacity int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if event.Type == agent.EventContextSnapshot {
+		e.state = append(e.state[:0], event.Messages...)
+	}
+	e.sequence++
+	wrapped := Event{SessionID: e.session.Session.ID, TurnID: turnID, Sequence: e.sequence, Event: event}
+	e.replay.add(wrapped, capacity)
+	for _, sub := range e.subscribers {
+		if sub.closed {
+			continue
+		}
+		select {
+		case sub.ch <- wrapped:
+		default: // Subscriber fell behind: disconnect it; recover by snapshot/replay.
+			sub.closed=true; delete(e.subscribers,sub.id); close(sub.ch); close(sub.done)
+		}
 	}
 }

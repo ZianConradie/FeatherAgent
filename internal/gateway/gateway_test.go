@@ -196,3 +196,166 @@ func TestSessionWorkingDirectoriesDoNotChangeProcessCWD(t *testing.T) {
 		t.Fatalf("working directory changed: %q -> %q", before, after)
 	}
 }
+
+func TestTurnCompletesWithoutConnectedClient(t *testing.T) {
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := g.Start(context.Background(), s.Session.ID, "no consumer", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-h.Result:
+		if r.Err != nil {
+			t.Fatal(r.Err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("turn blocked without client event consumer")
+	}
+	snap, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	if snap.Snapshot.Sequence == 0 {
+		t.Fatal("gateway did not own events")
+	}
+	if len(snap.Snapshot.Messages) == 0 {
+		t.Fatal("authoritative state missing messages")
+	}
+}
+func TestMultipleSubscribersReceiveSameOrderedEvents(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	a, _ := g.Subscribe(s.Session.ID, 0)
+	defer a.Close()
+	b, _ := g.Subscribe(s.Session.ID, 0)
+	defer b.Close()
+	h, err := g.Start(context.Background(), s.Session.ID, "fanout", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = await(t, h)
+	var aa, bb []Event
+	for len(a.Events) > 0 {
+		aa = append(aa, <-a.Events)
+	}
+	for len(b.Events) > 0 {
+		bb = append(bb, <-b.Events)
+	}
+	if len(aa) == 0 || len(aa) != len(bb) {
+		t.Fatalf("subscriber event counts %d and %d", len(aa), len(bb))
+	}
+	for i := range aa {
+		if aa[i].Sequence != bb[i].Sequence || aa[i].Sequence != uint64(i+1) || aa[i].SessionID != s.Session.ID || aa[i].TurnID == "" {
+			t.Fatalf("event mismatch at %d: %#v %#v", i, aa[i], bb[i])
+		}
+	}
+}
+func TestSlowSubscriberIsEvictedAndAgentContinues(t *testing.T) {
+	g, dir := testGateway(t)
+	g.subscriberBuffer = 1
+	s, _ := g.Create(context.Background(), dir)
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := g.Start(context.Background(), s.Session.ID, "slow", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-h.Result:
+		if r.Err != nil {
+			t.Fatal(r.Err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow subscriber blocked turn")
+	}
+	if _, ok := <-sub.Events; !ok {
+		t.Fatal("expected buffered event before disconnect")
+	}
+	if _, ok := <-sub.Events; ok {
+		t.Fatal("slow subscriber should have been disconnected")
+	}
+	sub.Close()
+}
+func TestReplaySnapshotAndGapRecovery(t *testing.T) {
+	g, dir := testGateway(t)
+	g.replayLimit = 12
+	s, _ := g.Create(context.Background(), dir)
+	h, err := g.Start(context.Background(), s.Session.ID, "first", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = await(t, h)
+	first, err := g.Subscribe(s.Session.ID, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.RecoveryRequired || len(first.Replay) == 0 {
+		t.Fatalf("expected available replay: %#v", first)
+	}
+	cursor := first.Snapshot.Sequence
+	first.Close()
+	h, err = g.Start(context.Background(), s.Session.ID, "second", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = await(t, h)
+	sub, err := g.Subscribe(s.Session.ID, cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sub.Replay) == 0 || sub.Replay[0].Sequence != cursor+1 {
+		t.Fatalf("replay cursor mismatch: %#v", sub.Replay)
+	}
+	sub.Close()
+	h, err = g.Start(context.Background(), s.Session.ID, "third", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = await(t, h)
+	recovery, err := g.Subscribe(s.Session.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recovery.Close()
+	if !recovery.RecoveryRequired || recovery.Snapshot.Sequence == 0 || len(recovery.Replay) != 0 {
+		t.Fatalf("expected snapshot recovery, got %#v", recovery)
+	}
+}
+func TestSubscriptionCloseAndShutdownAreSafe(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { sub.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("subscription close blocked")
+	}
+	sub2, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case _, ok := <-sub2.Events:
+		if ok {
+			t.Fatal("subscriber channel remained open after shutdown")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not clean subscription")
+	}
+	sub2.Close()
+}

@@ -1,0 +1,74 @@
+package gateway
+
+import (
+	"fmt"
+	"sync/atomic"
+
+	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/sessions"
+)
+
+// Event is a client-neutral update. Sequence is monotonic for one live gateway session.
+type Event struct {
+	SessionID string      `json:"session_id"`
+	TurnID    string      `json:"turn_id,omitempty"`
+	Sequence  uint64      `json:"sequence"`
+	Event     agent.Event `json:"event"`
+}
+
+// Snapshot is a consistent session view paired with the sequence that follows it.
+type Snapshot struct {
+	Session  sessions.Metadata `json:"session"`
+	Messages []agent.Message   `json:"messages"`
+	Sequence uint64            `json:"sequence"`
+}
+
+type Subscription struct {
+	Snapshot         Snapshot
+	Replay           []Event
+	Events           <-chan Event
+	RecoveryRequired bool
+	cancel           func()
+	done             chan struct{}
+}
+
+func (s *Subscription) Close() {
+	if s != nil && s.cancel != nil {
+		s.cancel()
+	}
+	if s != nil && s.done != nil {
+		<-s.done
+	}
+}
+
+var turnCounter atomic.Uint64
+
+func newTurnID() string { return fmt.Sprintf("t-%d", turnCounter.Add(1)) }
+
+type eventRing struct {
+	items []Event
+	next  int
+	full  bool
+}
+
+func (r *eventRing) add(e Event, capacity int) {
+	if capacity <= 0 {
+		return
+	}
+	if len(r.items) < capacity {
+		r.items = append(r.items, e)
+		return
+	}
+	r.items[r.next] = e
+	r.next = (r.next + 1) % capacity
+	r.full = true
+}
+func (r *eventRing) all() []Event {
+	if !r.full {
+		return append([]Event(nil), r.items...)
+	}
+	out := make([]Event, 0, len(r.items))
+	out = append(out, r.items[r.next:]...)
+	out = append(out, r.items[:r.next]...)
+	return out
+}
