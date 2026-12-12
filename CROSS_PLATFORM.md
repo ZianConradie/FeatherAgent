@@ -211,3 +211,9 @@ and uninstalls. Archives are unsigned/not notarized; Gatekeeper warnings or bloc
 may occur. Documentation advises users not to weaken security controls, and the
 installer does not strip quarantine or bypass Gatekeeper. Completion awaits successful
 CI for both native macOS architectures and the retained Linux/Windows suites.
+
+Milestone 5.4 native qualification passed: [workflow #48947070222](https://github.com/ZianConradie/FeatherAgent/actions/runs/48947070222) succeeded on Linux AMD64, Windows AMD64, macOS AMD64, and macOS ARM64; both native macOS package smoke-test steps passed.
+
+## Milestone 5.5 — automated package verification (in progress)
+
+Cross-platform package builds/checksums and artifact publishing are being added to CI. Completion is gated on native archive/content/architecture checks and isolated install/upgrade/launch/uninstall tests on every target, with the full Go test matrix retained.

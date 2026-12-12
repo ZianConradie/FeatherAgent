@@ -88,6 +88,9 @@ jobs:
       - name: Verify DDGS optional provisioner syntax
         shell: bash
         run: bash -n integrations/ddgs/setup.sh setup.sh
+      - name: Build Linux distribution before Go tests
+        if: ${{ matrix.goos == 'linux' }}
+        run: ./setup.sh
       - name: Build and install Windows distribution in isolated spaced path
         if: ${{ matrix.goos == 'windows' }}
         shell: pwsh
@@ -143,6 +146,54 @@ jobs:
           test "$(cat "$prefix/lib/featheragent/sessions")" = keep-session
           FEATHERAGENT_PREFIX="$prefix" bash "$pkg/uninstall.sh"
           test ! -e "$prefix/bin/featheragent" && test ! -e "$prefix/lib/featheragent"
+      - name: Build Linux distribution
+        if: ${{ matrix.goos == 'linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./packaging/build-linux.sh "$RUNNER_TEMP/package-out"
+          tar -tzf "$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz" > "$RUNNER_TEMP/linux-files.txt"
+          grep -q 'featheragent/bin/featheragent' "$RUNNER_TEMP/linux-files.txt"
+          grep -q 'featheragent/bin/feather-rtk' "$RUNNER_TEMP/linux-files.txt"
+          ! grep -Eiq 'credentials|/\.git/|/\.venv/' "$RUNNER_TEMP/linux-files.txt"
+          (cd "$RUNNER_TEMP/package-out" && sha256sum -c featheragent-linux-amd64.tar.gz.sha256)
+      - name: Build Windows archive and checksum
+        if: ${{ matrix.goos == 'windows' }}
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'Feather Agent Distribution'
+          $archive = Join-Path $out 'FeatherAgent-windows-amd64.zip'
+          $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          "$hash  FeatherAgent-windows-amd64.zip" | Set-Content -NoNewline (Join-Path $out 'FeatherAgent-windows-amd64.zip.sha256')
+      - name: Verify macOS package contents and executable architecture
+        if: ${{ matrix.goos == 'darwin' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/Feather Agent Distribution"
+          pkg="$out/extracted/FeatherAgent"
+          test -x "$pkg/bin/featheragent" && test -x "$pkg/bin/feather-rtk"
+          file "$pkg/bin/featheragent" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
+          file "$pkg/bin/feather-rtk" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
+          test -f "$pkg/share/ddgs/setup.sh" && test -f "$pkg/LICENSE-rtk"
+          ! find "$pkg" \( -name credentials.json -o -name .venv -o -name .git \) -print | grep .
+      - name: Verify Windows package, install and uninstall
+        if: ${{ matrix.goos == 'windows' }}
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'Feather Agent Distribution'
+          ./packaging/windows/verify-package.ps1 -Archive (Join-Path $out 'FeatherAgent-windows-amd64.zip') -OutputDir $env:RUNNER_TEMP
+      - name: Upload verified distribution artifact
+        if: ${{ always() && (matrix.goos == 'linux' || matrix.goos == 'windows' || matrix.goos == 'darwin') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: featheragent-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            ${{ runner.temp }}/package-out/featheragent-linux-amd64.tar.gz*
+            ${{ runner.temp }}/Feather Agent Distribution/FeatherAgent-windows-amd64.zip*
+            ${{ runner.temp }}/Feather Agent Distribution/featheragent-darwin-*.zip*
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Run complete Go test suite
         if: ${{ always() }}
         run: go test -count=1 ./...
