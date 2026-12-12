@@ -56,6 +56,43 @@ func TestPaneCapacityQueueEvictionAndVisibleTimeout(t *testing.T) {
 	}
 }
 
+func TestRunningPaneRetentionStartsAfterCompletion(t *testing.T) {
+	now := time.Unix(100, 0)
+	manager := NewPaneManager(120, 40)
+	manager.Max = 8 // leave room for an extra queued-work slot; verify no premature expiry.
+	manager.Timeout = time.Second
+	manager.Now = func() time.Time { return now }
+	if _, queued := manager.Add(Pane{ID: "long-tool", Tool: "terminal"}); queued {
+		t.Fatal("tool pane unexpectedly queued")
+	}
+	// Simulate a tool running much longer than retention. It remains active,
+	// has no retention timestamp, and cannot be evicted to admit other work.
+	now = now.Add(10 * time.Second)
+	if expired := manager.Expire(now); len(expired) != 0 {
+		t.Fatalf("running pane expired: %v", expired)
+	}
+	if manager.Panes["long-tool"] == nil || !manager.Panes["long-tool"].VisibleAt.IsZero() {
+		t.Fatal("running pane was removed or retention clock started prematurely")
+	}
+	if _, queued := manager.Add(Pane{ID: "other-tool", Tool: "read_file"}); queued {
+		t.Fatal("second pane unexpectedly queued")
+	}
+	if manager.Panes["long-tool"] == nil {
+		t.Fatal("running pane was evicted")
+	}
+	manager.Complete("long-tool", "finished", false, nil)
+	completedAt := now
+	if pane := manager.Panes["long-tool"]; pane == nil || pane.VisibleAt != completedAt {
+		t.Fatal("retention timer did not start at completion")
+	}
+	if expired := manager.Expire(completedAt.Add(manager.Timeout - time.Nanosecond)); len(expired) != 0 {
+		t.Fatalf("pane expired before retention elapsed: %v", expired)
+	}
+	if expired := manager.Expire(completedAt.Add(manager.Timeout)); len(expired) != 1 || expired[0] != "long-tool" {
+		t.Fatalf("expired panes = %v, want long-tool at retention deadline", expired)
+	}
+}
+
 func TestDefaultEightPaneCapacity(t *testing.T) {
 	manager := NewPaneManager(120, 40)
 	if manager.Max != 8 {
