@@ -100,7 +100,30 @@ jobs:
           $userPath = [Environment]::GetEnvironmentVariable('Path','User')
           & ./packaging/windows/build.ps1 -OutputDir $out
           if ($LASTEXITCODE -ne 0) { throw 'Windows package build failed' }
-          & (Join-Path $out 'install.ps1') -Archive (Join-Path $out 'FeatherAgent-windows-amd64.zip') -InstallDir $install
+          # Test only the exact files that will be uploaded as the artifact.
+          $artifactDir = Join-Path $env:RUNNER_TEMP 'Final Windows Artifact'
+          New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
+          Copy-Item (Join-Path $out 'FeatherAgent-windows-amd64.zip') $artifactDir
+          Copy-Item (Join-Path $out 'FeatherAgent-windows-amd64.zip.sha256') $artifactDir
+          $artifactZip = Join-Path $artifactDir 'FeatherAgent-windows-amd64.zip'
+          $hashLine = (Get-Content (Join-Path $artifactDir 'FeatherAgent-windows-amd64.zip.sha256') -Raw).Trim()
+          if ($hashLine.Split(' ')[0] -ne (Get-FileHash -Algorithm SHA256 $artifactZip).Hash.ToLowerInvariant()) { throw 'Artifact checksum mismatch' }
+          Expand-Archive -LiteralPath $artifactZip -DestinationPath $artifactDir
+          $artifactPackage = Join-Path $artifactDir 'FeatherAgent'
+          foreach ($script in @('install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1')) { if (-not (Test-Path (Join-Path $artifactPackage $script))) { throw "Final archive missing $script" } }
+          $windowsPowerShell = Get-Command powershell.exe -ErrorAction Stop
+          $powerShellCore = Get-Command pwsh.exe -ErrorAction Stop
+          foreach ($engine in @(@{Name='Windows PowerShell 5.1'; Path=$windowsPowerShell.Source}, @{Name='PowerShell Core'; Path=$powerShellCore.Source})) {
+            Write-Host "Checking packaged scripts with $($engine.Name)"
+            foreach ($script in @('install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1')) {
+              $scriptPath = Join-Path $artifactPackage $script
+              $parseCommand = '$tokens=$null; $parseErrors=$null; [System.Management.Automation.Language.Parser]::ParseFile($args[0],[ref]$tokens,[ref]$parseErrors) | Out-Null; if ($parseErrors.Count) { $parseErrors | ForEach-Object { Write-Error $_ }; exit 1 }'
+              & $engine.Path -NoProfile -NonInteractive -Command $parseCommand $scriptPath
+              if ($LASTEXITCODE -ne 0) { throw "$($engine.Name) parse failure in $script" }
+            }
+          }
+          # Run install/uninstall scripts from only the extracted final artifact.
+          & (Join-Path $artifactPackage 'install.ps1') -Archive $artifactZip -InstallDir $install -NoPath
           if (-not (Test-Path (Join-Path $install 'featheragent.exe'))) { throw 'Installer did not install launcher' }
           if (-not (Test-Path (Join-Path $install 'feather-rtk.exe'))) { throw 'RTK companion missing' }
           if (-not (Test-Path (Join-Path $install 'integrations/ddgs/ddgs_bridge.py'))) { throw 'DDGS files missing' }
@@ -108,7 +131,7 @@ jobs:
           Set-Content -LiteralPath (Join-Path $install 'credentials.json') -Value 'preserve-me'
           Set-Content -LiteralPath (Join-Path $install '.featheragent') -Value 'preserve-session'
           $userPath = [Environment]::GetEnvironmentVariable('Path','User')
-          & (Join-Path $out 'install.ps1') -Archive (Join-Path $out 'FeatherAgent-windows-amd64.zip') -InstallDir $install -NoPath
+          & (Join-Path $artifactPackage 'install.ps1') -Archive $artifactZip -InstallDir $install -NoPath
           if ((Get-Content (Join-Path $install 'credentials.json')) -ne 'preserve-me') { throw 'Upgrade lost credentials' }
           if ((Get-Content (Join-Path $install '.featheragent')) -ne 'preserve-session') { throw 'Upgrade lost session data' }
           $user = Join-Path $env:RUNNER_TEMP 'Feather Agent User Data'
@@ -118,7 +141,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Packaged launcher failed' }
           if (-not (Test-Path (Join-Path $install 'FeatherAgent-SKILL.md'))) { throw 'Bundled skill missing' }
           if ([Environment]::GetEnvironmentVariable('Path','User') -ne $userPath) { throw 'NoPath upgrade unexpectedly changed user PATH' }
-          & (Join-Path $out 'uninstall.ps1') -InstallDir $install
+          & (Join-Path $install 'uninstall.ps1') -InstallDir $install
           if (Test-Path $install) { throw 'Uninstaller left installation directory' }
           Remove-Item $out,$install -Recurse -Force -ErrorAction SilentlyContinue
       - name: Build and test native macOS distribution
@@ -171,12 +194,7 @@ jobs:
         if: ${{ matrix.goos == 'windows' }}
         shell: pwsh
         run: |
-          $out = Join-Path $env:RUNNER_TEMP 'Feather Agent Distribution'
-          & ./packaging/windows/build.ps1 -OutputDir $out
-          if ($LASTEXITCODE -ne 0) { throw 'Windows package build failed' }
-          $archive = Join-Path $out 'FeatherAgent-windows-amd64.zip'
-          $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
-          "$hash  FeatherAgent-windows-amd64.zip" | Set-Content -NoNewline (Join-Path $out 'FeatherAgent-windows-amd64.zip.sha256')
+          # Archive/checksum were built and tested above from the final artifact contents.
       - name: Verify macOS package contents and executable architecture
         if: ${{ matrix.goos == 'darwin' }}
         shell: bash
@@ -189,12 +207,6 @@ jobs:
           file "$pkg/bin/feather-rtk" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
           test -f "$pkg/share/ddgs/setup.sh" && test -f "$pkg/LICENSE-rtk" && test -f "$pkg/FeatherAgent-SKILL.md"
           ! find "$pkg" \( -name credentials.json -o -name .venv -o -name .git \) -print | grep .
-      - name: Verify Windows package, install and uninstall
-        if: ${{ matrix.goos == 'windows' }}
-        shell: pwsh
-        run: |
-          $out = Join-Path $env:RUNNER_TEMP 'Feather Agent Distribution'
-          ./packaging/windows/verify-package.ps1 -Archive (Join-Path $out 'FeatherAgent-windows-amd64.zip') -OutputDir $env:RUNNER_TEMP
       - name: Upload verified distribution artifact
         if: ${{ always() && (matrix.goos == 'linux' || matrix.goos == 'windows' || matrix.goos == 'darwin') }}
         uses: actions/upload-artifact@v4
@@ -202,7 +214,7 @@ jobs:
           name: featheragent-${{ matrix.goos }}-${{ matrix.goarch }}
           path: |
             ${{ runner.temp }}/package-out/featheragent-linux-amd64.tar.gz*
-            ${{ runner.temp }}/Feather Agent Distribution/FeatherAgent-windows-amd64.zip*
+            ${{ runner.temp }}/Final Windows Artifact/FeatherAgent-windows-amd64.zip*
             ${{ runner.temp }}/Feather Agent Distribution/featheragent-darwin-*.zip*
           if-no-files-found: ignore
           retention-days: 30

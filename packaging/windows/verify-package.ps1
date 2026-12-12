@@ -7,20 +7,20 @@ $stage=Join-Path $OutputDir 'package-check'
 Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
 Expand-Archive -LiteralPath $Archive -DestinationPath $stage
 $p=Join-Path $stage 'FeatherAgent'
-foreach($f in @('featheragent.exe','feather-rtk.exe','LICENSE','LICENSE-RTK','RTK-ATTRIBUTION.md','integrations/ddgs/ddgs_bridge.py','integrations/ddgs/requirements.lock','FeatherAgent-SKILL.md')) { if(!(Test-Path (Join-Path $p $f))){throw "Missing package file $f"} }
+foreach($f in @('featheragent.exe','feather-rtk.exe','install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1','LICENSE','LICENSE-RTK','RTK-ATTRIBUTION.md','integrations/ddgs/ddgs_bridge.py','integrations/ddgs/requirements.lock','FeatherAgent-SKILL.md')) { if(!(Test-Path (Join-Path $p $f))){throw "Missing package file $f"} }
 if((Get-Item (Join-Path $p 'featheragent.exe')).Length -lt 1000000){throw 'Unexpected FeatherAgent executable size'}
 if(Get-ChildItem $p -Recurse -Force | Where-Object { $_.Name -match '(^credentials\.json$|\.venv|Cargo\.toml|\.git$)' }) { throw 'Forbidden developer/runtime file included' }
 $install=Join-Path $OutputDir 'Installed FeatherAgent'
 $userPath=[Environment]::GetEnvironmentVariable('Path','User')
-& (Join-Path $PSScriptRoot 'install.ps1') -Archive $Archive -InstallDir $install -NoPath
+& (Join-Path $p 'install.ps1') -Archive $Archive -InstallDir $install -NoPath
 if(!(Test-Path (Join-Path $install 'feather-rtk.exe'))){throw 'RTK missing after install'}
 $env:FEATHERAGENT_RTK_BIN = Join-Path $install 'feather-rtk.exe'
 $env:FEATHERAGENT_CONFIG_HOME=Join-Path $OutputDir 'user-data'
 & (Join-Path $install 'featheragent.exe') -h
 if($LASTEXITCODE -ne 0){throw 'Installed executable failed'}
 Set-Content (Join-Path $install 'credentials.json') 'preserve'
-& (Join-Path $PSScriptRoot 'install.ps1') -Archive $Archive -InstallDir $install -NoPath
+& (Join-Path $p 'install.ps1') -Archive $Archive -InstallDir $install -NoPath
 if((Get-Content (Join-Path $install 'credentials.json')) -ne 'preserve'){throw 'Upgrade did not preserve credentials'}
 if([Environment]::GetEnvironmentVariable('Path','User') -ne $userPath){throw 'NoPath changed user PATH'}
-& (Join-Path $PSScriptRoot 'uninstall.ps1') -InstallDir $install
+& (Join-Path $install 'uninstall.ps1') -InstallDir $install
 if(Test-Path $install){throw 'Uninstall failed'}

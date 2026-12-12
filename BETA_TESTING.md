@@ -4,11 +4,13 @@ This is a beta build, not a stable release. Back up important project and user d
 
 ## Download and install (Windows AMD64)
 
-1. Open the latest verified [GitHub Actions run #48954050997](https://github.com/ZianConradie/FeatherAgent/actions/runs/48954050997) and download the `featheragent-windows-amd64` artifact. This is an Actions artifact with limited retention, not a release asset.
-2. Verify the included SHA-256 sidecar against the ZIP (PowerShell: `(Get-FileHash .\FeatherAgent-windows-amd64.zip -Algorithm SHA256).Hash`).
-3. Extract the archive. From the extracted package, run `install.ps1` in PowerShell. The default destination is your user-local Programs directory; `-InstallDir 'C:\some path\FeatherAgent'` selects another location. No administrator rights are needed. The installer does not change execution policy.
-4. Start a fresh terminal, run `featheragent setup`, then `featheragent`. Follow the interactive prompts to configure your provider. Never share your credentials file.
-5. Optional web search needs Python 3.10+ and network access for DDGS provisioning. Core functions do not require Python. Use the documented `integrations\ddgs\setup.ps1` if desired.
+1. Open the latest verified [GitHub Actions run](https://github.com/ZianConradie/FeatherAgent/actions/runs/48954050997) and download the `featheragent-windows-amd64` artifact from the **Artifacts** section. GitHub downloads it as a ZIP containing the app ZIP and checksum file.
+2. Create a folder such as `Downloads\FeatherAgent-beta`, extract the downloaded artifact ZIP there, then extract `FeatherAgent-windows-amd64.zip` in that folder. You should see a `FeatherAgent` folder and the checksum sidecar. The `FeatherAgent` folder contains `install.ps1` and `uninstall.ps1`.
+3. (Recommended) Open PowerShell in the folder with the app ZIP and checksum, then run `Get-FileHash .\FeatherAgent-windows-amd64.zip -Algorithm SHA256`. Compare the `Hash` value with the text in `FeatherAgent-windows-amd64.zip.sha256`. Continue only when they match.
+4. In File Explorer, open the extracted `FeatherAgent` folder. Right-click in empty space and choose **Open in Terminal** (or open PowerShell and `cd` to that folder). Run `.\install.ps1`. The installer finds the ZIP alongside the script, installs for your Windows user, and adds its install folder to your user PATH. It does not need administrator access or change PowerShell's execution policy. If Windows blocks the unsigned beta, do not bypass security warnings; stop and report the issue.
+5. Close and reopen Terminal/PowerShell, run `featheragent setup`, and follow the prompts to configure a provider. Then run `featheragent` to start. Keep API keys private.
+6. To upgrade, repeat installation with the new beta package; existing user data is preserved. To uninstall, run the installed `uninstall.ps1` from the install folder, for example `& "$env:LOCALAPPDATA\Programs\FeatherAgent\uninstall.ps1"`. Back up any data stored inside the install folder first.
+7. Web search is optional and requires Python 3.10+ plus network access. To enable it, run the installed `integrations\ddgs\setup.ps1`. Core functions do not require Python.
 
 The Windows package is unsigned. Windows SmartScreen or antivirus may warn; do not disable security controls. Only proceed if you independently trust the source and verify the checksum.
 

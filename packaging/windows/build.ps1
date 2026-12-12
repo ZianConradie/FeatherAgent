@@ -27,8 +27,11 @@ Copy-Item (Join-Path $PSScriptRoot 'setup-ddgs.ps1') (Join-Path $payload 'integr
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $payload 'LICENSE')
 Copy-Item (Join-Path $root 'integrations/rtk/LICENSE') (Join-Path $payload 'LICENSE-RTK')
 Copy-Item (Join-Path $root 'integrations/rtk/ATTRIBUTION.md') (Join-Path $payload 'RTK-ATTRIBUTION.md')
-Copy-Item (Join-Path $PSScriptRoot 'install.ps1') (Join-Path $OutputDir 'install.ps1')
-Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1') (Join-Path $OutputDir 'uninstall.ps1')
+Copy-Item (Join-Path $PSScriptRoot 'install.ps1') (Join-Path $payload 'install.ps1')
+Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1') (Join-Path $payload 'uninstall.ps1')
 if (Test-Path $archive) { Remove-Item $archive -Force }
 Compress-Archive -Path $payload -DestinationPath $archive -CompressionLevel Optimal
+# Keep convenient build outputs too; the downloadable archive is self-contained.
+Copy-Item (Join-Path $payload 'install.ps1') (Join-Path $OutputDir 'install.ps1') -Force
+Copy-Item (Join-Path $payload 'uninstall.ps1') (Join-Path $OutputDir 'uninstall.ps1') -Force
 Write-Host "Created $archive"

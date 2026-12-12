@@ -8,7 +8,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 if (-not $Archive) { $Archive = Join-Path $PSScriptRoot 'FeatherAgent-windows-amd64.zip' }
-if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) { throw "Distribution ZIP not found: $Archive" }
+if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) {
+  # When invoked from an extracted artifact directory, use the ZIP beside this script.
+  $Archive = Join-Path $PSScriptRoot 'FeatherAgent-windows-amd64.zip'
+}
+if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) { throw "Distribution ZIP not found beside installer: $Archive" }
 $parent = Split-Path -Parent $InstallDir
 New-Item -ItemType Directory -Force -Path $parent | Out-Null
 $stage = Join-Path $parent ('.featheragent-stage-' + [guid]::NewGuid().ToString('N'))
@@ -17,6 +21,9 @@ try {
   Expand-Archive -LiteralPath $Archive -DestinationPath $stage -Force
   $payload = Join-Path $stage 'FeatherAgent'
   if (-not (Test-Path -LiteralPath (Join-Path $payload 'featheragent.exe'))) { throw 'ZIP is missing FeatherAgent/featheragent.exe' }
+  foreach ($script in @('install.ps1','uninstall.ps1')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $payload $script))) { throw "ZIP is missing FeatherAgent/$script" }
+  }
   if (Test-Path -LiteralPath $InstallDir) {
     $backup = Join-Path $stage 'preserved'
     New-Item -ItemType Directory -Path $backup | Out-Null
@@ -59,4 +66,4 @@ if ($ProvisionDDGS) {
   else { Write-Warning 'DDGS provisioning files are absent; core application remains usable.' }
 } else { Write-Host 'Web search is optional. Run integrations\ddgs\setup.ps1 to provision it.' }
 Write-Host 'Upgrade by rerunning this installer; existing config and user data are preserved.'
-Write-Host 'Uninstall: run packaging\windows\uninstall.ps1 (or remove this directory and its PATH entry).'
+Write-Host "Uninstall: run '$InstallDir\uninstall.ps1' -InstallDir '$InstallDir'."
