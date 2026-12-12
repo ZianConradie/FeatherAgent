@@ -30,7 +30,11 @@ Copy-Item (Join-Path $root 'integrations/rtk/ATTRIBUTION.md') (Join-Path $payloa
 Copy-Item (Join-Path $PSScriptRoot 'install.ps1') (Join-Path $payload 'install.ps1')
 Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1') (Join-Path $payload 'uninstall.ps1')
 if (Test-Path $archive) { Remove-Item $archive -Force }
+$checksum = $archive + '.sha256'
+if (Test-Path $checksum) { Remove-Item $checksum -Force }
 Compress-Archive -Path $payload -DestinationPath $archive -CompressionLevel Optimal
+$hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+"$hash  FeatherAgent-windows-amd64.zip" | Set-Content -NoNewline $checksum
 # Keep convenient build outputs too; the downloadable archive is self-contained.
 Copy-Item (Join-Path $payload 'install.ps1') (Join-Path $OutputDir 'install.ps1') -Force
 Copy-Item (Join-Path $payload 'uninstall.ps1') (Join-Path $OutputDir 'uninstall.ps1') -Force
