@@ -24,7 +24,7 @@ These are preliminary measurements, not guaranteed savings
 or equivalent billing comparisons.
 
 
-> **Status: v0.3.0 pre-release.** Linux AMD64 is supported. Windows AMD64 is beta; manual beta testing confirmed launch, but comprehensive interactive qualification was not completed. macOS AMD64 and ARM64 are experimental; manual macOS testing is unavailable. Native CI exercises builds, package/install paths and full Go suites on all four targets, but does not establish complete interactive platform qualification. See [release notes](RELEASE_NOTES_v0.3.0.md) and [platform installation instructions](BETA_TESTING.md).
+> **Current release: v0.3.0.** Linux AMD64 is supported. Windows AMD64 is beta; manual beta testing confirmed launch, but comprehensive interactive qualification was not completed. macOS AMD64 and ARM64 are experimental; manual macOS testing is unavailable. Native CI exercises builds, package/install paths and full Go suites on all four targets, but does not establish complete interactive platform qualification. See [release notes](RELEASE_NOTES_v0.3.0.md) and [platform installation instructions](BETA_TESTING.md).
 
 ## v0.3.0 platform support
 

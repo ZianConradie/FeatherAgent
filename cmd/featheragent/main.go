@@ -32,6 +32,8 @@ import (
 	"github.com/featheragent/featheragent/internal/web"
 )
 
+const version = "v0.3.0"
+
 var launchTUI = tui.Run
 var launchDemoTUI = tui.RunWithPrompt
 
@@ -103,6 +105,13 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) error {
 	// Support `featheragent setup` as a direct subcommand in addition to the
 	// --setup flag; flags.Parse would otherwise treat it as a prompt.
+	if len(args) > 0 && (args[0] == "--version" || args[0] == "version") {
+		if len(args) != 1 {
+			return errors.New("version does not accept arguments")
+		}
+		_, err := fmt.Fprintln(stdout, version)
+		return err
+	}
 	if len(args) > 0 && args[0] == "setup" {
 		if len(args) != 1 {
 			return errors.New("setup does not accept arguments")

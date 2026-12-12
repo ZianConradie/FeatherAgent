@@ -192,3 +192,13 @@ func samePath(a, b string) bool {
 	}
 	return filepath.Clean(aa) == filepath.Clean(bb)
 }
+
+func TestVersionCommand(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"--version"}, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if got := stdout.String(); got != "v0.3.0\n" {
+		t.Fatalf("version output = %q", got)
+	}
+}

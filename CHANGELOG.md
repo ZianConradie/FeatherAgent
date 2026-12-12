@@ -2,7 +2,7 @@
 
 All notable changes for FeatherAgent are documented here.
 
-## v0.3.0 — The Cross-Platform Update (pre-release)
+## v0.3.0 — The Cross-Platform Update
 
 ### Added
 - Native Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64 distributions, packaging and platform-aware install paths.
