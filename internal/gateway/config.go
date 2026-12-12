@@ -1,0 +1,259 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/permissions"
+)
+
+var ErrConfigBusy = errors.New("configuration cannot change while a session turn is active")
+
+type ConfigScope = config.Scope
+
+const (
+	ConfigProject             = config.ScopeProject
+	ConfigGlobal              = config.ScopeGlobal
+	ConfigSession ConfigScope = "session"
+)
+
+type ConfigView struct {
+	Scope               ConfigScope                   `json:"scope"`
+	Providers           map[string]config.Provider    `json:"providers"`
+	Models              map[string]string             `json:"models"`
+	Subagents           map[string]config.Subagent    `json:"subagents"`
+	MCP                 map[string]config.Integration `json:"mcp,omitempty"`
+	Permissions         config.Permissions            `json:"permissions"`
+	RTK                 config.RTK                    `json:"rtk"`
+	Context             config.Context                `json:"context"`
+	Budget              config.Budget                 `json:"budget"`
+	Web                 config.Web                    `json:"web"`
+	SubagentConcurrency int                           `json:"subagent_concurrency"`
+	MaxPanes            int                           `json:"max_panes"`
+	SessionModel        string                        `json:"session_model,omitempty"`
+	SessionEffort       string                        `json:"session_effort,omitempty"`
+	SessionPermission   string                        `json:"session_permission,omitempty"`
+	RestartRequired     []string                      `json:"restart_required,omitempty"`
+}
+type ConfigUpdate struct {
+	Scope             ConfigScope         `json:"scope"`
+	Patch             config.ManagedPatch `json:"patch"`
+	SessionModel      *string             `json:"session_model,omitempty"`
+	SessionEffort     *string             `json:"session_effort,omitempty"`
+	SessionPermission *string             `json:"session_permission,omitempty"`
+}
+
+func (g *Gateway) Config(id string, scope ConfigScope) (ConfigView, error) {
+	if scope != ConfigSession && scope != ConfigGlobal && scope != ConfigProject {
+		return ConfigView{}, fmt.Errorf("invalid config scope %q", scope)
+	}
+	g.mu.Lock()
+	e := g.sessions[id]
+	closed := g.closed
+	g.mu.Unlock()
+	if closed {
+		return ConfigView{}, ErrClosed
+	}
+	if e == nil {
+		return ConfigView{}, ErrNotFound
+	}
+	e.mu.Lock()
+	workDir := e.session.Session.WorkingDir
+	sessionModel, sessionEffort, sessionPermission := e.session.Agent.Model, e.session.Agent.Effort, effectivePermission(e)
+	e.mu.Unlock()
+	if scope == ConfigSession {
+		return ConfigView{Scope: scope, SessionModel: sessionModel, SessionEffort: sessionEffort, SessionPermission: sessionPermission}, nil
+	}
+	v, err := config.ReadManaged(workDir, scope)
+	if err != nil {
+		return ConfigView{}, err
+	}
+	model, effort := sessionModel, sessionEffort
+	if model == "" {
+		if prof, ok := v.Models["default"]; ok {
+			if profile, exists := v.Subagents[prof]; exists {
+				model = profile.Model
+				effort = profile.Effort
+			}
+		}
+	}
+	return ConfigView{Scope: scope, Providers: v.Providers, Models: v.Models, Subagents: v.Subagents, MCP: v.MCP, Permissions: v.Permissions, RTK: v.RTK, Context: v.Context, Budget: v.Budget, Web: v.Web, SubagentConcurrency: v.SubagentConcurrency, MaxPanes: v.MaxPanes, SessionModel: model, SessionEffort: effort, SessionPermission: sessionPermission, RestartRequired: []string{"providers", "context", "budget", "web", "rtk", "subagent_concurrency", "max_panes", "models", "subagents", "mcp"}}, nil
+}
+
+// snapshotConfig returns a resolved effective configuration and session overrides.
+func snapshotConfigLocked(e *entry) (*ConfigView, error) {
+	workDir := e.session.Session.WorkingDir
+	v, err := config.Load(workDir)
+	if err != nil {
+		return nil, err
+	}
+	return &ConfigView{Scope: ConfigProject, Providers: v.Providers, Models: v.Models, Subagents: v.Subagents, MCP: v.MCP, Permissions: v.Permissions, RTK: v.RTK, Context: v.Context, Budget: v.Budget, Web: v.Web, SubagentConcurrency: v.SubagentConcurrency, MaxPanes: v.MaxPanes, SessionModel: e.session.Agent.Model, SessionEffort: e.session.Agent.Effort, SessionPermission: effectivePermission(e), RestartRequired: []string{"providers", "models", "subagents", "mcp", "context", "budget", "web", "rtk", "subagent_concurrency", "max_panes"}}, nil
+}
+func effectivePermission(e *entry) string {
+	if p, ok := e.session.Agent.Authorizer.(*permissions.Manager); ok {
+		return p.Mode().String()
+	}
+	return "manual"
+}
+func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	g.configMu.Lock()
+	defer g.configMu.Unlock()
+	g.mu.Lock()
+	e := g.sessions[id]
+	closed := g.closed
+	g.mu.Unlock()
+	if closed {
+		return ErrClosed
+	}
+	if e == nil {
+		return ErrNotFound
+	}
+	e.mu.Lock()
+	if e.active != nil {
+		e.mu.Unlock()
+		return ErrConfigBusy
+	}
+	workDir := e.session.Session.WorkingDir
+	if u.Scope == ConfigSession {
+		if u.SessionEffort != nil {
+			if err := config.ValidateEffort(*u.SessionEffort); err != nil {
+				e.mu.Unlock()
+				return err
+			}
+		}
+		if u.SessionModel != nil && strings.TrimSpace(*u.SessionModel) == "" {
+			e.mu.Unlock()
+			return errors.New("session model must not be empty")
+		}
+		if u.SessionPermission != nil {
+			mode, err := permissions.ParseMode(*u.SessionPermission)
+			if err != nil {
+				e.mu.Unlock()
+				return err
+			}
+			manager, ok := e.session.Agent.Authorizer.(*permissions.Manager)
+			if !ok {
+				e.mu.Unlock()
+				return errors.New("session permission manager unavailable")
+			}
+			if err = manager.SetMode(mode); err != nil {
+				e.mu.Unlock()
+				return err
+			}
+		}
+		if u.SessionModel != nil {
+			e.session.Agent.Model = strings.TrimSpace(*u.SessionModel)
+		}
+		if u.SessionEffort != nil {
+			e.session.Agent.Effort = strings.TrimSpace(*u.SessionEffort)
+		}
+		g.publishConfigLocked(e, u.Scope, []string{"model", "effort", "permission"})
+		e.mu.Unlock()
+		return nil
+	}
+	e.mu.Unlock()
+	if u.SessionModel != nil || u.SessionEffort != nil || u.SessionPermission != nil {
+		return errors.New("session overrides require session scope")
+	}
+	if u.Scope != ConfigProject && u.Scope != ConfigGlobal {
+		return fmt.Errorf("invalid config scope %q", u.Scope)
+	}
+	g.mu.Lock()
+	targets := make([]*entry, 0, len(g.sessions))
+	for _, candidate := range g.sessions {
+		targets = append(targets, candidate)
+	}
+	g.mu.Unlock()
+	for _, target := range targets {
+		target.mu.Lock()
+		if target.active != nil {
+			target.mu.Unlock()
+			return ErrConfigBusy
+		}
+		target.mu.Unlock()
+	}
+	if err := config.UpdateManaged(workDir, u.Scope, u.Patch); err != nil {
+		return err
+	}
+	keys := changedConfigKeys(u.Patch)
+	for _, target := range targets {
+		target.mu.Lock()
+		dir := target.session.Session.WorkingDir
+		affected := u.Scope == ConfigGlobal || sameProject(dir, workDir)
+		if affected && !target.closed && !target.closing {
+			g.publishConfigLocked(target, u.Scope, keys)
+		}
+		target.mu.Unlock()
+	}
+	return nil
+}
+
+func changedConfigKeys(p config.ManagedPatch) []string {
+	var x []string
+	if p.Providers != nil {
+		x = append(x, "providers")
+	}
+	if p.Models != nil {
+		x = append(x, "models")
+	}
+	if p.Subagents != nil {
+		x = append(x, "subagents")
+	}
+	if p.MCP != nil {
+		x = append(x, "mcp")
+	}
+	if p.Permissions != nil {
+		x = append(x, "permissions")
+	}
+	if p.RTK != nil {
+		x = append(x, "rtk")
+	}
+	if p.Context != nil {
+		x = append(x, "context")
+	}
+	if p.Budget != nil {
+		x = append(x, "budget")
+	}
+	if p.Web != nil {
+		x = append(x, "web")
+	}
+	if p.SubagentConcurrency != nil {
+		x = append(x, "subagent_concurrency")
+	}
+	if p.MaxPanes != nil {
+		x = append(x, "max_panes")
+	}
+	return x
+}
+func sameProject(a, b string) bool {
+	x, _ := filepath.Abs(a)
+	y, _ := filepath.Abs(b)
+	return filepath.Clean(x) == filepath.Clean(y)
+}
+func (g *Gateway) publishConfigLocked(e *entry, scope ConfigScope, keys []string) {
+	e.configVersion++
+	version := e.configVersion
+	data, _ := json.Marshal(map[string]any{"scope": scope, "changed": keys, "version": version})
+	e.sequence++
+	ev := Event{SessionID: e.session.Session.ID, Sequence: e.sequence, Event: agent.Event{Type: agent.EventConfigChanged, Data: data}}
+	e.replay.add(ev, g.replayLimit)
+	for _, s := range e.subscribers {
+		select {
+		case s.ch <- ev:
+		default:
+			s.closed = true
+			delete(e.subscribers, s.id)
+			close(s.ch)
+			close(s.done)
+		}
+	}
+}

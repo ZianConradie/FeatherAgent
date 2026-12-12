@@ -328,7 +328,7 @@ func merge(base, override map[string]any) map[string]any {
 }
 
 func (c Config) Validate() error {
-	if c.MaxPanes < 0 || c.MaxPanes > 32 {
+	if c.MaxPanes != 0 && (c.MaxPanes < 1 || c.MaxPanes > 32) {
 		return fmt.Errorf("max_panes must be between 1 and 32")
 	}
 	if err := c.validateIntegrations(); err != nil {

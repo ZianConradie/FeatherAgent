@@ -122,6 +122,9 @@ func deleteConfigValue(layer map[string]any, keys ...string) {
 // delete them. Untouched inherited providers are not copied into the project
 // layer, so global updates keep flowing through.
 func SaveProviders(workDir string, providers map[string]Provider) error {
+	lock := configUpdateLock(workDir)
+	lock.Lock()
+	defer lock.Unlock()
 	existing, err := Load(workDir)
 	if err != nil {
 		return err
@@ -211,6 +214,9 @@ func SaveProviders(workDir string, providers map[string]Provider) error {
 // SaveSettings persists the settings managed by the interactive menu. Values
 // are validated first and only the managed keys in the project layer change.
 func SaveSettings(workDir string, cfg Config) error {
+	lock := configUpdateLock(workDir)
+	lock.Lock()
+	defer lock.Unlock()
 	if err := cfg.Validate(); err != nil {
 		return err
 	}

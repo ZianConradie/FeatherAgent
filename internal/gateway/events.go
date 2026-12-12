@@ -38,10 +38,11 @@ type Interaction struct {
 	CreatedAt time.Time              `json:"created_at"`
 }
 type Snapshot struct {
-	Interactions []Interaction     `json:"interactions,omitempty"`
-	Session      sessions.Metadata `json:"session"`
-	Messages     []agent.Message   `json:"messages"`
-	Sequence     uint64            `json:"sequence"`
+	Configuration *ConfigView       `json:"configuration,omitempty"`
+	Interactions  []Interaction     `json:"interactions,omitempty"`
+	Session       sessions.Metadata `json:"session"`
+	Messages      []agent.Message   `json:"messages"`
+	Sequence      uint64            `json:"sequence"`
 }
 
 type Subscription struct {

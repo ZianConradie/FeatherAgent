@@ -4,10 +4,10 @@ package client
 import (
 	"context"
 	"errors"
-	"sort"
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/sessions"
 )
@@ -35,10 +35,11 @@ type Interaction struct {
 	CreatedAt                                              time.Time
 }
 type Snapshot struct {
-	Session      Session
-	Messages     []Message
-	Interactions []Interaction
-	Sequence     uint64
+	Session       Session
+	Messages      []Message
+	Interactions  []Interaction
+	Configuration *Config
+	Sequence      uint64
 }
 type Message struct {
 	Role, Content    string
@@ -75,12 +76,8 @@ type Usage struct {
 	Model                     string
 	At                        time.Time
 }
-type Config struct {
-	Models                       map[string]string
-	ProviderNames, SubagentNames []string
-	PermissionMode               string
-}
-type ConfigUpdate struct{ Model, PermissionMode string }
+type Config = gateway.ConfigView
+type ConfigUpdate = gateway.ConfigUpdate
 type Subagent struct{ ID, Name, Status, Task string }
 type API interface {
 	Create(context.Context, string) (Session, error)
@@ -95,7 +92,7 @@ type API interface {
 	PendingInteractions(context.Context, string) ([]Interaction, error)
 	RespondInteraction(context.Context, string, string, string, []string) error
 	History(context.Context, string) ([]HistoryRecord, error)
-	Config(context.Context, string) (Config, error)
+	Config(context.Context, string, gateway.ConfigScope) (Config, error)
 	UpdateConfig(context.Context, string, ConfigUpdate) error
 	Usage(context.Context, string) ([]Usage, error)
 }
@@ -219,6 +216,14 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 }
 func copySnapshot(s gateway.Snapshot) Snapshot {
 	o := Snapshot{Session: meta(s.Session), Sequence: s.Sequence}
+	if s.Configuration != nil {
+		cfg := *s.Configuration
+		cfg.Providers = cloneProviderMap(cfg.Providers)
+		cfg.Models = cloneStringMap(cfg.Models)
+		cfg.Subagents = cloneSubagentMap(cfg.Subagents)
+		cfg.MCP = cloneIntegrationMap(cfg.MCP)
+		o.Configuration = &cfg
+	}
 	for _, m := range s.Messages {
 		x := Message{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
 		for _, c := range m.ToolCalls {
@@ -230,6 +235,34 @@ func copySnapshot(s gateway.Snapshot) Snapshot {
 		o.Interactions = append(o.Interactions, convertInteraction(i))
 	}
 	return o
+}
+func cloneProviderMap(x map[string]config.Provider) map[string]config.Provider {
+	y := map[string]config.Provider{}
+	for k, v := range x {
+		y[k] = v
+	}
+	return y
+}
+func cloneStringMap(x map[string]string) map[string]string {
+	y := map[string]string{}
+	for k, v := range x {
+		y[k] = v
+	}
+	return y
+}
+func cloneSubagentMap(x map[string]config.Subagent) map[string]config.Subagent {
+	y := map[string]config.Subagent{}
+	for k, v := range x {
+		y[k] = v
+	}
+	return y
+}
+func cloneIntegrationMap(x map[string]config.Integration) map[string]config.Integration {
+	y := map[string]config.Integration{}
+	for k, v := range x {
+		y[k] = v
+	}
+	return y
 }
 func convertInteraction(i gateway.Interaction) Interaction {
 	o := Interaction{ID: i.ID, SessionID: i.SessionID, TurnID: i.TurnID, AgentID: i.AgentID, Kind: string(i.Kind), ToolName: i.ToolName, Reason: i.Reason, CreatedAt: i.CreatedAt}
@@ -298,40 +331,17 @@ func (a *GatewayAdapter) History(c context.Context, id string) ([]HistoryRecord,
 	}
 	return out, nil
 }
-func (a *GatewayAdapter) Config(c context.Context, id string) (Config, error) {
+func (a *GatewayAdapter) Config(c context.Context, id string, scope gateway.ConfigScope) (Config, error) {
 	if e := c.Err(); e != nil {
 		return Config{}, e
 	}
-	r, e := a.Gateway.Get(id)
-	if e != nil {
-		return Config{}, e
-	}
-	cfg, e := gateway.LoadConfig(r.Session.WorkingDir)
-	if e != nil {
-		return Config{}, e
-	}
-	o := Config{Models: map[string]string{}, PermissionMode: cfg.PermissionMode()}
-	for k, v := range cfg.Models {
-		o.Models[k] = v
-	}
-	for k := range cfg.Providers {
-		o.ProviderNames = append(o.ProviderNames, k)
-	}
-	for k := range cfg.Subagents {
-		o.SubagentNames = append(o.SubagentNames, k)
-	}
-	sort.Strings(o.ProviderNames)
-	sort.Strings(o.SubagentNames)
-	return o, nil
+	return a.Gateway.Config(id, scope)
 }
 func (a *GatewayAdapter) UpdateConfig(c context.Context, id string, u ConfigUpdate) error {
 	if e := c.Err(); e != nil {
 		return e
 	}
-	if _, e := a.Gateway.Get(id); e != nil {
-		return e
-	}
-	return errors.New("runtime configuration updates are unsupported; edit config.yaml and resume the session")
+	return a.Gateway.UpdateConfig(c, id, u)
 }
 func (a *GatewayAdapter) Usage(c context.Context, id string) ([]Usage, error) {
 	if e := c.Err(); e != nil {

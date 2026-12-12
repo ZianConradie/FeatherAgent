@@ -1,0 +1,228 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/featheragent/featheragent/internal/config"
+)
+
+func TestConfigSessionOverridesAndIsolation(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	a, _ := g.Create(context.Background(), dir)
+	b, _ := g.Create(context.Background(), dir)
+	model := "session-model"
+	effort := "high"
+	mode := "plan"
+	if e := g.UpdateConfig(context.Background(), a.Session.ID, ConfigUpdate{Scope: ConfigSession, SessionModel: &model, SessionEffort: &effort, SessionPermission: &mode}); e != nil {
+		t.Fatal(e)
+	}
+	av, e := g.Config(a.Session.ID, ConfigSession)
+	if e != nil {
+		t.Fatal(e)
+	}
+	bv, e := g.Config(b.Session.ID, ConfigSession)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if av.SessionModel != model || av.SessionEffort != effort || av.SessionPermission != mode {
+		t.Fatalf("override not applied: %+v", av)
+	}
+	if bv.SessionModel == model || bv.SessionPermission == mode {
+		t.Fatalf("session leaked: %+v", bv)
+	}
+}
+func TestConfigRejectsUpdateDuringActiveTurn(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	hold := make(chan string)
+	h, e := g.Start(context.Background(), s.Session.ID, "blocked", hold)
+	if e != nil {
+		t.Fatal(e)
+	}
+	v := 12
+	e = g.UpdateConfig(context.Background(), s.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &v}})
+	if !errors.Is(e, ErrConfigBusy) {
+		t.Fatalf("got %v", e)
+	}
+	_ = g.Cancel(s.Session.ID)
+	for range h.Events {
+	}
+	select {
+	case <-h.Result:
+	case <-time.After(time.Second):
+		t.Fatal("turn stuck")
+	}
+}
+func TestConfigSharedUpdateBroadcastAndPersists(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	sub, e := g.Subscribe(s.Session.ID, 0)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer sub.Close()
+	v := 10
+	if e = g.UpdateConfig(context.Background(), s.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &v}}); e != nil {
+		t.Fatal(e)
+	}
+	select {
+	case ev := <-sub.Events:
+		if ev.Event.Type != "config.changed" {
+			t.Fatalf("event type %s", ev.Event.Type)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("config change not broadcast")
+	}
+	view, e := g.Config(s.Session.ID, ConfigProject)
+	if e != nil || view.MaxPanes != v {
+		t.Fatalf("view %+v error %v", view, e)
+	}
+	contents, e := os.ReadFile(filepath.Join(dir, ".featheragent", "config.yaml"))
+	if e != nil || len(contents) == 0 {
+		t.Fatalf("persisted file %q %v", contents, e)
+	}
+}
+func TestConfigRejectsInvalidModeAndEffort(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	bad := "root"
+	if e := g.UpdateConfig(context.Background(), s.Session.ID, ConfigUpdate{Scope: ConfigSession, SessionPermission: &bad}); e == nil {
+		t.Fatal("unsafe mode accepted")
+	}
+	bad = "unbounded"
+	if e := g.UpdateConfig(context.Background(), s.Session.ID, ConfigUpdate{Scope: ConfigSession, SessionEffort: &bad}); e == nil {
+		t.Fatal("invalid effort accepted")
+	}
+}
+func TestConfigSettingsValidationAndOtherSessionIsolation(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	a, _ := g.Create(context.Background(), dir)
+	b, _ := g.Create(context.Background(), dir)
+	v := 33
+	e := g.UpdateConfig(context.Background(), a.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &v}})
+	if e == nil {
+		t.Fatal("invalid panes accepted")
+	}
+	bv, e := g.Config(b.Session.ID, ConfigProject)
+	if e != nil || bv.MaxPanes != 0 {
+		t.Fatalf("invalid shared change leaked: %+v %v", bv, e)
+	}
+}
+
+func TestConfigPropagationProjectGlobalAndSnapshots(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir1 := testGateway(t)
+	dir2 := filepath.Join(filepath.Dir(dir1), "project-two")
+	if err := os.MkdirAll(dir2, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir3 := filepath.Join(filepath.Dir(dir1), "project-three")
+	if err := os.MkdirAll(dir3, 0700); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := g.Create(context.Background(), dir1)
+	a2, _ := g.Create(context.Background(), dir1)
+	b, _ := g.Create(context.Background(), dir2)
+	c, _ := g.Create(context.Background(), dir3)
+	subscribe := func(id string) *Subscription {
+		s, e := g.Subscribe(id, 0)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return s
+	}
+	sa, sa2, sb, sc := subscribe(a.Session.ID), subscribe(a2.Session.ID), subscribe(b.Session.ID), subscribe(c.Session.ID)
+	defer sa.Close()
+	defer sa2.Close()
+	defer sb.Close()
+	defer sc.Close()
+	max := 7
+	if err := g.UpdateConfig(context.Background(), a.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &max}}); err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]*Subscription{"a": sa, "a2": sa2} {
+		select {
+		case ev := <-s.Events:
+			if ev.Event.Type != "config.changed" {
+				t.Fatalf("%s event %s", name, ev.Event.Type)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("%s missed project config event", name)
+		}
+	}
+	select {
+	case <-sb.Events:
+		t.Fatal("other project received project change")
+	default:
+	}
+	select {
+	case <-sc.Events:
+		t.Fatal("third project received project change")
+	default:
+	}
+	snap, err := g.Subscribe(a.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Snapshot.Configuration == nil || snap.Snapshot.Configuration.MaxPanes != max {
+		t.Fatalf("snapshot config: %+v", snap.Snapshot.Configuration)
+	}
+	snap.Close()
+	cost := 1.25
+	if err := g.UpdateConfig(context.Background(), b.Session.ID, ConfigUpdate{Scope: ConfigGlobal, Patch: config.ManagedPatch{Budget: &config.Budget{MaxCostUSD: cost}}}); err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range map[string]*Subscription{"a": sa, "a2": sa2, "b": sb, "c": sc} {
+		select {
+		case ev := <-s.Events:
+			if ev.Event.Type != "config.changed" {
+				t.Fatalf("%s event %s", name, ev.Event.Type)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("%s missed global config event", name)
+		}
+	}
+	for name, id := range map[string]string{"a": a.Session.ID, "b": b.Session.ID, "c": c.Session.ID} {
+		v, err := g.Config(id, ConfigProject)
+		if err != nil || v.Budget.MaxCostUSD != cost {
+			t.Fatalf("%s effective global config: %+v %v", name, v, err)
+		}
+	}
+	mode := "plan"
+	if err := g.UpdateConfig(context.Background(), a.Session.ID, ConfigUpdate{Scope: ConfigSession, SessionPermission: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sa.Events:
+	case <-time.After(time.Second):
+		t.Fatal("session change missing")
+	}
+	select {
+	case <-sa2.Events:
+		t.Fatal("session config event leaked to sibling session")
+	default:
+	}
+	select {
+	case <-sb.Events:
+		t.Fatal("session config event leaked to other project")
+	default:
+	}
+	latest, err := g.Subscribe(a.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer latest.Close()
+	if latest.Snapshot.Configuration == nil || latest.Snapshot.Configuration.SessionPermission != mode || latest.Snapshot.Configuration.Budget.MaxCostUSD != cost {
+		t.Fatalf("reconnect effective config: %+v", latest.Snapshot.Configuration)
+	}
+}

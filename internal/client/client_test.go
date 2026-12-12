@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/sessions"
@@ -36,15 +37,20 @@ func (f fakeAPI) RespondInteraction(c context.Context, s, t, i string, a []strin
 func (f fakeAPI) History(c context.Context, s string) ([]HistoryRecord, error) {
 	return f.history(c, s)
 }
-func (f fakeAPI) Config(context.Context, string) (Config, error)           { return Config{}, nil }
+func (f fakeAPI) Config(context.Context, string, gateway.ConfigScope) (Config, error) {
+	return Config{}, nil
+}
 func (f fakeAPI) UpdateConfig(context.Context, string, ConfigUpdate) error { return nil }
 func (f fakeAPI) Usage(context.Context, string) ([]Usage, error)           { return nil, nil }
 
 func TestCopySnapshotPreservesMessagesAndInteractionQuestions(t *testing.T) {
-	s := gateway.Snapshot{Session: sessions.Metadata{ID: "s"}, Messages: []agent.Message{{Role: "assistant", Content: "hello", ToolCalls: []agent.ToolCall{{ID: "c", Name: "read", Arguments: json.RawMessage(`{"path":"x"}`)}}}}, Interactions: []gateway.Interaction{{ID: "i", Questions: []interaction.Question{{Question: "pick", Choices: []string{"a", "b"}}}}}}
+	s := gateway.Snapshot{Session: sessions.Metadata{ID: "s"}, Configuration: &gateway.ConfigView{Context: config.Context{WindowTokens: 42}}, Messages: []agent.Message{{Role: "assistant", Content: "hello", ToolCalls: []agent.ToolCall{{ID: "c", Name: "read", Arguments: json.RawMessage(`{"path":"x"}`)}}}}, Interactions: []gateway.Interaction{{ID: "i", Questions: []interaction.Question{{Question: "pick", Choices: []string{"a", "b"}}}}}}
 	out := copySnapshot(s)
 	if len(out.Messages) != 1 || len(out.Messages[0].ToolCalls) != 1 || out.Messages[0].ToolCalls[0].Arguments != `{"path":"x"}` {
 		t.Fatalf("message conversion lost tool calls: %+v", out.Messages)
+	}
+	if out.Configuration == nil || out.Configuration.Context.WindowTokens != 42 {
+		t.Fatalf("snapshot config missing: %+v", out.Configuration)
 	}
 	if len(out.Interactions) != 1 || len(out.Interactions[0].Questions) != 1 || len(out.Interactions[0].Questions[0].Options) != 2 {
 		t.Fatalf("interaction conversion incomplete: %+v", out.Interactions)

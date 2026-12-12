@@ -36,6 +36,7 @@ type Gateway struct {
 	sessions          map[string]*entry
 	store             *sessions.Store
 	usageStore        *usage.Store
+	configMu          sync.Mutex
 	replayLimit       int
 	subscriberBuffer  int
 	nextInteraction   atomic.Uint64
@@ -53,6 +54,7 @@ type entry struct {
 	state              []agent.Message
 	pending            map[string]*pendingInteraction
 	interactionHistory map[string]Interaction
+	configVersion      uint64
 	closing            bool
 	closed             bool
 	closeErr           error
@@ -102,6 +104,8 @@ func New(opts Options) (*Gateway, error) {
 	return &Gateway{sessions: map[string]*entry{}, store: store, usageStore: us, live: opts.Live, interactive: opts.Interactive, replayLimit: replay, subscriberBuffer: buffer}, nil
 }
 func (g *Gateway) Create(ctx context.Context, dir string) (*sessions.Runtime, error) {
+	g.configMu.Lock()
+	defer g.configMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -117,6 +121,8 @@ func (g *Gateway) Create(ctx context.Context, dir string) (*sessions.Runtime, er
 	return g.construct(meta)
 }
 func (g *Gateway) Resume(ctx context.Context, id string) (*sessions.Runtime, error) {
+	g.configMu.Lock()
+	defer g.configMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -183,6 +189,8 @@ func (g *Gateway) Get(id string) (*sessions.Runtime, error) {
 
 // Start uses a gateway-owned context; ctx only controls request acceptance. Cancel is explicit.
 func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan string) (Handle, error) {
+	g.configMu.Lock()
+	defer g.configMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return Handle{}, err
 	}
@@ -386,6 +394,7 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 		return nil, ErrClosed
 	}
 	snapshot := Snapshot{Session: e.session.Session, Messages: append([]agent.Message(nil), e.state...), Sequence: e.sequence}
+	snapshot.Configuration, _ = snapshotConfigLocked(e)
 	for _, p := range e.pending {
 		snapshot.Interactions = append(snapshot.Interactions, p.public)
 	}
