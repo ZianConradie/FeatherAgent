@@ -196,6 +196,9 @@ subagent_concurrency: 2
 	if model.form == nil {
 		t.Fatal("settings menu did not open")
 	}
+	if model.form.Fields[12].Value != "8" {
+		t.Fatalf("default pane setting = %q", model.form.Fields[12].Value)
+	}
 	overlay := ansi.Strip(model.overlay)
 	if !strings.Contains(overlay, "(restart)") || !strings.Contains(overlay, "(immediate)") {
 		t.Fatalf("settings overlay does not distinguish restart vs immediate: %q", overlay)
@@ -213,6 +216,7 @@ subagent_concurrency: 2
 
 	setFormValue(model, 0, "64000")
 	setFormValue(model, 11, "99")
+	setFormValue(model, 12, "32")
 	selectFormRow(model, len(model.form.Fields))
 	pressForm(model, formEnterKey)
 	if model.form == nil || !strings.Contains(model.form.Status, "subagent_concurrency") {
@@ -227,6 +231,7 @@ subagent_concurrency: 2
 	}
 
 	setFormValue(model, 11, "4")
+	setFormValue(model, 12, "12")
 	setFormValue(model, 10, "plan")
 	selectFormRow(model, len(model.form.Fields))
 	pressForm(model, formEnterKey)
@@ -244,7 +249,7 @@ subagent_concurrency: 2
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.Context.WindowTokens != 64000 || reloaded.SubagentConcurrency != 4 {
+	if reloaded.Context.WindowTokens != 64000 || reloaded.SubagentConcurrency != 4 || reloaded.MaxPanes != 12 {
 		t.Fatalf("saved settings = context %d concurrency %d", reloaded.Context.WindowTokens, reloaded.SubagentConcurrency)
 	}
 	if reloaded.Permissions.Mode != "plan" || reloaded.RTK.Path != "/opt/rtk" || reloaded.RTKEnabled() {
