@@ -8,8 +8,9 @@ tar -tzf "$archive" > "$work/list"
 ! grep -Eiq 'credentials|/\.git/|/\.venv/' "$work/list"
 tar -xzf "$archive" -C "$work"
 pkg="$work/featheragent"
-file "$pkg/bin/featheragent" "$pkg/bin/feather-rtk" | grep -q 'x86-64'
-test -f "$pkg/share/ddgs/ddgs_bridge.py" -a -f "$pkg/LICENSE-rtk"
+file "$pkg/bin/featheragent" | grep -q 'x86-64'
+file "$pkg/bin/feather-rtk" | grep -q 'x86-64'
+test -f "$pkg/share/ddgs/ddgs_bridge.py" -a -f "$pkg/LICENSE-rtk" -a -f "$pkg/FeatherAgent-SKILL.md"
 user="$work/user data"; mkdir -p "$user"
 export FEATHERAGENT_PREFIX="$work/install path"
 export FEATHERAGENT_CONFIG_HOME="$user"
