@@ -214,8 +214,18 @@ CI for both native macOS architectures and the retained Linux/Windows suites.
 
 Milestone 5.4 native qualification passed: [workflow #48947070222](https://github.com/ZianConradie/FeatherAgent/actions/runs/48947070222) succeeded on Linux AMD64, Windows AMD64, macOS AMD64, and macOS ARM64; both native macOS package smoke-test steps passed.
 
-## Milestone 5.5 — automated package verification (in progress)
+## Milestone 5 — cross-platform distribution and packaging (complete)
 
-Workflow [#48948683944](https://github.com/ZianConradie/FeatherAgent/actions/runs/48948683944) passed the retained complete Go matrix and generated downloadable platform artifacts. Native macOS AMD64/ARM64 package build, checksum, install/launch/upgrade/uninstall and architecture/content checks passed; Windows archive install/upgrade/uninstall smoke checks passed; Linux package assembly and checksum verification passed. Artifacts are uploaded with 30-day retention. Linux package assembly reuses `pack-dist.sh`, preserving the existing Arch Linux install experience.
+Milestone 5.5 native qualification passed in [workflow #48953388947](https://github.com/ZianConradie/FeatherAgent/actions/runs/48953388947): Linux AMD64, Windows AMD64, macOS AMD64, and macOS ARM64 jobs all succeeded with the complete Go test suite retained. Linux package qualification includes an isolated spaced-prefix install, launch from outside the source tree, RTK compression, upgrade preservation, archive checks, and uninstall. Windows verifies packaged launch/install/upgrade/uninstall and RTK compression; both macOS architectures verify native executable architecture, archive contents/checksum, isolated install/launch/upgrade/uninstall and RTK compression. Bundled skills and DDGS provisioning files are checked, and Linux excludes host virtualenvs. Each matrix job uploads its package artifacts (30-day retention); these are CI artifacts, not releases.
 
-Windows beta testing artifact: [featheragent-windows-amd64.zip](https://github.com/ZianConradie/FeatherAgent/actions/runs/48948683944) (download from the run's Artifacts section; SHA-256 sidecar is included). Package artifacts are CI outputs, not a release. Milestone 5.5 is in progress. This follow-up adds the Linux isolated-prefix smoke flow (including RTK compression), bundled skill checks on native packages, and exclusion of host virtual environments from Linux archives. The full native matrix is required before marking the milestone complete.
+## Milestone 5.5 — automated package verification (complete)
+
+Latest verification: [workflow #48953388947](https://github.com/ZianConradie/FeatherAgent/actions/runs/48953388947) passed all four targets. Linux packaging reuses `pack-dist.sh`, preserving the existing Arch Linux install experience; Linux package verification now performs installation from the extracted archive into a spaced user-local prefix, runs outside the source tree, exercises the RTK helper, upgrades while preserving test credentials/sessions, and removes the installation. Native package checks confirm architecture and package payload on macOS, Windows and Linux. All jobs retain and pass the full Go test matrix.
+
+Verified package artifacts (download the named artifact from each run's **Artifacts** section):
+- [Windows AMD64 beta package](https://github.com/ZianConradie/FeatherAgent/actions/runs/48953388947) (`featheragent-windows-amd64`, includes SHA-256 sidecar)
+- [Linux AMD64](https://github.com/ZianConradie/FeatherAgent/actions/runs/48953388947) (`featheragent-linux-amd64`)
+- [macOS AMD64](https://github.com/ZianConradie/FeatherAgent/actions/runs/48953388947) (`featheragent-darwin-amd64`)
+- [macOS ARM64](https://github.com/ZianConradie/FeatherAgent/actions/runs/48953388947) (`featheragent-darwin-arm64`)
+
+Packages are temporary CI artifacts, not a release.
