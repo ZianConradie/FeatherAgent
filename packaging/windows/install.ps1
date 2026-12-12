@@ -7,10 +7,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
-if (-not $Archive) { $Archive = Join-Path $PSScriptRoot 'FeatherAgent-windows-amd64.zip' }
-if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) {
-  # When invoked from an extracted artifact directory, use the ZIP beside this script.
+if (-not $Archive) {
   $Archive = Join-Path $PSScriptRoot 'FeatherAgent-windows-amd64.zip'
+  if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) {
+    # A single distribution ZIP extracts to a FeatherAgent subdirectory. The
+    # original ZIP is then beside that directory, not beside install.ps1.
+    $Archive = Join-Path (Split-Path -Parent $PSScriptRoot) 'FeatherAgent-windows-amd64.zip'
+  }
 }
 if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) { throw "Distribution ZIP not found beside installer: $Archive" }
 $parent = Split-Path -Parent $InstallDir

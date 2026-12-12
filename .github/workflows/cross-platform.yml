@@ -100,8 +100,8 @@ jobs:
           $userPath = [Environment]::GetEnvironmentVariable('Path','User')
           & ./packaging/windows/build.ps1 -OutputDir $out
           if ($LASTEXITCODE -ne 0) { throw 'Windows package build failed' }
-          # Test exactly the package layout uploaded to Actions/release assets:
-          # app ZIP, checksum, and extracted folder containing install scripts.
+          # Test the exact downloadable package: app ZIP, checksum, extracted
+          # FeatherAgent directory and its installer scripts.
           $artifactDir = Join-Path $env:RUNNER_TEMP 'Final Windows Artifact'
           New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
           Copy-Item (Join-Path $out 'FeatherAgent-windows-amd64.zip') $artifactDir
@@ -110,6 +110,8 @@ jobs:
           $hashLine = (Get-Content (Join-Path $artifactDir 'FeatherAgent-windows-amd64.zip.sha256') -Raw).Trim()
           if ($hashLine.Split(' ')[0] -ne (Get-FileHash -Algorithm SHA256 $artifactZip).Hash.ToLowerInvariant()) { throw 'Artifact checksum mismatch' }
           Expand-Archive -LiteralPath $artifactZip -DestinationPath $artifactDir
+          # Users extract the ZIP and invoke the installer from its FeatherAgent
+          # subdirectory. The installer locates the parent ZIP automatically.
           $artifactPackage = Join-Path $artifactDir 'FeatherAgent'
           foreach ($script in @('install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1')) { if (-not (Test-Path (Join-Path $artifactPackage $script))) { throw "Final archive missing $script" } }
           $windowsPowerShell = Get-Command powershell.exe -ErrorAction Stop
