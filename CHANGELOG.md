@@ -2,6 +2,19 @@
 
 All notable changes for FeatherAgent are documented here.
 
+## v0.3.0 — The Cross-Platform Update (pre-release)
+
+### Added
+- Native Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64 distributions, packaging and platform-aware install paths.
+- Windows user-local ZIP install/uninstall scripts with user PATH configuration; optional DDGS provisioning.
+- Native ConPTY foreground terminal support on Windows and native process/terminal handling across targets.
+
+### Verification and support limits
+- Native CI passed on all four targets, including full Go tests and platform package verification.
+- Linux AMD64 is supported; Windows AMD64 is beta. Manual beta testing confirmed application launch only; comprehensive manual testing was not completed.
+- macOS AMD64 and ARM64 are experimental; manual macOS testing was unavailable. Automated CI is not manual interactive qualification.
+- See `RELEASE_NOTES_v0.3.0.md` and `CROSS_PLATFORM.md`.
+
 ## v0.2.0 (pre-alpha) — Subagent and TUI refinements
 
 ### Added

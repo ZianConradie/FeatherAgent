@@ -100,7 +100,8 @@ jobs:
           $userPath = [Environment]::GetEnvironmentVariable('Path','User')
           & ./packaging/windows/build.ps1 -OutputDir $out
           if ($LASTEXITCODE -ne 0) { throw 'Windows package build failed' }
-          # Test only the exact files that will be uploaded as the artifact.
+          # Test exactly the package layout uploaded to Actions/release assets:
+          # app ZIP, checksum, and extracted folder containing install scripts.
           $artifactDir = Join-Path $env:RUNNER_TEMP 'Final Windows Artifact'
           New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
           Copy-Item (Join-Path $out 'FeatherAgent-windows-amd64.zip') $artifactDir
@@ -129,8 +130,11 @@ jobs:
           $sentinelPath = if ($originalUserPath) { "$originalUserPath;$existingPathEntry" } else { $existingPathEntry }
           [Environment]::SetEnvironmentVariable('Path',$sentinelPath,'User')
           try {
-            & (Join-Path $artifactPackage 'install.ps1') -Archive $artifactZip -InstallDir $install
-            if ($LASTEXITCODE -ne 0) { throw 'Artifact installer failed' }
+            # Install as users do: invoke the script from its extracted package
+            # folder and let it locate the adjacent app ZIP automatically.
+            Push-Location $artifactPackage
+            try { & .\install.ps1 -InstallDir $install } finally { Pop-Location }
+            if ($LASTEXITCODE -ne 0) { throw 'Extracted-package installer failed' }
             $installedUserPath = [Environment]::GetEnvironmentVariable('Path','User')
             $pathEntries = @($installedUserPath -split ';')
             if ($pathEntries -notcontains $existingPathEntry) { throw 'Installer dropped pre-existing user PATH entry' }
