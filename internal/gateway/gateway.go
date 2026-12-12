@@ -48,6 +48,7 @@ type entry struct {
 	session            *sessions.Runtime
 	active             *turn
 	steering           chan string
+	queue              *pendingMessageQueue
 	sequence           uint64
 	replay             eventRing
 	subscribers        map[uint64]*subscriber
@@ -176,7 +177,7 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 			return nil, err
 		}
 	}
-	e := &entry{session: wrapped, steering: make(chan string, 32), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...), pending: make(map[string]*pendingInteraction), interactionHistory: make(map[string]Interaction), subagentCancels: make(map[string]context.CancelFunc), providerHealth: make(map[string]ProviderHealth)}
+	e := &entry{session: wrapped, steering: make(chan string, 32), queue: newPendingMessageQueue(), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...), pending: make(map[string]*pendingInteraction), interactionHistory: make(map[string]Interaction), subagentCancels: make(map[string]context.CancelFunc), providerHealth: make(map[string]ProviderHealth)}
 	g.sessions[meta.ID] = e
 	if subs != nil {
 		g.attachSubagents(e, subs)
@@ -433,29 +434,50 @@ func (g *Gateway) Shutdown() error {
 // LoadConfig validates global and project configuration for a session directory.
 func LoadConfig(workDir string) (config.Config, error) { return config.Load(workDir) }
 
-// Queue submits steering for the next provider round of the active session turn.
+// Queue accepts a user message into this session's independent FIFO.
+// Accepted messages remain queued; scheduling is intentionally handled separately.
 func (g *Gateway) Queue(id, input string) error {
 	g.mu.Lock()
 	e := g.sessions[id]
 	closed := g.closed
-	g.mu.Unlock()
 	if closed {
+		g.mu.Unlock()
 		return ErrClosed
 	}
 	if e == nil {
+		g.mu.Unlock()
 		return ErrNotFound
 	}
 	e.mu.Lock()
+	g.mu.Unlock()
 	defer e.mu.Unlock()
-	if e.active == nil {
-		return ErrBusy
+	if e.closing || e.closed {
+		return ErrClosed
 	}
-	select {
-	case e.steering <- input:
-		return nil
-	default:
-		return errors.New("session steering queue is full")
+	e.queue.Enqueue(input)
+	return nil
+}
+
+// PendingMessages returns a detached FIFO snapshot for inspection.
+func (g *Gateway) PendingMessages(id string) ([]PendingMessage, error) {
+	g.mu.Lock()
+	e := g.sessions[id]
+	closed := g.closed
+	if closed {
+		g.mu.Unlock()
+		return nil, ErrClosed
 	}
+	if e == nil {
+		g.mu.Unlock()
+		return nil, ErrNotFound
+	}
+	e.mu.Lock()
+	g.mu.Unlock()
+	defer e.mu.Unlock()
+	if e.closing || e.closed {
+		return nil, ErrClosed
+	}
+	return e.queue.Snapshot(), nil
 }
 
 // Subscribe atomically establishes snapshot/replay and an incremental stream. If

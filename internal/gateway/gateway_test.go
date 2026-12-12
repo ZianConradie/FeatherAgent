@@ -662,8 +662,12 @@ func TestQueueAndSteerRemainDistinct(t *testing.T) {
 	e.active.cancel()
 	e.mu.Unlock()
 	_ = await(t, h)
-	if err = g.Queue(s.Session.ID, "outside turn"); !errors.Is(err, ErrBusy) {
+	if err = g.Queue(s.Session.ID, "outside turn"); err != nil {
 		t.Fatalf("queue outside active turn=%v", err)
+	}
+	queued, err := g.PendingMessages(s.Session.ID)
+	if err != nil || len(queued) != 1 || queued[0].Text != "outside turn" {
+		t.Fatalf("queued snapshot=%+v err=%v", queued, err)
 	}
 	if err = g.Steer(s.Session.ID, "outside turn"); !errors.Is(err, ErrBusy) {
 		t.Fatalf("steer outside active turn=%v", err)
@@ -750,5 +754,123 @@ func TestSideQuestionCancellation(t *testing.T) {
 	cancel()
 	if _, err = g.SideQuestion(ctx, s.Session.ID, "question"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("error=%v", err)
+	}
+}
+
+func TestGatewayQueueSessionIsolation(t *testing.T) {
+	g, dir := testGateway(t)
+	a, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Queue(a.Session.ID, "same"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Queue(a.Session.ID, "same"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Queue(b.Session.ID, "other"); err != nil {
+		t.Fatal(err)
+	}
+	qa, err := g.PendingMessages(a.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qb, err := g.PendingMessages(b.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(qa) != 2 || len(qb) != 1 {
+		t.Fatalf("queue lengths: a=%d b=%d", len(qa), len(qb))
+	}
+	if qa[0].ID == qa[1].ID || qa[0].ID == qb[0].ID || qa[0].Text != qa[1].Text {
+		t.Fatalf("message identity/isolation incorrect: %+v %+v", qa, qb)
+	}
+}
+
+func TestGatewayQueueConcurrentSubmissions(t *testing.T) {
+	g, dir := testGateway(t)
+	sess, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 64
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if err := g.Queue(sess.Session.ID, "payload"); err != nil {
+				t.Errorf("Queue: %v", err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	messages, err := g.PendingMessages(sess.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != n {
+		t.Fatalf("got %d accepted messages, want %d", len(messages), n)
+	}
+	seen := make(map[string]bool, n)
+	for i, m := range messages {
+		if seen[m.ID] {
+			t.Fatalf("duplicate ID %q", m.ID)
+		}
+		seen[m.ID] = true
+		if m.Accepted != uint64(i+1) {
+			t.Fatalf("message order %d has acceptance %d", i, m.Accepted)
+		}
+	}
+}
+
+func TestGatewayQueueRemainsPendingAfterTurnCompletion(t *testing.T) {
+	g, dir := testGateway(t)
+	sess, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Queue is deliberately independent of active turns and does not execute.
+	if err := g.Queue(sess.Session.ID, "follow-up"); err != nil {
+		t.Fatal(err)
+	}
+	h, err := g.Start(context.Background(), sess.Session.ID, "current", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := await(t, h); result.Err != nil {
+		t.Fatalf("current turn failed: %v", result.Err)
+	}
+	pending, err := g.PendingMessages(sess.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].Text != "follow-up" {
+		t.Fatalf("queued follow-up lost or executed: %+v", pending)
+	}
+}
+
+func TestGatewayQueueRejectsSessionClosure(t *testing.T) {
+	g, dir := testGateway(t)
+	sess, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.CloseSession(sess.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Queue(sess.Session.ID, "after close"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Queue after close error=%v, want ErrNotFound", err)
+	}
+	if _, err := g.PendingMessages(sess.Session.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("snapshot after close error=%v, want ErrNotFound", err)
 	}
 }
