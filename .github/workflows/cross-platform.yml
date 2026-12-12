@@ -136,7 +136,7 @@ jobs:
             if ($pathEntries -notcontains $existingPathEntry) { throw 'Installer dropped pre-existing user PATH entry' }
             if ($pathEntries -notcontains $install) { throw 'Installer did not add exact install directory to user PATH' }
             if ($installedUserPath -match '"|\s+$|;;') { throw 'Installer introduced quoting, trailing whitespace, or empty PATH entries' }
-            $expectedEntries = @($sentinelPath -split ';') + $install
+            $expectedEntries = @($sentinelPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) + $install
             if (($pathEntries -join ';') -ne ($expectedEntries -join ';')) { throw 'Installer changed or reordered existing user PATH entries' }
             $savedUserPath = $installedUserPath
             foreach ($engine in @(@{Name='Windows PowerShell 5.1'; Path=$windowsPowerShell.Source}, @{Name='PowerShell 7'; Path=$powerShellCore.Source})) {
