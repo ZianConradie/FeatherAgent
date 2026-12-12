@@ -176,6 +176,8 @@ EOF
 
 # Tarball + checksum.
 dist_name="featheragent-arch-x86_64"
+# Distribution must not carry the developer host virtual environment.
+rm -rf "$out/share/ddgs/.venv"
 tar -C "$here/dist" -czf "$here/dist/$dist_name.tar.gz" featheragent
 (cd "$here/dist" && sha256sum "$dist_name.tar.gz" >"$dist_name.tar.gz.sha256")
 

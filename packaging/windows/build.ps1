@@ -18,6 +18,7 @@ try {
   if ($null -eq $oldGoos) { Remove-Item Env:GOOS -ErrorAction SilentlyContinue } else { $env:GOOS=$oldGoos }
   if ($null -eq $oldGoarch) { Remove-Item Env:GOARCH -ErrorAction SilentlyContinue } else { $env:GOARCH=$oldGoarch }
 }
+Copy-Item (Join-Path $root 'internal/skills/bundled/featheragent/SKILL.md') (Join-Path $payload 'FeatherAgent-SKILL.md')
 Copy-Item (Join-Path $root 'integrations/rtk/target/release/feather-rtk.exe') (Join-Path $payload 'feather-rtk.exe')
 New-Item -ItemType Directory -Path (Join-Path $payload 'integrations/ddgs') -Force | Out-Null
 Copy-Item (Join-Path $root 'integrations/ddgs/ddgs_bridge.py') (Join-Path $payload 'integrations/ddgs/')

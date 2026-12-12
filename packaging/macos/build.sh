@@ -16,6 +16,7 @@ mkdir -p "$stage/bin" "$stage/share/ddgs"
   cd "$root"
   test "$(go env GOOS)/$(go env GOARCH)" = "darwin/$label" || { echo "Native Go toolchain target mismatch" >&2; exit 1; }
   go build -trimpath -ldflags='-s -w' -o "$stage/bin/featheragent" ./cmd/featheragent
+  cp internal/skills/bundled/featheragent/SKILL.md "$stage/FeatherAgent-SKILL.md"
   cargo build --manifest-path integrations/rtk/Cargo.toml --release --locked --bin feather-rtk
 )
 cp "$root/integrations/rtk/target/release/feather-rtk" "$stage/bin/feather-rtk"

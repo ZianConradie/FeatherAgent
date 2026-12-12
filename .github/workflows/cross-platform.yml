@@ -133,12 +133,22 @@ jobs:
           unzip -q "$archive" -d "$out/extracted"
           pkg="$out/extracted/FeatherAgent"
           test -x "$pkg/bin/featheragent" && test -x "$pkg/bin/feather-rtk"
-          test -f "$pkg/share/ddgs/setup.sh"
+          test -f "$pkg/share/ddgs/setup.sh" && test -f "$pkg/FeatherAgent-SKILL.md"
+          file "$pkg/bin/featheragent" "$pkg/bin/feather-rtk"
+          ! find "$pkg" \( -name credentials.json -o -name .venv -o -name .git \) -print | grep .
+          file "$pkg/bin/featheragent" "$pkg/bin/feather-rtk"
+          strings "$pkg/bin/featheragent" | grep -q "FeatherAgent"
+          test -f "$pkg/FeatherAgent-SKILL.md"
+          ! find "$pkg" \( -name credentials.json -o -name .venv -o -name .git \) -print | grep .
           FEATHERAGENT_PREFIX="$prefix" bash "$pkg/install.sh"
           test -x "$prefix/bin/featheragent"
           user="$RUNNER_TEMP/Feather Agent User Data"
           mkdir -p "$user"
           FEATHERAGENT_CONFIG_HOME="$user" "$prefix/bin/featheragent" -h
+          printf 'mac package input\n%.0s' {1..100} | "$prefix/lib/featheragent/bin/feather-rtk" pipe -f go-test > "$RUNNER_TEMP/rtk-output"
+          test -s "$RUNNER_TEMP/rtk-output"
+          printf 'native package smoke line\n%.0s' {1..100} | "$prefix/lib/featheragent/bin/feather-rtk" pipe -f go-test > "$RUNNER_TEMP/rtk-output"
+          test -s "$RUNNER_TEMP/rtk-output"
           printf keep > "$prefix/lib/featheragent/credentials.json"
           printf keep-session > "$prefix/lib/featheragent/sessions"
           FEATHERAGENT_PREFIX="$prefix" bash "$pkg/install.sh"
@@ -157,6 +167,7 @@ jobs:
           grep -q 'featheragent/bin/feather-rtk' "$RUNNER_TEMP/linux-files.txt"
           ! grep -Eiq 'credentials|/\.git/|/\.venv/' "$RUNNER_TEMP/linux-files.txt"
           (cd "$RUNNER_TEMP/package-out" && sha256sum -c featheragent-linux-amd64.tar.gz.sha256)
+          packaging/linux/smoke-test.sh "$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz"
       - name: Build Windows archive and checksum
         if: ${{ matrix.goos == 'windows' }}
         shell: pwsh
