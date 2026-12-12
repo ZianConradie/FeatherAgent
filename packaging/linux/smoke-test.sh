@@ -18,7 +18,7 @@ cd "$work"
 bash "$pkg/install.sh"
 "$FEATHERAGENT_PREFIX/bin/featheragent" -h
 # Run a real RTK compression invocation independent of the source checkout.
-printf 'package smoke line\n%.0s' {1..100} | "$FEATHERAGENT_PREFIX/bin/feather-rtk" pipe -f go-test > "$work/rtk-output"
+printf 'package smoke line\n%.0s' {1..100} | "$FEATHERAGENT_PREFIX/lib/featheragent/bin/feather-rtk" pipe -f go-test > "$work/rtk-output"
 test -s "$work/rtk-output"
 printf preserve > "$FEATHERAGENT_PREFIX/lib/featheragent/credentials.json"
 printf session > "$FEATHERAGENT_PREFIX/lib/featheragent/sessions"
