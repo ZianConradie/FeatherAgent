@@ -339,6 +339,9 @@ func TestRepeatedIdenticalToolCallsStopBeforeFourthExecution(t *testing.T) {
 		{{ToolCall: call()}, {Finish: true}},
 		{{ToolCall: call()}, {Finish: true}},
 		{{ToolCall: call()}, {Finish: true}},
+		{{ToolCall: call()}, {Finish: true}},
+		{{ToolCall: call()}, {Finish: true}},
+		{{ToolCall: call()}, {Finish: true}},
 	}}
 	registry, err := NewRegistry(testTool{"again", &order})
 	if err != nil {
@@ -346,7 +349,7 @@ func TestRepeatedIdenticalToolCallsStopBeforeFourthExecution(t *testing.T) {
 	}
 	runtime := &Runtime{Provider: provider, Registry: registry}
 	events, result := collect(t, runtime, "loop")
-	if result.Err == nil || !strings.Contains(result.Err.Error(), "repeated identical tool call") {
+	if result.Err == nil || !strings.Contains(result.Err.Error(), "repeated tool-call recovery limit") {
 		t.Fatalf("result = %+v", result)
 	}
 	if !reflect.DeepEqual(order, []string{"again", "again", "again"}) {
@@ -358,6 +361,39 @@ func TestRepeatedIdenticalToolCallsStopBeforeFourthExecution(t *testing.T) {
 	}
 	if !detected {
 		t.Fatal("repeated-call detection was not visible")
+	}
+}
+
+func TestRepeatedCallRecoveryAllowsAlternativeTool(t *testing.T) {
+	order := []string{}
+	repeated := func(id string) *ToolCall {
+		return &ToolCall{ID: id, Name: "again", Arguments: json.RawMessage(`{"x":1}`)}
+	}
+	alt := &ToolCall{ID: "alt", Name: "different", Arguments: json.RawMessage(`{}`)}
+	provider := &sequenceProvider{steps: [][]StreamEvent{
+		{{ToolCall: repeated("1")}, {Finish: true}}, {{ToolCall: repeated("2")}, {Finish: true}},
+		{{ToolCall: repeated("3")}, {Finish: true}}, {{ToolCall: repeated("4")}, {Finish: true}},
+		{{ToolCall: alt}, {Finish: true}}, {{TextDelta: "recovered"}, {Finish: true}},
+	}}
+	registry, err := NewRegistry(testTool{"again", &order}, testTool{"different", &order})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, result := collect(t, &Runtime{Provider: provider, Registry: registry}, "recover")
+	if result.Err != nil || result.Text != "recovered" {
+		t.Fatalf("result=%+v", result)
+	}
+	if !reflect.DeepEqual(order, []string{"again", "again", "again", "different"}) {
+		t.Fatalf("executions=%v", order)
+	}
+	var rejected bool
+	for _, event := range events {
+		if event.Type == EventToolFailed && event.ToolName == "again" && strings.Contains(event.Err.Error(), "different approach") {
+			rejected = true
+		}
+	}
+	if !rejected {
+		t.Fatal("repeated call was not returned as a useful tool error")
 	}
 }
 
