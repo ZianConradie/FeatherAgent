@@ -688,7 +688,7 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		m.status = "no assistant message to copy"
 		return nil
 	case text == "/help":
-		m.overlay = "Commands: /new · /sessions · /model · /providers · /settings · /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /mcp · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
+		m.overlay = "Commands: /new · /sessions · /model · /providers · /settings · /clear · /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /mcp · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
 	case text == "/new":
 		m.startNewSession()
 	case text == "/sessions":
@@ -699,6 +699,9 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		m.openProvidersOverlay()
 	case text == "/settings":
 		m.openSettingsOverlay()
+	case text == "/clear":
+		removed := m.clearPanes()
+		m.status = fmt.Sprintf("cleared %d pane(s)", removed)
 	case strings.HasPrefix(text, "/permissions"):
 		m.handlePermissions(strings.TrimSpace(strings.TrimPrefix(text, "/permissions")))
 	case text == "/quit":
@@ -896,6 +899,28 @@ func (m *Model) clearCompletedPanes() {
 			}
 		}
 	}
+}
+
+func (m *Model) clearPanes() int {
+	if m.panes == nil {
+		return 0
+	}
+	removed := m.panes.ClearCompleted()
+	for call, pane := range m.callPanes {
+		for _, id := range removed {
+			if pane == id {
+				delete(m.callPanes, call)
+				break
+			}
+		}
+	}
+	if m.panes.Panes[m.focus] == nil {
+		m.focus = ChatPaneID
+	}
+	if m.inputSel != nil {
+		m.inputSel = nil
+	}
+	return len(removed)
 }
 
 func (m *Model) askSideQuestion(question string) tea.Cmd {
