@@ -134,14 +134,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if input == "" && !*tuiMode {
 			return errors.New("provide a prompt when resuming a session")
 		}
-		previousDir, err := os.Getwd()
-		if err != nil {
-			return err
-		}
-		if err := os.Chdir(session.Metadata.WorkingDir); err != nil {
-			return fmt.Errorf("restore session working directory: %w", err)
-		}
-		defer os.Chdir(previousDir)
+
 		tracker.SetSession(*resumeID)
 		runtime, skillManager, clarifications, subagentManager, err := runtimebuild.Build(session.Metadata.WorkingDir, *resumeID, *live, *tuiMode, store, tracker, counter)
 		if err != nil {

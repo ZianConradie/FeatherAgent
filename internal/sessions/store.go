@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
@@ -49,7 +50,17 @@ type Session struct {
 	Records  []Record
 }
 
-type Store struct{ Root string }
+type Store struct {
+	Root string
+	mu   sync.Mutex
+}
+
+var storeLocks sync.Map
+
+func (s *Store) lock() *sync.Mutex {
+	v, _ := storeLocks.LoadOrStore(filepath.Clean(s.Root), &sync.Mutex{})
+	return v.(*sync.Mutex)
+}
 
 func NewStore(root string) *Store { return &Store{Root: root} }
 
@@ -62,6 +73,9 @@ func DefaultStore() (*Store, error) {
 }
 
 func (s *Store) Create(workingDir string) (Metadata, error) {
+	lock := s.lock()
+	lock.Lock()
+	defer lock.Unlock()
 	resolved, err := filepath.Abs(workingDir)
 	if err != nil {
 		return Metadata{}, err
@@ -105,6 +119,9 @@ func (s *Store) Create(workingDir string) (Metadata, error) {
 }
 
 func (s *Store) Append(id string, record Record) error {
+	lock := s.lock()
+	lock.Lock()
+	defer lock.Unlock()
 	if !validID(id) {
 		return fmt.Errorf("invalid session id %q", id)
 	}
@@ -182,6 +199,9 @@ func recoverTail(file *os.File) (int64, error) {
 }
 
 func (s *Store) Load(id string) (Session, error) {
+	lock := s.lock()
+	lock.Lock()
+	defer lock.Unlock()
 	if !validID(id) {
 		return Session{}, fmt.Errorf("invalid session id %q", id)
 	}
@@ -234,6 +254,9 @@ func (s *Store) Load(id string) (Session, error) {
 }
 
 func (s *Store) List() ([]Metadata, error) {
+	lock := s.lock()
+	lock.Lock()
+	defer lock.Unlock()
 	entries, err := os.ReadDir(s.Root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil

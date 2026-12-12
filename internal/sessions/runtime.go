@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
@@ -22,7 +23,8 @@ type Runtime struct {
 	// Subagents is a *subagents.Manager when orchestration is configured. It is
 	// intentionally an interface here to keep session persistence independent
 	// of the orchestration package.
-	Subagents any
+	Subagents   any
+	persistence sync.Mutex
 }
 
 func Resume(store *Store, id string, runtime agent.Runtime) (*Runtime, error) {
@@ -79,7 +81,7 @@ func (r *Runtime) Compact(ctx context.Context) (agent.CompactionResult, error) {
 		return agent.CompactionResult{}, err
 	}
 	if result.Removed > 0 {
-		if err := r.Store.Append(r.Session.ID, Record{Type: "compaction", Content: result.Summary, Context: result.Context}); err != nil {
+		if err := r.appendRecord(Record{Type: "compaction", Content: result.Summary, Context: result.Context}); err != nil {
 			return agent.CompactionResult{}, err
 		}
 		if r.Agent.InvalidateContext != nil {
@@ -111,7 +113,7 @@ func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-
 		runtime := r.Agent
 		runtime.History = saved.Messages
 		if input != "" {
-			if err := r.Store.Append(r.Session.ID, Record{Type: "user_message", Content: input}); err != nil {
+			if err := r.appendRecord(Record{Type: "user_message", Content: input}); err != nil {
 				r.finish(out, results, "", fmt.Errorf("persist user message: %w", err))
 				return
 			}
@@ -139,7 +141,7 @@ func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-
 				duration = 0
 			}
 			if persistErr == nil {
-				persistErr = r.Store.Append(r.Session.ID, Record{Type: "reasoning_block", Content: activeThought, Duration: duration})
+				persistErr = r.appendRecord(Record{Type: "reasoning_block", Content: activeThought, Duration: duration})
 			}
 			activeThought = ""
 			activeThoughtStarted = time.Time{}
@@ -182,7 +184,7 @@ func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-
 			results <- got
 			return
 		}
-		if err := r.Store.Append(r.Session.ID, Record{Type: "turn_completed"}); err != nil {
+		if err := r.appendRecord(Record{Type: "turn_completed"}); err != nil {
 			got.Err = fmt.Errorf("persist turn completion: %w", err)
 		}
 		results <- got
@@ -247,7 +249,7 @@ func (r *Runtime) persist(event agent.Event) error {
 	default:
 		return nil
 	}
-	return r.Store.Append(r.Session.ID, record)
+	return r.appendRecord(record)
 }
 
 func (r *Runtime) finish(out chan<- agent.Event, results chan<- agent.Result, text string, err error) {
@@ -263,4 +265,10 @@ func errorString(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+func (r *Runtime) appendRecord(record Record) error {
+	r.persistence.Lock()
+	defer r.persistence.Unlock()
+	return r.Store.Append(r.Session.ID, record)
 }
