@@ -24,16 +24,24 @@ These are preliminary measurements, not guaranteed savings
 or equivalent billing comparisons.
 
 
-> **Current release: v0.3.0.** Linux AMD64 is supported. Windows AMD64 is beta; manual beta testing confirmed launch, but comprehensive interactive qualification was not completed. macOS AMD64 and ARM64 are experimental; manual macOS testing is unavailable. Native CI exercises builds, package/install paths and full Go suites on all four targets, but does not establish complete interactive platform qualification. See [release notes](RELEASE_NOTES_v0.3.0.md) and [platform installation instructions](BETA_TESTING.md).
+> **Current release: v0.3.1 — The Reliability Update.** Linux AMD64 is supported. Windows AMD64 is beta; manual beta testing confirmed launch, but comprehensive interactive qualification was not completed. macOS AMD64 and ARM64 are experimental; manual macOS testing is unavailable. Native CI exercises builds, package/install paths and full Go suites on all four targets, but does not establish complete interactive platform qualification. See [release notes](RELEASE_NOTES_v0.3.1.md) and [platform installation instructions](BETA_TESTING.md).
 
-## v0.3.0 platform support
+## v0.3.1 platform support
 
 - **Linux AMD64 — supported.** Native build/package and full Go suite passed.
 - **Windows AMD64 — beta.** Native CI and extracted-package installer checks passed. Manual beta testing confirmed that the application launches; comprehensive manual testing was not completed.
 - **macOS AMD64 — experimental.** Native CI/build checks passed; manual testing unavailable.
 - **macOS ARM64 — experimental.** Native CI/build checks passed; manual testing unavailable.
 
-Automated native verification is not equivalent to manual interactive qualification. See [installation instructions](BETA_TESTING.md), [release notes](RELEASE_NOTES_v0.3.0.md) and [cross-platform qualification evidence](CROSS_PLATFORM.md).
+Automated native verification is not equivalent to manual interactive qualification. See [installation instructions](BETA_TESTING.md), [release notes](RELEASE_NOTES_v0.3.1.md) and [cross-platform qualification evidence](CROSS_PLATFORM.md).
+
+### Reliability updates in v0.3.1
+
+- Pane retention timers begin only after tool execution finishes, giving users the full configured duration to inspect output.
+- Interrupted provider streams recover automatically without duplicating completed tool calls; repeated identical calls use bounded recovery instead of immediately terminating the turn.
+- Pane capacity accounts for persistent panes and queued tools, preserving running tools and resuming queued work when space is available.
+- `/usage` is scrollable and constrained to terminal dimensions, including during resize.
+- Additional context-compaction regression coverage was added; no compaction defect was confirmed.
 
 
 ## Installation (Arch Linux x86-64)

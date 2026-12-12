@@ -109,6 +109,10 @@ func (m *PaneManager) Add(p Pane) (layout.ID, bool) {
 	if p.Scroll == 0 {
 		p.Scroll = -1
 	}
+	// Running work has no retention start time; completion starts the clock.
+	if p.Status == PaneRunning {
+		p.VisibleAt = time.Time{}
+	}
 	limit := m.capacityLimit()
 	if m.capacityCount() >= limit {
 		if !m.evictOldest() {
@@ -119,7 +123,11 @@ func (m *PaneManager) Add(p Pane) (layout.ID, bool) {
 	if err := m.Tree.AddWithPriority(p.ID, ChatPaneID, m.Width, m.Height, panePriority(p)); err != nil {
 		return "", false
 	}
-	p.VisibleAt = m.now()
+	if p.Status != PaneRunning {
+		p.VisibleAt = m.now()
+	} else {
+		p.VisibleAt = time.Time{}
+	}
 	m.Panes[p.ID] = &p
 	return p.ID, false
 }
@@ -132,42 +140,24 @@ func (m *PaneManager) AddPersistent(p Pane) layout.ID {
 		p.ID = layout.ID(fmt.Sprintf("persistent-%d", m.now().UnixNano()))
 	}
 	if existing := m.Panes[p.ID]; existing != nil {
-		p.CreatedAt = existing.CreatedAt
-		p.VisibleAt = existing.VisibleAt
-		p.Scroll = existing.Scroll
-		p.ScrollX = existing.ScrollX
+		p.CreatedAt, p.VisibleAt, p.Scroll, p.ScrollX = existing.CreatedAt, existing.VisibleAt, existing.Scroll, existing.ScrollX
 		m.Panes[p.ID] = &p
 		return p.ID
 	}
-	if _, exists := m.Panes[p.ID]; !exists && m.capacityCount() >= m.capacityLimit() {
-		if m.evictOldest() {
-			m.drainQueue()
-			if m.capacityCount() >= m.capacityLimit() { // queued work filled the freed slot
-				for i := range m.PendingPersistent {
-					if m.PendingPersistent[i].ID == p.ID {
-						m.PendingPersistent[i] = p
-						return p.ID
-					}
-				}
-				m.PendingPersistent = append(m.PendingPersistent, p)
-				return p.ID
-			}
-		} else {
-			for i := range m.PendingPersistent {
-				if m.PendingPersistent[i].ID == p.ID {
-					m.PendingPersistent[i] = p
-					return p.ID
-				}
-			}
-			m.PendingPersistent = append(m.PendingPersistent, p)
+	for i := range m.PendingPersistent {
+		if m.PendingPersistent[i].ID == p.ID {
+			m.PendingPersistent[i] = p
 			return p.ID
 		}
+	}
+	if m.capacityCount() >= m.capacityLimit() && !m.evictOldest() {
+		m.PendingPersistent = append(m.PendingPersistent, p)
+		return p.ID
 	}
 	if err := m.Tree.Add(p.ID, ChatPaneID, m.Width, m.Height); err != nil {
 		return ""
 	}
-	p.VisibleAt = m.now()
-	p.CreatedAt = p.VisibleAt
+	p.VisibleAt, p.CreatedAt = m.now(), m.now()
 	m.Panes[p.ID] = &p
 	return p.ID
 }
@@ -202,6 +192,7 @@ func (m *PaneManager) Complete(id layout.ID, content string, failed bool, exitCo
 	}
 	p.ExitCode = exitCode
 	p.UpdatedAt = m.now()
+	p.VisibleAt = m.now()
 	p.Status = PaneCompleted
 	if failed {
 		p.Status = PaneFailed
@@ -236,6 +227,7 @@ func (m *PaneManager) FailRunning(reason string) []layout.ID {
 		}
 		pane.Status = PaneFailed
 		pane.UpdatedAt = m.now()
+		pane.VisibleAt = m.now()
 		if strings.TrimSpace(pane.Content) == "" {
 			pane.Content = reason
 		} else {
@@ -250,6 +242,7 @@ func (m *PaneManager) FailRunning(reason string) []layout.ID {
 		}
 		pane.Status = PaneFailed
 		pane.UpdatedAt = m.now()
+		pane.VisibleAt = m.now()
 		if strings.TrimSpace(pane.Content) == "" {
 			pane.Content = reason
 		} else {

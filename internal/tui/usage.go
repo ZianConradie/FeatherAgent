@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/usage"
 )
 
@@ -35,6 +36,44 @@ func usageOverlay(tracker *usage.Tracker, sessionID string, contextTokens, conte
 	return strings.TrimRight(out.String(), "\n")
 }
 
+// usageVisibleRows reserves a row for the title and close instructions, plus
+// overlay borders. For tiny terminals favor keeping the controls visible.
+func (m *Model) usageVisibleRows() int { return max(1, m.height-5) }
+
+func (m *Model) renderUsageOverlay() {
+	if len(m.usageLines) == 0 {
+		return
+	}
+	rows := m.usageVisibleRows()
+	maxOffset := max(0, len(m.usageLines)-rows)
+	m.usageScroll = max(0, min(m.usageScroll, maxOffset))
+	width := max(1, m.width-8)
+	end := min(len(m.usageLines), m.usageScroll+rows)
+	lines := make([]string, 0, end-m.usageScroll)
+	for _, line := range m.usageLines[m.usageScroll:end] {
+		lines = append(lines, ansi.Truncate(line, width, "…"))
+	}
+	m.overlay = strings.Join(lines, "\n")
+}
+
+func (m *Model) handleUsageKey(key string) {
+	switch key {
+	case "up":
+		m.usageScroll--
+	case "down":
+		m.usageScroll++
+	case "pgup":
+		m.usageScroll -= m.usageVisibleRows()
+	case "pgdown":
+		m.usageScroll += m.usageVisibleRows()
+	case "home":
+		m.usageScroll = 0
+	case "end":
+		m.usageScroll = len(m.usageLines)
+	}
+	m.renderUsageOverlay()
+}
+
 func writeScope(out *strings.Builder, name string, totals usage.Totals) {
 	fmt.Fprintf(out, "%s\n", name)
 	fmt.Fprintf(out, "  input %s · output %s · total %s · calls %d (%d reported, %d estimated)\n", formatTokens(totals.InputTokens), formatTokens(totals.OutputTokens), formatTokens(totals.TotalTokens), totals.Calls, totals.ReportedCalls, totals.EstimatedCalls)
@@ -57,8 +96,7 @@ func writeScope(out *strings.Builder, name string, totals usage.Totals) {
 	} else {
 		fmt.Fprintf(out, "  cost unknown (%d unpriced calls, known subtotal $%.4f)\n", totals.CostUnknownCalls, totals.CostUSD)
 	}
-	fmt.Fprintf(out, "  prompt %s · tools %s · history %s · tool results %s · overhead %s\n",
-		formatTokens(totals.PromptTokens), formatTokens(totals.ToolTokens), formatTokens(totals.HistoryTokens), formatTokens(totals.ToolResultTokens), formatTokens(totals.OverheadTokens))
+	fmt.Fprintf(out, "  prompt %s · tools %s · history %s · tool results %s · overhead %s\n", formatTokens(totals.PromptTokens), formatTokens(totals.ToolTokens), formatTokens(totals.HistoryTokens), formatTokens(totals.ToolResultTokens), formatTokens(totals.OverheadTokens))
 	fmt.Fprintf(out, "  RTK saved %s tokens\n", formatTokens(totals.RTKSavedTokens))
 	if len(totals.InternalCalls) > 0 {
 		var names []string
@@ -79,8 +117,8 @@ func writeScope(out *strings.Builder, name string, totals usage.Totals) {
 		}
 		sort.Strings(agents)
 		for _, agent := range agents {
-			usage := totals.Subagents[agent]
-			fmt.Fprintf(out, "  subagent %s: %s total (%d calls)\n", agent, formatTokens(usage.TotalTokens), usage.Calls)
+			u := totals.Subagents[agent]
+			fmt.Fprintf(out, "  subagent %s: %s total (%d calls)\n", agent, formatTokens(u.TotalTokens), u.Calls)
 		}
 	}
 	if len(totals.Models) > 0 {
@@ -105,4 +143,32 @@ func formatTokens(value int64) string {
 		return fmt.Sprintf("%d", value)
 	}
 	return fmt.Sprintf("%.1fk", float64(value)/1000)
+}
+
+// renderBoundedOverlay keeps the header/footer visible even when the terminal
+// is too small to draw a border around the full overlay.
+func renderBoundedOverlay(width, height int, content string) string {
+	width, height = max(1, width), max(1, height)
+	rows := make([]string, 0, height)
+	if height == 1 {
+		return ansi.Truncate("Usage", width, "…")
+	}
+	rows = append(rows, ansi.Truncate("Usage", width, "…"))
+	for _, line := range strings.Split(content, "\n") {
+		if len(rows) >= height-1 {
+			break
+		}
+		rows = append(rows, ansi.Truncate(line, width, "…"))
+	}
+	footer := "Esc"
+	if width >= 8 {
+		footer = "Esc close"
+	}
+	footer = ansi.Truncate(footer, width, "…")
+	if len(rows) < height {
+		rows = append(rows, footer)
+	} else {
+		rows[height-1] = footer
+	}
+	return strings.Join(rows, "\n")
 }

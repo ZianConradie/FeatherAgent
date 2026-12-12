@@ -2,6 +2,25 @@
 
 All notable changes for FeatherAgent are documented here.
 
+## v0.3.1 — The Reliability Update
+
+### Reliability
+- Pane retention timers now begin only after tool execution finishes, giving users the full configured duration to inspect output.
+- Automatically recover from interrupted provider streams without duplicating completed tool calls.
+- Bound recovery from repeated identical tool calls instead of immediately terminating the turn.
+- Enforce pane capacity consistently when persistent panes and queued tools interact; running tools are preserved and queued requests resume as capacity becomes available.
+- Make `/usage` scrollable and constrain it to terminal dimensions, including on resize.
+
+### Regression coverage
+- Added context-compaction coverage for long, tool-heavy histories and continuation. No compaction defect was confirmed.
+- Added deterministic pane-limit and usage-overlay regressions.
+
+### Platform support
+- Linux AMD64 — supported.
+- Windows AMD64 — beta.
+- macOS AMD64 and ARM64 — experimental.
+- See `RELEASE_NOTES_v0.3.1.md`; platform classifications are unchanged from v0.3.0.
+
 ## v0.3.0 — The Cross-Platform Update
 
 ### Added

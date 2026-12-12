@@ -123,6 +123,10 @@ func TestStatefulToolCallsStillStopWhenStateIsUnchanged(t *testing.T) {
 		{{ToolCall: call()}, {Finish: true}},
 		{{ToolCall: call()}, {Finish: true}},
 		{{ToolCall: call()}, {Finish: true}},
+		{{ToolCall: call()}, {Finish: true}},
+		{{ToolCall: call()}, {Finish: true}},
+		{{ToolCall: call()}, {Finish: true}},
+		{{TextDelta: "done"}, {Finish: true}},
 	}}
 	registry, err := agent.NewRegistry(statefulTool{name: "again", order: &order, identity: "unchanged"})
 	if err != nil {
@@ -135,7 +139,7 @@ func TestStatefulToolCallsStillStopWhenStateIsUnchanged(t *testing.T) {
 		got = append(got, event)
 	}
 	result := <-results
-	if result.Err == nil || !strings.Contains(result.Err.Error(), "repeated identical tool call") {
+	if result.Err == nil || !strings.Contains(result.Err.Error(), "repeated tool-call recovery limit") {
 		t.Fatalf("result = %+v", result)
 	}
 	if len(order) != 3 {
@@ -149,13 +153,14 @@ func TestAlternatingCallsWithoutProgressStop(t *testing.T) {
 		return &agent.ToolCall{ID: name, Name: name, Arguments: json.RawMessage(`{}`)}
 	}
 	var steps [][]agent.StreamEvent
-	for i := 0; i < 8; i++ {
+	for i := 0; i < 11; i++ {
 		name := "alpha"
 		if i%2 == 1 {
 			name = "beta"
 		}
 		steps = append(steps, []agent.StreamEvent{{ToolCall: mk(name)}, {Finish: true}})
 	}
+	steps = append(steps, []agent.StreamEvent{{TextDelta: "done"}, {Finish: true}})
 	registry, err := agent.NewRegistry(statefulTool{name: "alpha", order: &order, identity: "same"}, statefulTool{name: "beta", order: &order, identity: "same"})
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +169,7 @@ func TestAlternatingCallsWithoutProgressStop(t *testing.T) {
 	for range events {
 	}
 	result := <-results
-	if result.Err == nil || !strings.Contains(result.Err.Error(), "repeated identical tool call") {
+	if result.Err == nil || !strings.Contains(result.Err.Error(), "repeated tool-call recovery limit") {
 		t.Fatalf("result = %+v", result)
 	}
 	if len(order) != 6 {
@@ -234,9 +239,10 @@ func TestTerminalIdenticalCallWithoutProgressStops(t *testing.T) {
 		command = "Write-Output ok"
 	}
 	args, _ := json.Marshal(map[string]string{"command": command})
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 7; i++ {
 		steps = append(steps, toolStep(fmt.Sprintf("run-%d", i), "terminal", string(args)))
 	}
+	steps = append(steps, []agent.StreamEvent{{TextDelta: "done"}, {Finish: true}})
 	events, results := (&agent.Runtime{Provider: &scriptProvider{steps: steps}, Registry: registry}).Run(context.Background(), "loop")
 	completed := 0
 	for e := range events {
@@ -245,7 +251,7 @@ func TestTerminalIdenticalCallWithoutProgressStops(t *testing.T) {
 		}
 	}
 	result := <-results
-	if result.Err == nil || !strings.Contains(result.Err.Error(), "repeated identical tool call") || completed != 3 {
+	if result.Err == nil || !strings.Contains(result.Err.Error(), "repeated tool-call recovery limit") || completed != 3 {
 		t.Fatalf("result=%+v terminal completions=%d", result, completed)
 	}
 }

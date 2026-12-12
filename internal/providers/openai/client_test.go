@@ -133,6 +133,30 @@ func TestStreamSerializesToolHistoryAsOpenAIShape(t *testing.T) {
 	}
 }
 
+func TestInterruptedToolArgumentsAreNeverEmitted(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"partial","type":"function","function":{"name":"work","arguments":"{\"x\":"}}]},"finish_reason":null}]}`+"\n\n")
+	}))
+	defer server.Close()
+	client := &Client{Endpoint: server.URL, HTTP: server.Client()}
+	events, errs := client.Stream(context.Background(), agent.Request{})
+	for event := range events {
+		if event.ToolCall != nil {
+			t.Fatalf("partial tool call emitted: %+v", event.ToolCall)
+		}
+	}
+	var got error
+	for err := range errs {
+		if err != nil {
+			got = err
+		}
+	}
+	if got == nil {
+		t.Fatal("expected incomplete stream error")
+	}
+}
+
 func TestStreamParsesUsageDetailsAndMaxOutput(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any

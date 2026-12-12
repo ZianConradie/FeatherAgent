@@ -168,3 +168,47 @@ func TestPersistentPaneWaitsForCapacityAndKeepsLatestContent(t *testing.T) {
 		t.Fatalf("visible pane count %d", len(m.Panes))
 	}
 }
+
+func TestPersistentPaneUsesCapacityWithoutEvictingRunningTools(t *testing.T) {
+	m := NewPaneManager(160, 40)
+	m.Max = 4 // chat, persistent todo, and two running tools
+	now := time.Unix(10, 0)
+	m.Now = func() time.Time { return now }
+	m.AddPersistent(Pane{ID: "todo", Tool: "todo"})
+	m.Add(Pane{ID: "run-a", Tool: "terminal"})
+	m.Add(Pane{ID: "run-b", Tool: "terminal"})
+	if _, queued := m.Add(Pane{ID: "wait", Tool: "read_file"}); !queued {
+		t.Fatal("tool request was not queued")
+	}
+	if len(m.Panes) != 4 || !m.Panes["todo"].Persistent || m.Panes["run-a"].Status != PaneRunning || m.Panes["run-b"].Status != PaneRunning {
+		t.Fatalf("capacity/protection violated: panes=%v", m.Panes)
+	}
+	m.Complete("run-a", "done", false, nil)
+	if len(m.Panes) != 4 || m.Panes["wait"] == nil || m.Panes["run-a"] != nil || m.Panes["todo"] == nil {
+		t.Fatalf("queue did not resume by evicting completed pane only: panes=%v queue=%v", m.Panes, m.Queue)
+	}
+	if !m.Panes["wait"].VisibleAt.Equal(now) {
+		t.Fatal("queued pane retention clock did not start on display")
+	}
+}
+
+func TestConcurrentToolsNeverExceedPaneLimit(t *testing.T) {
+	m := NewPaneManager(160, 40)
+	m.Max = 8
+	m.AddPersistent(Pane{ID: "todo", Tool: "todo"})
+	for i := 0; i < 12; i++ {
+		m.Add(Pane{ID: layout.ID(fmt.Sprintf("concurrent-%d", i)), Tool: "terminal", Status: PaneRunning})
+		if len(m.Panes) > m.capacityLimit() {
+			t.Fatalf("visible pane count %d exceeded %d", len(m.Panes), m.capacityLimit())
+		}
+	}
+	if len(m.Panes) != 8 || len(m.Queue) != 6 {
+		t.Fatalf("visible=%d queued=%d, want 8 and 6", len(m.Panes), len(m.Queue))
+	}
+	for i := 0; i < 7; i++ {
+		m.Complete(layout.ID(fmt.Sprintf("concurrent-%d", i)), "finished", false, nil)
+	}
+	if len(m.Panes) != 8 || len(m.Queue) != 0 || len(m.Tree.Leaves(m.Width, m.Height)) != 8 {
+		t.Fatalf("queue/layout failed to converge: visible=%d queued=%d leaves=%d", len(m.Panes), len(m.Queue), len(m.Tree.Leaves(m.Width, m.Height)))
+	}
+}

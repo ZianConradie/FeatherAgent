@@ -117,6 +117,7 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 	}
 	steer := steering
 	loopCounts := map[string]int{}
+	loopRecoveries := 0
 	progressByKey := map[string]uint64{}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -189,20 +190,20 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 			}
 			seenIDs[call.ID] = true
 		}
-		if !emit(Event{Type: EventToolCalls, Text: response, Calls: append([]ToolCall(nil), calls...)}) {
-			return "", ctx.Err()
-		}
-		messages = append(messages, Message{Role: "assistant", Content: response, ToolCalls: calls})
+		// Preserve the safeguard threshold while converting a duplicate into a
+		// normal tool result. Recovery budget is turn-wide, not per signature.
+		rejected := make(map[string]bool)
 		for _, call := range calls {
 			signature := loopSignature(call, registry, progressByKey)
 			loopCounts[signature]++
 			if loopCounts[signature] > 3 {
-				data, _ := json.Marshal(map[string]any{"signature": signature, "count": loopCounts[signature]})
-				emit(Event{Type: EventRecovery, Text: "repeated identical tool calls detected; stopping before executing another", Data: data})
-				return "", fmt.Errorf("repeated identical tool call %q more than three times", signature)
+				rejected[call.ID] = true
 			}
 		}
-
+		if !emit(Event{Type: EventToolCalls, Text: response, Calls: append([]ToolCall(nil), calls...)}) {
+			return "", ctx.Err()
+		}
+		messages = append(messages, Message{Role: "assistant", Content: response, ToolCalls: calls})
 		toolMessages := make([]Message, 0, len(calls))
 		for i, call := range calls {
 			if err := ctx.Err(); err != nil {
@@ -211,6 +212,27 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 				}
 				messages = append(messages, toolMessages...)
 				return "", err
+			}
+			if rejected[call.ID] {
+				loopRecoveries++
+				callCopy := call
+				reason := errors.New("repeated without progress; a different approach is required")
+				data, _ := json.Marshal(map[string]any{"signature": loopSignature(call, registry, progressByKey), "attempt": loopRecoveries})
+				if !emit(Event{Type: EventRecovery, Text: "repeated tool call rejected; choose a different approach", Data: data}) {
+					return "", ctx.Err()
+				}
+				if !emit(Event{Type: EventToolFailed, Call: &callCopy, ToolName: call.Name, Err: reason}) {
+					return "", ctx.Err()
+				}
+				toolMessages = append(toolMessages, Message{Role: "tool", ToolCallID: call.ID, Content: "tool error: repeated without progress; a different approach is required"})
+				if loopRecoveries >= 3 {
+					for _, remaining := range calls[i+1:] {
+						toolMessages = append(toolMessages, Message{Role: "tool", ToolCallID: remaining.ID, Content: "not executed: repeated-call recovery limit reached"})
+					}
+					messages = append(messages, toolMessages...)
+					return "", errors.New("repeated tool-call recovery limit reached after three rejected calls")
+				}
+				continue
 			}
 			tool, ok := registry.Get(call.Name)
 			output := ""

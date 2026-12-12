@@ -67,6 +67,8 @@ type Model struct {
 	form *overlayForm
 	// browser is the searchable session list opened by /sessions.
 	browser      *sessionBrowser
+	usageScroll  int
+	usageLines   []string
 	agentState   string
 	spinnerFrame int
 	// todoLastUpdate tracks checklist activity for this client (the parent or
@@ -261,6 +263,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.panes.Resize(msg.Width, max(1, msg.Height-7))
+		if m.usageLines != nil {
+			m.renderUsageOverlay()
+		}
 		m.input.SetWidth(max(1, msg.Width-4))
 		m.resizeNested()
 		return m, m.repositionInput()
@@ -400,6 +405,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.MouseMsg:
+		if m.usageLines != nil {
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				m.handleUsageKey("up")
+			case tea.MouseButtonWheelDown:
+				m.handleUsageKey("down")
+			}
+			return m, nil
+		}
 		return m, m.handleMouseEvent(mouseFromMsg(msg))
 	case tea.KeyMsg:
 		if m.clarification != nil {
@@ -423,7 +437,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, cmd
 		}
+		if m.usageLines != nil {
+			if msg.String() == "esc" {
+				m.overlay = ""
+				m.usageLines = nil
+				return m, nil
+			}
+			m.handleUsageKey(msg.String())
+			return m, nil
+		}
 		if m.overlay != "" {
+			if m.usageLines != nil {
+				if msg.String() == "esc" {
+					m.overlay = ""
+					m.usageLines = nil
+					return m, nil
+				}
+				m.handleUsageKey(msg.String())
+				return m, nil
+			}
 			if msg.String() == "esc" {
 				m.overlay = ""
 			}
@@ -687,7 +719,9 @@ func (m *Model) handleInput(text string) tea.Cmd {
 			return m.compactContext()
 		}
 	case text == "/usage":
-		m.overlay = usageOverlay(m.runtimeUsage(), m.sessionID(), m.contextTokenCount(), m.contextWindow())
+		m.usageScroll = 0
+		m.usageLines = strings.Split(usageOverlay(m.runtimeUsage(), m.sessionID(), m.contextTokenCount(), m.contextWindow()), "\n")
+		m.renderUsageOverlay()
 	case text == "/mcp":
 		m.overlay = mcpOverlay(m.runtime)
 	case strings.HasPrefix(text, "/mcp enable "):
@@ -1075,6 +1109,21 @@ func restoreChatRecords(p *Pane, records []sessions.Record) bool {
 	return found
 }
 
+func (m *Model) resetProvisionalResponse() {
+	p := m.panes.Panes[ChatPaneID]
+	if p == nil {
+		return
+	}
+	if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "message" && p.Blocks[len(p.Blocks)-1].Role == "assistant" {
+		p.Blocks = p.Blocks[:len(p.Blocks)-1]
+		p.renderCache = nil
+	}
+	if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "reasoning" && !p.Blocks[len(p.Blocks)-1].Finished {
+		p.Blocks = p.Blocks[:len(p.Blocks)-1]
+		p.renderCache = nil
+	}
+}
+
 func (m *Model) appendChat(text string) {
 	p := m.panes.Panes[ChatPaneID]
 	if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "reasoning" && !p.Blocks[len(p.Blocks)-1].Finished {
@@ -1144,6 +1193,8 @@ func (m *Model) handleEvent(event agent.Event) {
 		}
 	case agent.EventTextDelta:
 		m.appendChat(event.Text)
+	case agent.EventResponseReset:
+		m.resetProvisionalResponse()
 	case agent.EventReasoningDelta:
 		m.appendReasoning(event.Text)
 	case agent.EventReasoningSummary:
@@ -1446,6 +1497,9 @@ func (m *Model) View() string {
 	m.inputStaleLines = m.inputContentLines()
 	input := inputStyle.Width(max(1, m.width-4)).Render(m.highlightInputView(textView))
 	if m.overlay != "" {
+		if m.usageLines != nil {
+			return renderBoundedOverlay(m.width, m.height, m.overlay)
+		}
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, overlayStyle.Width(max(1, m.width-8)).Render(m.overlay+"\n\nEnter/Esc close"))
 	}
 	final := lipgloss.JoinVertical(lipgloss.Left, strings.TrimRight(screen.String(), "\n"), status, input)

@@ -99,6 +99,7 @@ const (
 	EventContextCompacted   EventType = "context.compacted"
 	EventUsage              EventType = "usage.updated"
 	EventRetry              EventType = "agent.retry"
+	EventResponseReset      EventType = "agent.response_reset"
 	EventRecovery           EventType = "agent.recovery"
 	EventBudgetPaused       EventType = "budget.paused"
 	EventTodoUpdated        EventType = "todo.updated"

@@ -122,7 +122,7 @@ func TestReasoningFinalizedBeforeTextToolCallsAndInterruption(t *testing.T) {
 }
 
 func TestReasoningFinalizedOnInterruptedStream(t *testing.T) {
-	provider := &sequenceProvider{steps: [][]StreamEvent{{{ReasoningDelta: "partial thought"}}}}
+	provider := &sequenceProvider{steps: [][]StreamEvent{{{ReasoningDelta: "partial thought"}}, nil, nil, nil}, errs: []error{nil, errors.New("permanent test failure"), errors.New("permanent test failure"), errors.New("permanent test failure")}}
 	runtime := Runtime{Provider: provider, Registry: &Registry{tools: map[string]Tool{}}}
 	events, result := collect(t, &runtime, "go")
 	if result.Err == nil {
@@ -180,6 +180,67 @@ func TestReactiveCompactionHappensBeforeProviderCall(t *testing.T) {
 	}
 	if !sawCompacted {
 		t.Fatal("compaction event was not emitted")
+	}
+}
+
+func TestInterruptedTextStreamRetriesWithoutDuplicateOutput(t *testing.T) {
+	provider := &sequenceProvider{steps: [][]StreamEvent{{{TextDelta: "partial"}}, {{TextDelta: "complete answer"}, {Finish: true}}}}
+	runtime := &Runtime{Provider: provider, RetryBase: time.Nanosecond}
+	events, result := collect(t, runtime, "retry text")
+	if result.Err != nil || result.Text != "complete answer" || provider.requestCount() != 2 {
+		t.Fatalf("result=%+v attempts=%d", result, provider.requestCount())
+	}
+	var sawPartial, sawReset, sawComplete bool
+	for _, event := range events {
+		if event.Type == EventTextDelta && event.Text == "partial" {
+			sawPartial = true
+		}
+		if event.Type == EventResponseReset {
+			sawReset = true
+		}
+		if event.Type == EventTextDelta && event.Text == "complete answer" {
+			sawComplete = true
+		}
+	}
+	if !sawPartial || !sawReset || !sawComplete {
+		t.Fatalf("live/recovery events missing: %+v", events)
+	}
+}
+
+func TestCancellationDuringRetryStopsImmediately(t *testing.T) {
+	provider := &sequenceProvider{steps: [][]StreamEvent{{{TextDelta: "partial"}}}}
+	runtime := &Runtime{Provider: provider, RetryBase: time.Hour}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events, results := runtime.Run(ctx, "cancel recovery")
+	for event := range events {
+		if event.Type == EventRetry {
+			cancel()
+		}
+	}
+	result := <-results
+	if !errors.Is(result.Err, context.Canceled) {
+		t.Fatalf("result = %+v", result)
+	}
+	if provider.requestCount() != 1 {
+		t.Fatalf("provider attempts = %d", provider.requestCount())
+	}
+}
+
+func TestInterruptedToolCallStreamNeverExecutesPartialCall(t *testing.T) {
+	order := []string{}
+	tool := testTool{name: "work", order: &order}
+	registry := &Registry{tools: map[string]Tool{"work": tool}}
+	call := ToolCall{ID: "once", Name: "work", Arguments: json.RawMessage(`{}`)}
+	provider := &sequenceProvider{steps: [][]StreamEvent{
+		{{ToolCall: &call}},
+		{{ToolCall: &call}, {Finish: true}},
+		{{TextDelta: "done"}, {Finish: true}},
+	}}
+	runtime := &Runtime{Provider: provider, Registry: registry, RetryBase: time.Nanosecond}
+	_, result := collect(t, runtime, "retry tool")
+	if result.Err != nil || len(order) != 1 {
+		t.Fatalf("result=%+v executed=%d", result, len(order))
 	}
 }
 
@@ -278,6 +339,9 @@ func TestRepeatedIdenticalToolCallsStopBeforeFourthExecution(t *testing.T) {
 		{{ToolCall: call()}, {Finish: true}},
 		{{ToolCall: call()}, {Finish: true}},
 		{{ToolCall: call()}, {Finish: true}},
+		{{ToolCall: call()}, {Finish: true}},
+		{{ToolCall: call()}, {Finish: true}},
+		{{ToolCall: call()}, {Finish: true}},
 	}}
 	registry, err := NewRegistry(testTool{"again", &order})
 	if err != nil {
@@ -285,7 +349,7 @@ func TestRepeatedIdenticalToolCallsStopBeforeFourthExecution(t *testing.T) {
 	}
 	runtime := &Runtime{Provider: provider, Registry: registry}
 	events, result := collect(t, runtime, "loop")
-	if result.Err == nil || !strings.Contains(result.Err.Error(), "repeated identical tool call") {
+	if result.Err == nil || !strings.Contains(result.Err.Error(), "repeated tool-call recovery limit") {
 		t.Fatalf("result = %+v", result)
 	}
 	if !reflect.DeepEqual(order, []string{"again", "again", "again"}) {
@@ -297,6 +361,39 @@ func TestRepeatedIdenticalToolCallsStopBeforeFourthExecution(t *testing.T) {
 	}
 	if !detected {
 		t.Fatal("repeated-call detection was not visible")
+	}
+}
+
+func TestRepeatedCallRecoveryAllowsAlternativeTool(t *testing.T) {
+	order := []string{}
+	repeated := func(id string) *ToolCall {
+		return &ToolCall{ID: id, Name: "again", Arguments: json.RawMessage(`{"x":1}`)}
+	}
+	alt := &ToolCall{ID: "alt", Name: "different", Arguments: json.RawMessage(`{}`)}
+	provider := &sequenceProvider{steps: [][]StreamEvent{
+		{{ToolCall: repeated("1")}, {Finish: true}}, {{ToolCall: repeated("2")}, {Finish: true}},
+		{{ToolCall: repeated("3")}, {Finish: true}}, {{ToolCall: repeated("4")}, {Finish: true}},
+		{{ToolCall: alt}, {Finish: true}}, {{TextDelta: "recovered"}, {Finish: true}},
+	}}
+	registry, err := NewRegistry(testTool{"again", &order}, testTool{"different", &order})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, result := collect(t, &Runtime{Provider: provider, Registry: registry}, "recover")
+	if result.Err != nil || result.Text != "recovered" {
+		t.Fatalf("result=%+v", result)
+	}
+	if !reflect.DeepEqual(order, []string{"again", "again", "again", "different"}) {
+		t.Fatalf("executions=%v", order)
+	}
+	var rejected bool
+	for _, event := range events {
+		if event.Type == EventToolFailed && event.ToolName == "again" && strings.Contains(event.Err.Error(), "different approach") {
+			rejected = true
+		}
+	}
+	if !rejected {
+		t.Fatal("repeated call was not returned as a useful tool error")
 	}
 }
 
