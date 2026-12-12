@@ -1075,6 +1075,21 @@ func restoreChatRecords(p *Pane, records []sessions.Record) bool {
 	return found
 }
 
+func (m *Model) resetProvisionalResponse() {
+	p := m.panes.Panes[ChatPaneID]
+	if p == nil {
+		return
+	}
+	if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "message" && p.Blocks[len(p.Blocks)-1].Role == "assistant" {
+		p.Blocks = p.Blocks[:len(p.Blocks)-1]
+		p.renderCache = nil
+	}
+	if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "reasoning" && !p.Blocks[len(p.Blocks)-1].Finished {
+		p.Blocks = p.Blocks[:len(p.Blocks)-1]
+		p.renderCache = nil
+	}
+}
+
 func (m *Model) appendChat(text string) {
 	p := m.panes.Panes[ChatPaneID]
 	if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "reasoning" && !p.Blocks[len(p.Blocks)-1].Finished {
@@ -1144,6 +1159,8 @@ func (m *Model) handleEvent(event agent.Event) {
 		}
 	case agent.EventTextDelta:
 		m.appendChat(event.Text)
+	case agent.EventResponseReset:
+		m.resetProvisionalResponse()
 	case agent.EventReasoningDelta:
 		m.appendReasoning(event.Text)
 	case agent.EventReasoningSummary:

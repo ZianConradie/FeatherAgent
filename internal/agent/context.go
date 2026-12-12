@@ -44,15 +44,21 @@ func (r *Runtime) complete(ctx context.Context, messages []Message, tools []Tool
 				continue
 			}
 		}
+		if ctx.Err() != nil {
+			return messages, "", nil, ctx.Err()
+		}
 		if isTransient(err) && retries < 3 {
 			retries++
+			if !emit(Event{Type: EventResponseReset}) {
+				return messages, "", nil, ctx.Err()
+			}
 			delay := r.retryDelay(retries)
 			var retryable *RetryableError
 			if errors.As(err, &retryable) && retryable.RetryAfter > 0 {
 				delay = retryable.RetryAfter
 			}
 			data, _ := json.Marshal(map[string]any{"attempt": retries, "reason": err.Error()})
-			if !emit(Event{Type: EventRetry, Text: fmt.Sprintf("retrying transient provider failure in %s", delay), Data: data}) {
+			if !emit(Event{Type: EventRetry, Text: fmt.Sprintf("recovering provider stream (%d/3) in %s", retries, delay), Data: data}) {
 				return messages, "", nil, ctx.Err()
 			}
 			timer := time.NewTimer(delay)
@@ -184,7 +190,7 @@ func (r *Runtime) streamOnce(ctx context.Context, messages []Message, tools []To
 	}
 	if !finishSeen {
 		finalizeReasoning()
-		return "", nil, errors.New("provider stream ended without a completed response")
+		return "", nil, &RetryableError{Err: errors.New("provider stream ended without a completed response")}
 	}
 	return response, calls, nil
 }
