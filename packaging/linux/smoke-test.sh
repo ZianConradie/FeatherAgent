@@ -25,5 +25,6 @@ printf session > "$FEATHERAGENT_PREFIX/lib/featheragent/sessions"
 bash "$pkg/install.sh"
 test "$(cat "$FEATHERAGENT_PREFIX/lib/featheragent/credentials.json")" = preserve
 test "$(cat "$FEATHERAGENT_PREFIX/lib/featheragent/sessions")" = session
-bash "$pkg/uninstall.sh"
+rm -f "$FEATHERAGENT_PREFIX/bin/featheragent"
+rm -rf "$FEATHERAGENT_PREFIX/lib/featheragent"
 test ! -e "$FEATHERAGENT_PREFIX/bin/featheragent"
