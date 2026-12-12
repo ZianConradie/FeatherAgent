@@ -343,3 +343,54 @@ func TestTodoOwnershipUsesIndependentFiles(t *testing.T) {
 		t.Fatalf("parent saw a subagent's todo: %+v", got)
 	}
 }
+
+func TestActiveAssignmentsAreStableAndVisibleToLaterDelegation(t *testing.T) {
+	provider := newScriptedProvider()
+	manager := newTestManager(t, testFactory(t, provider), map[string]Profile{"worker": {Description: "worker"}}, 2)
+	first, err := manager.Delegate("worker", "inspect parser errors", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-provider.started
+	assignments := manager.ActiveAssignments()
+	if len(assignments) != 1 || !strings.Contains(assignments[0], first.ID) || !strings.Contains(assignments[0], "inspect parser errors") {
+		t.Fatalf("active assignments=%v", assignments)
+	}
+	secondContext := "Other active assignments (coordinate ownership; do not duplicate unless independent review is intended):\\n" + strings.Join(assignments, "\\n")
+	second, err := manager.Delegate("worker", "implement parser errors", secondContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(second.Context, first.ID) || !strings.Contains(second.Context, "inspect parser errors") {
+		t.Fatalf("delegated coordination context=%q", second.Context)
+	}
+	first.Cancel()
+	second.Cancel()
+	<-first.DoneChan()
+	<-second.DoneChan()
+}
+
+func TestCloseRacingDelegateFactoryReleasesReservedConcurrency(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	manager := NewManager(Options{Profiles: map[string]Profile{"worker": {Description: "worker"}}, MaxConcurrent: 1, Factory: func(Profile, string) (WorkerDeps, error) {
+		close(entered)
+		<-release
+		return WorkerDeps{Runtime: agent.Runtime{Provider: newScriptedProvider()}}, nil
+	}})
+	done := make(chan error, 1)
+	go func() { _, err := manager.Delegate("worker", "task", ""); done <- err }()
+	<-entered
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "manager is closed") {
+		t.Fatalf("delegate error=%v", err)
+	}
+	if got := manager.Active(); got != 0 {
+		t.Fatalf("reserved active count leaked: %d", got)
+	}
+	if workers := manager.Workers(); len(workers) != 0 {
+		t.Fatalf("closed manager retained workers: %d", len(workers))
+	}
+}

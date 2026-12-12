@@ -37,6 +37,12 @@ func (t *DelegateTool) ExecuteWithEvents(ctx context.Context, raw json.RawMessag
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if input.Context == "" {
+		assignments := t.Manager.ActiveAssignments()
+		if len(assignments) > 0 {
+			input.Context = "Other active assignments (coordinate ownership; do not duplicate unless independent review is intended):\n" + strings.Join(assignments, "\n")
+		}
+	}
 	worker, err := t.Manager.Delegate(input.Agent, input.Task, input.Context)
 	if err != nil {
 		return "", err

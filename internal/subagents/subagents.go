@@ -242,6 +242,24 @@ func (m *Manager) Workers() []*Worker {
 	return out
 }
 
+// ActiveAssignments returns concise stable identifiers and task summaries for
+// coordination. It does not expose worker history or mutate assignments.
+func (m *Manager) ActiveAssignments() []string {
+	workers := m.Workers()
+	out := make([]string, 0, len(workers))
+	for _, worker := range workers {
+		if worker.Status() != StatusRunning {
+			continue
+		}
+		task := strings.Join(strings.Fields(worker.Task), " ")
+		if len(task) > 240 {
+			task = task[:240] + "…"
+		}
+		out = append(out, fmt.Sprintf("- %s (%s): %s", worker.ID, worker.Profile, task))
+	}
+	return out
+}
+
 func (m *Manager) Active() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -361,6 +379,7 @@ func (m *Manager) Delegate(profileName, task, suppliedContext string) (*Worker, 
 
 	m.mu.Lock()
 	if m.closed {
+		m.active--
 		m.mu.Unlock()
 		cancel()
 		worker.closeProcess()
