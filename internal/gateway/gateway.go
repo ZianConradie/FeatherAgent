@@ -57,6 +57,8 @@ type entry struct {
 	interactionHistory map[string]Interaction
 	configVersion      uint64
 	subagentCancels    map[string]context.CancelFunc
+	providerMu         sync.Mutex
+	providerHealth     map[string]ProviderHealth
 	closing            bool
 	closed             bool
 	closeErr           error
@@ -174,7 +176,7 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 			return nil, err
 		}
 	}
-	e := &entry{session: wrapped, steering: make(chan string, 32), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...), pending: make(map[string]*pendingInteraction), interactionHistory: make(map[string]Interaction), subagentCancels: make(map[string]context.CancelFunc)}
+	e := &entry{session: wrapped, steering: make(chan string, 32), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...), pending: make(map[string]*pendingInteraction), interactionHistory: make(map[string]Interaction), subagentCancels: make(map[string]context.CancelFunc), providerHealth: make(map[string]ProviderHealth)}
 	g.sessions[meta.ID] = e
 	if subs != nil {
 		g.attachSubagents(e, subs)
@@ -226,6 +228,15 @@ func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan s
 		queue = steering
 	}
 	attachInteractionHandlers(g, e, t)
+	name := mainProviderName(e.session.Session.WorkingDir)
+	if _, ok := e.session.Agent.Provider.(*observedProvider); !ok {
+		e.session.Agent.Provider = &observedProvider{inner: e.session.Agent.Provider, name: name, onResult: func(n string, err error) { g.recordProviderHealth(e, n, err) }}
+	}
+	if e.session.Agent.SideProvider != nil {
+		if _, ok := e.session.Agent.SideProvider.(*observedProvider); !ok {
+			e.session.Agent.SideProvider = &observedProvider{inner: e.session.Agent.SideProvider, name: name, onResult: func(n string, err error) { g.recordProviderHealth(e, n, err) }}
+		}
+	}
 	ev, res := e.session.RunWithSteering(runCtx, input, queue)
 	out := make(chan agent.Event, 1)
 	result := make(chan agent.Result, 1)
@@ -257,6 +268,70 @@ func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan s
 
 	return Handle{Events: out, Result: result}, nil
 }
+
+// Steer queues guidance for the next provider round of an active turn.
+func (g *Gateway) Steer(id, text string) error {
+	g.mu.Lock()
+	e := g.sessions[id]
+	closed := g.closed
+	g.mu.Unlock()
+	if closed {
+		return ErrClosed
+	}
+	if e == nil {
+		return ErrNotFound
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active == nil {
+		return ErrBusy
+	}
+	select {
+	case e.steering <- text:
+		return nil
+	default:
+		return errors.New("session steering queue is full")
+	}
+}
+
+// SideQuestion asks the side provider using a copy of current history. It does not persist or mutate the main conversation.
+func (g *Gateway) SideQuestion(ctx context.Context, id, question string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	runtime, err := g.Get(id)
+	if err != nil {
+		return "", err
+	}
+	if runtime.SideProvider == nil && runtime.Agent.SideProvider == nil {
+		return "", errors.New("side-question provider unavailable")
+	}
+	snapshot := append([]agent.Message(nil), runtime.Agent.History...)
+	events, errs := runtime.AskSideQuestion(ctx, snapshot, question)
+	var answer string
+	for events != nil || errs != nil {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case ev, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
+			answer += ev.TextDelta
+		case err, ok := <-errs:
+			if !ok {
+				errs = nil
+				continue
+			}
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	return answer, nil
+}
+
 func (g *Gateway) Cancel(id string) error {
 	g.mu.Lock()
 	e := g.sessions[id]

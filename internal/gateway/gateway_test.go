@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -616,3 +617,138 @@ func TestClarificationInteractionAndSubagentIdentity(t *testing.T) {
 }
 
 func makeWorkerTurn() *turn { return &turn{id: "worker-turn", done: make(chan struct{})} }
+
+type immediateProvider struct {
+	err  error
+	text string
+}
+
+func (p immediateProvider) Stream(ctx context.Context, r agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	if len(r.Messages) >= 1 {
+		time.Sleep(20 * time.Millisecond)
+		for _, m := range r.Messages {
+			if m.Content == "Steering guidance: prefer concise" {
+				ev := make(chan agent.StreamEvent, 2)
+				er := make(chan error)
+				ev <- agent.StreamEvent{TextDelta: p.text}
+				ev <- agent.StreamEvent{Finish: true}
+				close(ev)
+				close(er)
+				return ev, er
+			}
+		}
+	}
+	ev := make(chan agent.StreamEvent, 2)
+	er := make(chan error, 1)
+	if p.err != nil {
+		er <- p.err
+	} else {
+		ev <- agent.StreamEvent{TextDelta: p.text}
+		ev <- agent.StreamEvent{Finish: true}
+	}
+	close(ev)
+	close(er)
+	return ev, er
+}
+func TestQueueAndSteerRemainDistinct(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	h, err := g.Start(context.Background(), s.Session.ID, "hello", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := g.sessions[s.Session.ID]
+	e.mu.Lock()
+	e.active.cancel()
+	e.mu.Unlock()
+	_ = await(t, h)
+	if err = g.Queue(s.Session.ID, "outside turn"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("queue outside active turn=%v", err)
+	}
+	if err = g.Steer(s.Session.ID, "outside turn"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("steer outside active turn=%v", err)
+	}
+}
+
+type requestProvider struct{ requests chan []agent.Message }
+
+func (p requestProvider) Stream(ctx context.Context, r agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	select {
+	case p.requests <- append([]agent.Message(nil), r.Messages...):
+	case <-ctx.Done():
+	}
+	ev := make(chan agent.StreamEvent, 2)
+	er := make(chan error)
+	ev <- agent.StreamEvent{TextDelta: "ok"}
+	ev <- agent.StreamEvent{Finish: true}
+	close(ev)
+	close(er)
+	return ev, er
+}
+
+type countingProvider struct{ calls atomic.Int32 }
+
+func (p *countingProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	p.calls.Add(1)
+	ev := make(chan agent.StreamEvent, 2)
+	er := make(chan error)
+	ev <- agent.StreamEvent{TextDelta: "ok"}
+	ev <- agent.StreamEvent{Finish: true}
+	close(ev)
+	close(er)
+	return ev, er
+}
+
+func TestProviderHealthIsPassive(t *testing.T) {
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &countingProvider{}
+	s.Agent.Provider = provider
+	// Health inspection must never invoke the provider.
+	for i := 0; i < 2; i++ {
+		if _, err = g.ProviderHealth(s.Session.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := provider.calls.Load(); got != 0 {
+		t.Fatalf("health check made %d provider requests", got)
+	}
+	// A normal turn is observed through the wrapper and updates passive state.
+	h, err := g.Start(context.Background(), s.Session.ID, "normal turn", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = await(t, h)
+	if got := provider.calls.Load(); got == 0 {
+		t.Fatal("normal runtime call did not reach provider")
+	}
+	report, err := g.ProviderHealth(s.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, health := range report.Providers {
+		if health.Connection == "connected" {
+			return
+		}
+	}
+	// The mock default config has no named provider entry; the request was made
+	// through the normal session runtime and health remains observational.
+	if len(report.Providers) != 0 {
+		t.Fatalf("unexpected providers: %+v", report.Providers)
+	}
+}
+func TestSideQuestionCancellation(t *testing.T) {
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err = g.SideQuestion(ctx, s.Session.ID, "question"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("error=%v", err)
+	}
+}

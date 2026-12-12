@@ -4,6 +4,7 @@ package client
 import (
 	"context"
 	"errors"
+	"sort"
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
@@ -23,6 +24,12 @@ type HistoryRecord struct {
 	Content                                      string
 	Calls                                        []ToolCall
 	ToolCallID, ToolName, Output, Error, AgentID string
+	ToolResults                                  []ToolResult
+	Duration                                     time.Duration
+}
+type ToolResult struct {
+	ToolCallID, ToolName, Output, Error, AgentID string
+	At                                           time.Time
 	Duration                                     time.Duration
 }
 type Question struct {
@@ -89,6 +96,8 @@ type API interface {
 	Cancel(context.Context, string) error
 	Queue(context.Context, string, string) error
 	Steer(context.Context, string, string) error
+	SideQuestion(context.Context, string, string) (string, error)
+	ProviderHealth(context.Context, string) (gateway.ProviderHealthReport, error)
 	Subscribe(context.Context, string, uint64) (*Subscription, error)
 	PendingInteractions(context.Context, string) ([]Interaction, error)
 	RespondInteraction(context.Context, string, string, string, []string) error
@@ -174,7 +183,22 @@ func (a *GatewayAdapter) Queue(c context.Context, id, input string) error {
 	return a.Gateway.Queue(id, input)
 }
 func (a *GatewayAdapter) Steer(c context.Context, id, input string) error {
-	return a.Queue(c, id, input)
+	if err := c.Err(); err != nil {
+		return err
+	}
+	return a.Gateway.Steer(id, input)
+}
+func (a *GatewayAdapter) ProviderHealth(c context.Context, id string) (gateway.ProviderHealthReport, error) {
+	if err := c.Err(); err != nil {
+		return gateway.ProviderHealthReport{}, err
+	}
+	return a.Gateway.ProviderHealth(id)
+}
+func (a *GatewayAdapter) SideQuestion(c context.Context, id, q string) (string, error) {
+	if err := c.Err(); err != nil {
+		return "", err
+	}
+	return a.Gateway.SideQuestion(c, id, q)
 }
 func (a *GatewayAdapter) Subscribe(c context.Context, id string, after uint64) (*Subscription, error) {
 	if e := c.Err(); e != nil {
@@ -292,27 +316,29 @@ func (a *GatewayAdapter) PendingInteractions(c context.Context, id string) ([]In
 	return out, nil
 }
 func (a *GatewayAdapter) RespondInteraction(c context.Context, id, turn, i string, answers []string) error {
-	if e := c.Err(); e != nil {
-		return e
+	if err := c.Err(); err != nil {
+		return err
 	}
-	xs, e := a.Gateway.PendingInteractions(id)
-	if e != nil {
-		return e
+	xs, err := a.Gateway.PendingInteractions(id)
+	if err != nil {
+		return err
 	}
 	for _, p := range xs {
-		if p.ID == i {
-			r := gateway.InteractionResponse{Kind: p.Kind, Answers: answers}
-			if p.Kind == gateway.InteractionApproval {
-				if len(answers) != 1 || (answers[0] != "true" && answers[0] != "false") {
-					return gateway.ErrInteractionInvalid
-				}
-				r.Approved = answers[0] == "true"
-			}
-			return a.Gateway.RespondInteraction(id, turn, i, r)
+		if p.ID != i {
+			continue
 		}
+		r := gateway.InteractionResponse{Kind: p.Kind, Answers: answers}
+		if p.Kind == gateway.InteractionApproval {
+			if len(answers) != 1 || (answers[0] != "true" && answers[0] != "false") {
+				return gateway.ErrInteractionInvalid
+			}
+			r.Approved = answers[0] == "true"
+		}
+		return a.Gateway.RespondInteraction(id, turn, i, r)
 	}
 	return gateway.ErrInteractionNotFound
 }
+
 func (a *GatewayAdapter) History(c context.Context, id string) ([]HistoryRecord, error) {
 	if e := c.Err(); e != nil {
 		return nil, e
@@ -325,6 +351,16 @@ func (a *GatewayAdapter) History(c context.Context, id string) ([]HistoryRecord,
 		return nil, e
 	}
 	out := make([]HistoryRecord, 0, len(s.Records))
+	results := make([]ToolResult, 0)
+	for _, r := range s.Records {
+		if r.Type == "tool_result" {
+			key := r.ToolCallID
+			if key == "" && r.Call != nil {
+				key = r.Call.ID
+			}
+			results = append(results, ToolResult{ToolCallID: key, ToolName: r.ToolName, Output: r.Output, Error: r.Error, AgentID: r.AgentID, At: r.At, Duration: r.Duration})
+		}
+	}
 	for _, r := range s.Records {
 		x := HistoryRecord{ID: r.ID, Type: r.Type, At: r.At, Content: r.Content, ToolCallID: r.ToolCallID, ToolName: r.ToolName, Output: r.Output, Error: r.Error, AgentID: r.AgentID, Duration: r.Duration}
 		for _, call := range r.Calls {
@@ -332,6 +368,10 @@ func (a *GatewayAdapter) History(c context.Context, id string) ([]HistoryRecord,
 		}
 		if r.Call != nil {
 			x.Calls = append(x.Calls, ToolCall{r.Call.ID, r.Call.Name, string(r.Call.Arguments)})
+		}
+		if len(r.Calls) > 0 || r.Type == "assistant" || r.Type == "tool_calls" || r.Type == "assistant_delta" {
+			x.ToolResults = append(x.ToolResults, results...)
+			sort.Slice(x.ToolResults, func(i, j int) bool { return x.ToolResults[i].At.Before(x.ToolResults[j].At) })
 		}
 		out = append(out, x)
 	}

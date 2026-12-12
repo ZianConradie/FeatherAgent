@@ -123,24 +123,6 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		drainingSteering := true
-		for steer != nil && drainingSteering {
-			select {
-			case guidance, ok := <-steer:
-				if !ok {
-					steer = nil
-					continue
-				}
-				if guidance = strings.TrimSpace(guidance); guidance != "" {
-					messages = append(messages, Message{Role: "user", Content: "Steering guidance: " + guidance})
-					if !emit(Event{Type: EventSteerAdded, Text: guidance}) {
-						return "", ctx.Err()
-					}
-				}
-			default:
-				drainingSteering = false
-			}
-		}
 		if r.Mailbox != nil {
 			for _, message := range r.Mailbox.DrainMessages() {
 				if strings.TrimSpace(message.Content) == "" {
@@ -152,6 +134,32 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 				}
 			}
 		}
+		if steer != nil {
+			for {
+				select {
+				case guidance, ok := <-steer:
+					if !ok {
+						steer = nil
+						goto drained
+					}
+					if strings.HasPrefix(guidance, "QUEUED:") {
+						content := strings.TrimPrefix(guidance, "QUEUED:")
+						messages = append(messages, Message{Role: "user", Content: content})
+						if !emit(Event{Type: EventAgentMessage, Text: content}) {
+							return "", ctx.Err()
+						}
+					} else if guidance != "" {
+						messages = append(messages, Message{Role: "system", Content: "Steering guidance: " + guidance})
+						if !emit(Event{Type: EventSteerAdded, Text: guidance}) {
+							return "", ctx.Err()
+						}
+					}
+				default:
+					goto drained
+				}
+			}
+		}
+	drained:
 		snapshot := append([]Message(nil), messages...)
 		if !emit(Event{Type: EventContextSnapshot, Messages: snapshot}) {
 			return "", ctx.Err()
@@ -178,6 +186,37 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 				}
 			}
 			messages = append(messages, Message{Role: "assistant", Content: response})
+			guidanceAdded := false
+			if steer != nil {
+				for {
+					select {
+					case guidance, ok := <-steer:
+						if !ok {
+							steer = nil
+							goto queuedDrained
+						}
+						if strings.HasPrefix(guidance, "QUEUED:") {
+							content := strings.TrimPrefix(guidance, "QUEUED:")
+							messages = append(messages, Message{Role: "user", Content: content})
+							if !emit(Event{Type: EventAgentMessage, Text: content}) {
+								return "", ctx.Err()
+							}
+						} else if guidance != "" {
+							messages = append(messages, Message{Role: "system", Content: "Steering guidance: " + guidance})
+							if !emit(Event{Type: EventSteerAdded, Text: guidance}) {
+								return "", ctx.Err()
+							}
+						}
+						guidanceAdded = true
+					default:
+						goto queuedDrained
+					}
+				}
+			}
+		queuedDrained:
+			if guidanceAdded {
+				continue
+			}
 			if !emit(Event{Type: EventContextSnapshot, Messages: append([]Message(nil), messages...)}) {
 				return "", ctx.Err()
 			}

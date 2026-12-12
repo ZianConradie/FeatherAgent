@@ -80,12 +80,15 @@ func TestGatewayAdapterHistoryPreservesCalls(t *testing.T) {
 	if e = store.Append(m.ID, sessions.Record{Type: "assistant", Calls: []agent.ToolCall{{ID: "c", Name: "tool", Arguments: json.RawMessage(`{"x":1}`)}}}); e != nil {
 		t.Fatal(e)
 	}
+	if e = store.Append(m.ID, sessions.Record{Type: "tool_result", ToolCallID: "c", ToolName: "tool", Output: "done"}); e != nil {
+		t.Fatal(e)
+	}
 	a := &GatewayAdapter{Store: store}
 	h, e := a.History(context.Background(), m.ID)
 	if e != nil {
 		t.Fatal(e)
 	}
-	if len(h) != 1 || len(h[0].Calls) != 1 || h[0].Calls[0].Arguments != `{"x":1}` {
+	if len(h) != 2 || len(h[0].Calls) != 1 || h[0].Calls[0].Arguments != `{"x":1}` || len(h[0].ToolResults) != 1 || h[0].ToolResults[0].Output != "done" {
 		t.Fatalf("history calls lost: %+v", h)
 	}
 }

@@ -170,7 +170,10 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 	g.mu.Lock()
 	targets := make([]*entry, 0, len(g.sessions))
 	for _, candidate := range g.sessions {
-		targets = append(targets, candidate)
+		dir := candidate.session.Session.WorkingDir
+		if u.Scope == ConfigGlobal || sameProject(dir, workDir) {
+			targets = append(targets, candidate)
+		}
 	}
 	g.mu.Unlock()
 	for _, target := range targets {

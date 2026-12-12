@@ -1,10 +1,7 @@
 # Client API capability mapping
 
-`client.API` is a value-only, in-process adapter contract. `GatewayAdapter` delegates session lifecycle, turns, cancellation, queue/steering, event snapshots/replay/live subscription, and pending interactions to `internal/gateway`. Session listing and persisted history use `sessions.Store`; per-session usage reads persisted usage events through the Gateway. Config reads load the session working-directory config.
+`client.API` is a value-only in-process adapter backed by `internal/gateway` and the session store. It is not a wire protocol and does not expose runtime objects.
 
-## Limitations
+`CAPABILITIES.md` is the authoritative capability table. Sessions, turns, bounded snapshots/replay, interactions, configuration, usage, and subagent inspection are gateway-backed. `Queue` sends a user follow-up into the active turn; `Steer` sends next-round guidance. `SideQuestion` performs a separate, non-persisted provider call against a session-history snapshot. `ProviderHealth` is passive: it reports configured providers, credential availability, and observed request outcome only; unknown means no request has yet been observed. It never probes a provider.
 
-- Runtime config writes (`UpdateConfig`) return an explicit unsupported error. Edit config files and resume/recreate the runtime.
-- Subagent inspection is not currently exposed by Gateway or this adapter; the DTO is reserved, not implemented.
-- This is not an HTTP/WebSocket protocol, does not migrate the TUI, and does not add event persistence beyond the Gateway's bounded in-memory replay ring.
-- `Steer` aliases `Queue`; there is no distinct steering semantic in the current Gateway contract.
+The TUI remains unchanged. Session message/tool history is persisted; event replay is in-memory and bounded. Provider health is observational, not a connectivity guarantee. Shared config edits are restart-required; session model/effort/permission overrides apply live. Tool result DTOs are available in history records. Provider API-key values are never returned; only configured environment-variable names appear in config.
