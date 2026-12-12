@@ -229,3 +229,11 @@ Verified package artifacts (download the named artifact from each run's **Artifa
 - [macOS ARM64](https://github.com/ZianConradie/FeatherAgent/actions/runs/48953388947) (`featheragent-darwin-arm64`)
 
 Packages are temporary CI artifacts, not a release.
+
+## Milestone 6.1 — automated release qualification (complete; manual qualification pending)
+
+Focused security/lifecycle review confirmed the existing credential protections: Unix rejects group/world-readable credential files; Windows creates and validates a protected DACL for the current user and system administrators. Do not weaken these controls. Existing process cancellation, bounded output/spool cleanup, terminal context handling and ConPTY lifecycle coverage were reviewed; no confirmed release-blocking production defect was found. Linux's existing package/install path and complete Go suite remain qualification gates. Package CI tests actual native archives, checksums, architecture/payload, spaced-path install, launch, upgrade-preservation, helper execution and uninstall. The current evidence did not justify dependency removal or refactoring; preserve RTK compression/savings and existing stable prompt-prefix/token optimizations.
+
+Latest complete native verification is workflow [#48954050997](https://github.com/ZianConradie/FeatherAgent/actions/runs/48954050997), passing all jobs on Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64, with full Go suites and native packaging checks. Focused local `go test -race` passed for `internal/tools`, `internal/agent`, `internal/tui`, `internal/rtk`, `internal/web`, `internal/config` and `internal/usage`. Automated tests and package smoke tests do not establish interactive/manual behavior.
+
+Manual Windows beta testing remains pending. Manual macOS testing is unavailable; macOS must remain **experimental** despite passing native CI. No manual testing is marked complete. Beta package downloads (temporary Actions artifacts, not releases) are linked from [run #48954050997](https://github.com/ZianConradie/FeatherAgent/actions/runs/48954050997): `featheragent-linux-amd64`, `featheragent-windows-amd64`, `featheragent-darwin-amd64`, and `featheragent-darwin-arm64`. Windows tester instructions and reporting template: [BETA_TESTING.md](BETA_TESTING.md). Draft notes: [RELEASE_NOTES_v0.3.0.md](RELEASE_NOTES_v0.3.0.md).

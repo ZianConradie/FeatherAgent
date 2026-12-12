@@ -26,6 +26,12 @@ or equivalent billing comparisons.
 
 > **Status: Pre-alpha.** Current release: v0.2.0, adding the `/copy` slash command, automatic parent resumption when subagents finish, session-isolated subagent messages, and regression tests for these behaviors. First public release candidate, v0.1.0 (Milestone 10). Milestones 1–9 provide the Go runtime, configuration and sessions, verified local file/process tools, the fullscreen tiling TUI, runtime permissions, RTK compression, context compaction, session history search, token/cost analytics, budgets, resilient provider calls, DDGS web search and safe page extraction, project memory, Agent Skills, persistent todos, interactive clarification and lazy MCP integrations. Milestone 10A adds one-command development setup, an interactive `featheragent setup` wizard and a self-contained Arch Linux x86-64 distribution. Milestone 10B fixes defects found in live testing: credential auto-loading, DDGS discovery outside the repository, session restore, tiling invariants, per-turn pane cleanup, Markdown wrapping, read-file line numbers, failure rendering, live context usage, interactive approvals and drag selection/copy. Milestones 10C and 10D add deterministic token and TUI benchmarks, static overhead reductions, chat/Markdown caching, viewport-only rendering, adaptive pane capacity, queue-on-shrink/grow-to-admit, and idle-tick reduction. Plan-mode terminal execution remains disabled pending sandbox hardening. Roadmap features are marked below.
 
+## v0.3.0 beta and platform support
+
+The v0.3.0 cross-platform beta has automated native CI coverage for Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64. macOS is **experimental**: CI and packaging checks passed, but manual macOS testing has not been completed. Manual Windows beta testing is also pending; automated tests are not a substitute for interactive user testing. Downloadable beta builds are temporary CI artifacts, not releases; see [BETA_TESTING.md](BETA_TESTING.md) for Windows installation, testing and bug reporting, and [draft release notes](RELEASE_NOTES_v0.3.0.md). Latest verified artifact run: [#48954050997](https://github.com/ZianConradie/FeatherAgent/actions/runs/48954050997).
+
+Cross-platform beta installation is documented separately in [BETA_TESTING.md](BETA_TESTING.md). Windows AMD64 has a user-local ZIP installer. macOS architecture-specific packages remain experimental.
+
 ## Installation (Arch Linux x86-64)
 
 For development, from the repository root:

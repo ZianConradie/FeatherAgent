@@ -107,3 +107,14 @@ The supported release target remains Arch Linux x86-64.
 
 Live benchmarks are preliminary and were collected across
 pre-release builds, rather than exclusively from the final archive.
+
+
+## v0.3.0 cross-platform beta qualification (automated complete; manual pending)
+
+- [x] Native CI run [#48954050997](https://github.com/ZianConradie/FeatherAgent/actions/runs/48954050997) passed Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64, including full Go tests and native package verification.
+- [x] Focused race tests passed for tools, agent, TUI, RTK, web, config and usage packages.
+- [x] Reviewed credential protection, process cancellation/cleanup, Linux regression gate, archive/install/upgrade behavior, dependency scope and token-optimization preservation; no confirmed release-blocking production fix identified.
+- [x] Beta instructions/template and draft v0.3.0 notes added; links point to temporary CI artifacts only.
+- [ ] Manual Windows interactive beta testing and user feedback.
+- [ ] Manual macOS testing unavailable; keep macOS support experimental and do not claim manual qualification.
+- [ ] Before actual publication, rerun/confirm latest CI, review beta feedback and create release assets only with explicit release authorization. No tag, merge or publication is part of this qualification.
