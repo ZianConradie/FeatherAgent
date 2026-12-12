@@ -3,7 +3,7 @@ set -euo pipefail
 archive="${1:?archive path required}"
 work="$(mktemp -d "${TMPDIR:-/tmp}/fa-package-independent.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-sha256sum -c "${archive}.sha256"
+(cd "$(dirname "$archive")" && sha256sum -c "$(basename "$archive").sha256")
 tar -tzf "$archive" > "$work/list"
 ! grep -Eiq 'credentials|/\.git/|/\.venv/' "$work/list"
 tar -xzf "$archive" -C "$work"

@@ -116,6 +116,7 @@ jobs:
           $env:FEATHERAGENT_CONFIG_HOME = $user
           & (Join-Path $install 'featheragent.exe') -h
           if ($LASTEXITCODE -ne 0) { throw 'Packaged launcher failed' }
+          if (-not (Test-Path (Join-Path $install 'FeatherAgent-SKILL.md'))) { throw 'Bundled skill missing' }
           if ([Environment]::GetEnvironmentVariable('Path','User') -ne $userPath) { throw 'NoPath upgrade unexpectedly changed user PATH' }
           & (Join-Path $out 'uninstall.ps1') -InstallDir $install
           if (Test-Path $install) { throw 'Uninstaller left installation directory' }
@@ -134,11 +135,8 @@ jobs:
           pkg="$out/extracted/FeatherAgent"
           test -x "$pkg/bin/featheragent" && test -x "$pkg/bin/feather-rtk"
           test -f "$pkg/share/ddgs/setup.sh" && test -f "$pkg/FeatherAgent-SKILL.md"
-          file "$pkg/bin/featheragent" "$pkg/bin/feather-rtk"
-          ! find "$pkg" \( -name credentials.json -o -name .venv -o -name .git \) -print | grep .
-          file "$pkg/bin/featheragent" "$pkg/bin/feather-rtk"
-          strings "$pkg/bin/featheragent" | grep -q "FeatherAgent"
-          test -f "$pkg/FeatherAgent-SKILL.md"
+          file "$pkg/bin/featheragent" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
+          file "$pkg/bin/feather-rtk" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
           ! find "$pkg" \( -name credentials.json -o -name .venv -o -name .git \) -print | grep .
           FEATHERAGENT_PREFIX="$prefix" bash "$pkg/install.sh"
           test -x "$prefix/bin/featheragent"
@@ -146,8 +144,6 @@ jobs:
           mkdir -p "$user"
           FEATHERAGENT_CONFIG_HOME="$user" "$prefix/bin/featheragent" -h
           printf 'mac package input\n%.0s' {1..100} | "$prefix/lib/featheragent/bin/feather-rtk" pipe -f go-test > "$RUNNER_TEMP/rtk-output"
-          test -s "$RUNNER_TEMP/rtk-output"
-          printf 'native package smoke line\n%.0s' {1..100} | "$prefix/lib/featheragent/bin/feather-rtk" pipe -f go-test > "$RUNNER_TEMP/rtk-output"
           test -s "$RUNNER_TEMP/rtk-output"
           printf keep > "$prefix/lib/featheragent/credentials.json"
           printf keep-session > "$prefix/lib/featheragent/sessions"
@@ -165,8 +161,11 @@ jobs:
           tar -tzf "$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz" > "$RUNNER_TEMP/linux-files.txt"
           grep -q 'featheragent/bin/featheragent' "$RUNNER_TEMP/linux-files.txt"
           grep -q 'featheragent/bin/feather-rtk' "$RUNNER_TEMP/linux-files.txt"
+          grep -q 'FeatherAgent-SKILL.md' "$RUNNER_TEMP/linux-files.txt"
+          tar -xzf "$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz" -C "$RUNNER_TEMP"
+          file "$RUNNER_TEMP/featheragent/bin/featheragent" | grep -q 'x86-64'
+          file "$RUNNER_TEMP/featheragent/bin/feather-rtk" | grep -q 'x86-64'
           ! grep -Eiq 'credentials|/\.git/|/\.venv/' "$RUNNER_TEMP/linux-files.txt"
-          (cd "$RUNNER_TEMP/package-out" && sha256sum -c featheragent-linux-amd64.tar.gz.sha256)
           packaging/linux/smoke-test.sh "$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz"
       - name: Build Windows archive and checksum
         if: ${{ matrix.goos == 'windows' }}
@@ -188,7 +187,7 @@ jobs:
           test -x "$pkg/bin/featheragent" && test -x "$pkg/bin/feather-rtk"
           file "$pkg/bin/featheragent" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
           file "$pkg/bin/feather-rtk" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
-          test -f "$pkg/share/ddgs/setup.sh" && test -f "$pkg/LICENSE-rtk"
+          test -f "$pkg/share/ddgs/setup.sh" && test -f "$pkg/LICENSE-rtk" && test -f "$pkg/FeatherAgent-SKILL.md"
           ! find "$pkg" \( -name credentials.json -o -name .venv -o -name .git \) -print | grep .
       - name: Verify Windows package, install and uninstall
         if: ${{ matrix.goos == 'windows' }}
