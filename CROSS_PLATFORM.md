@@ -216,4 +216,6 @@ Milestone 5.4 native qualification passed: [workflow #48947070222](https://githu
 
 ## Milestone 5.5 — automated package verification (in progress)
 
-Cross-platform package builds/checksums and artifact publishing are being added to CI. Completion is gated on native archive/content/architecture checks and isolated install/upgrade/launch/uninstall tests on every target, with the full Go test matrix retained.
+Workflow [#48948683944](https://github.com/ZianConradie/FeatherAgent/actions/runs/48948683944) passed the retained complete Go matrix and generated downloadable platform artifacts. Native macOS AMD64/ARM64 package build, checksum, install/launch/upgrade/uninstall and architecture/content checks passed; Windows archive install/upgrade/uninstall smoke checks passed; Linux package assembly and checksum verification passed. Artifacts are uploaded with 30-day retention. Linux package assembly reuses `pack-dist.sh`, preserving the existing Arch Linux install experience.
+
+Windows beta testing artifact: [featheragent-windows-amd64.zip](https://github.com/ZianConradie/FeatherAgent/actions/runs/48948683944) (download from the run's Artifacts section; SHA-256 sidecar is included). Package artifacts are CI outputs, not a release. Milestone 5.5 remains in progress pending independent Linux native installation/launch/upgrade/uninstall smoke coverage and source-independent package verification across all platforms.
