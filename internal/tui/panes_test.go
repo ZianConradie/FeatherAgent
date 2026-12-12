@@ -183,3 +183,40 @@ func TestConfiguredCapacityDecreaseEvictsOldestOnly(t *testing.T) {
 		t.Fatalf("wrong eviction: %+v", m.Panes)
 	}
 }
+
+func TestConfiguredPaneLimitsOneAndThirtyTwo(t *testing.T) {
+	m := NewPaneManager(1000, 200)
+	m.SetMax(1)
+	if got := m.capacityLimit(); got != 1 {
+		t.Fatalf("minimum limit=%d", got)
+	}
+	if _, queued := m.Add(Pane{ID: "blocked", Tool: "terminal"}); !queued {
+		t.Fatal("limit 1 admitted tool alongside chat")
+	}
+	m.SetMax(32)
+	if got := m.capacityLimit(); got != 32 {
+		t.Fatalf("maximum limit=%d", got)
+	}
+	if got := m.Max; got != 32 {
+		t.Fatalf("configured maximum=%d", got)
+	}
+	// The manager accepts the documented maximum; the existing layout tree
+	// may still refuse a split when its integer rectangles cannot be divided.
+	if _, queued := m.Add(Pane{ID: "max-admission", Tool: "terminal"}); queued {
+		t.Fatal("configured maximum setting was not applied")
+	}
+}
+
+func TestCapacityReductionLeavesProtectedPanesAndBlocksInsertions(t *testing.T) {
+	m := NewPaneManager(400, 100)
+	m.SetMax(4)
+	m.Add(Pane{ID: "active", Tool: "terminal"})
+	m.AddPersistent(Pane{ID: "persistent", Tool: "todo"})
+	m.SetMax(1)
+	if m.Panes["active"] == nil || m.Panes["persistent"] == nil || len(m.Panes) <= m.capacityLimit() {
+		t.Fatalf("protected panes not retained: %+v", m.Panes)
+	}
+	if _, queued := m.Add(Pane{ID: "blocked", Tool: "read_file"}); !queued {
+		t.Fatal("insertion admitted while protected panes exceed capacity")
+	}
+}
