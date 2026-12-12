@@ -117,8 +117,8 @@ jobs:
             Write-Host "Checking packaged scripts with $($engine.Name)"
             foreach ($script in @('install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1')) {
               $scriptPath = Join-Path $artifactPackage $script
-              $parseCommand = '$tokens=$null; $parseErrors=$null; [System.Management.Automation.Language.Parser]::ParseFile($args[0],[ref]$tokens,[ref]$parseErrors) | Out-Null; if ($parseErrors.Count) { $parseErrors | ForEach-Object { [Console]::Error.WriteLine($_) }; exit 1 }'
-              & $engine.Path -NoProfile -NonInteractive -Command $parseCommand -- $scriptPath
+              $parseCommand = '$scriptPath = ' + [char]39 + $scriptPath.Replace([string][char]39,([string][char]39)+[char]39) + [char]39 + '; $tokens=$null; $parseErrors=$null; [System.Management.Automation.Language.Parser]::ParseFile($scriptPath,[ref]$tokens,[ref]$parseErrors) | Out-Null; if ($parseErrors.Count) { $parseErrors | ForEach-Object { [Console]::Error.WriteLine($_) }; exit 1 }'
+              & $engine.Path -NoProfile -NonInteractive -Command $parseCommand
               if ($LASTEXITCODE -ne 0) { throw "$($engine.Name) parse failure in $script" }
             }
           }
