@@ -1,0 +1,85 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/gateway"
+	"github.com/featheragent/featheragent/internal/interaction"
+	"github.com/featheragent/featheragent/internal/sessions"
+)
+
+type fakeAPI struct {
+	subscribe func(context.Context, string, uint64) (*Subscription, error)
+	history   func(context.Context, string) ([]HistoryRecord, error)
+	respond   func(context.Context, string, string, string, []string) error
+}
+
+func (f fakeAPI) Create(context.Context, string) (Session, error)     { return Session{}, nil }
+func (f fakeAPI) Resume(context.Context, string) (Session, error)     { return Session{}, nil }
+func (f fakeAPI) List(context.Context) ([]Session, error)             { return nil, nil }
+func (f fakeAPI) Close(context.Context, string) error                 { return nil }
+func (f fakeAPI) Start(context.Context, string, string) (Turn, error) { return Turn{}, nil }
+func (f fakeAPI) Cancel(context.Context, string) error                { return nil }
+func (f fakeAPI) Queue(context.Context, string, string) error         { return nil }
+func (f fakeAPI) Steer(context.Context, string, string) error         { return nil }
+func (f fakeAPI) Subscribe(c context.Context, s string, n uint64) (*Subscription, error) {
+	return f.subscribe(c, s, n)
+}
+func (f fakeAPI) PendingInteractions(context.Context, string) ([]Interaction, error) { return nil, nil }
+func (f fakeAPI) RespondInteraction(c context.Context, s, t, i string, a []string) error {
+	return f.respond(c, s, t, i, a)
+}
+func (f fakeAPI) History(c context.Context, s string) ([]HistoryRecord, error) {
+	return f.history(c, s)
+}
+func (f fakeAPI) Config(context.Context, string) (Config, error)           { return Config{}, nil }
+func (f fakeAPI) UpdateConfig(context.Context, string, ConfigUpdate) error { return nil }
+func (f fakeAPI) Usage(context.Context, string) ([]Usage, error)           { return nil, nil }
+
+func TestCopySnapshotPreservesMessagesAndInteractionQuestions(t *testing.T) {
+	s := gateway.Snapshot{Session: sessions.Metadata{ID: "s"}, Messages: []agent.Message{{Role: "assistant", Content: "hello", ToolCalls: []agent.ToolCall{{ID: "c", Name: "read", Arguments: json.RawMessage(`{"path":"x"}`)}}}}, Interactions: []gateway.Interaction{{ID: "i", Questions: []interaction.Question{{Question: "pick", Choices: []string{"a", "b"}}}}}}
+	out := copySnapshot(s)
+	if len(out.Messages) != 1 || len(out.Messages[0].ToolCalls) != 1 || out.Messages[0].ToolCalls[0].Arguments != `{"path":"x"}` {
+		t.Fatalf("message conversion lost tool calls: %+v", out.Messages)
+	}
+	if len(out.Interactions) != 1 || len(out.Interactions[0].Questions) != 1 || len(out.Interactions[0].Questions[0].Options) != 2 {
+		t.Fatalf("interaction conversion incomplete: %+v", out.Interactions)
+	}
+}
+func TestConvertEventsCancellationDoesNotLeakSender(t *testing.T) {
+	in := make(chan gateway.Event)
+	ctx, cancel := context.WithCancel(context.Background())
+	out := convertEvents(in, ctx.Done())
+	cancel()
+	select {
+	case _, ok := <-out:
+		if ok {
+			t.Fatal("unexpected event")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("conversion goroutine leaked")
+	}
+}
+func TestGatewayAdapterHistoryPreservesCalls(t *testing.T) {
+	root := t.TempDir()
+	store := sessions.NewStore(root)
+	m, e := store.Create(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = store.Append(m.ID, sessions.Record{Type: "assistant", Calls: []agent.ToolCall{{ID: "c", Name: "tool", Arguments: json.RawMessage(`{"x":1}`)}}}); e != nil {
+		t.Fatal(e)
+	}
+	a := &GatewayAdapter{Store: store}
+	h, e := a.History(context.Background(), m.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if len(h) != 1 || len(h[0].Calls) != 1 || h[0].Calls[0].Arguments != `{"x":1}` {
+		t.Fatalf("history calls lost: %+v", h)
+	}
+}

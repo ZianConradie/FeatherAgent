@@ -1,0 +1,351 @@
+// Package client defines a client-neutral, value-only surface over Gateway.
+package client
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"time"
+
+	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/gateway"
+	"github.com/featheragent/featheragent/internal/sessions"
+)
+
+type Session struct {
+	ID, WorkingDir string
+	CreatedAt      time.Time
+}
+type ToolCall struct{ ID, Name, Arguments string }
+type HistoryRecord struct {
+	ID, Type                                     string
+	At                                           time.Time
+	Content                                      string
+	Calls                                        []ToolCall
+	ToolCallID, ToolName, Output, Error, AgentID string
+	Duration                                     time.Duration
+}
+type Question struct {
+	Question string
+	Options  []string
+}
+type Interaction struct {
+	ID, SessionID, TurnID, AgentID, Kind, ToolName, Reason string
+	Questions                                              []Question
+	CreatedAt                                              time.Time
+}
+type Snapshot struct {
+	Session      Session
+	Messages     []Message
+	Interactions []Interaction
+	Sequence     uint64
+}
+type Message struct {
+	Role, Content    string
+	ToolCalls        []ToolCall
+	ToolCallID, Name string
+}
+type Event struct {
+	SessionID, TurnID string
+	Sequence          uint64
+	Event             agent.Event
+}
+type Subscription struct {
+	Snapshot         Snapshot
+	Replay           []Event
+	Events           <-chan Event
+	RecoveryRequired bool
+	close            func()
+	done             <-chan struct{}
+}
+
+func (s *Subscription) Close() {
+	if s != nil && s.close != nil {
+		s.close()
+	}
+}
+
+type Turn struct {
+	Events <-chan agent.Event
+	Result <-chan agent.Result
+}
+type Usage struct {
+	SessionID                 string
+	InputTokens, OutputTokens int64
+	Model                     string
+	At                        time.Time
+}
+type Config struct {
+	Models                       map[string]string
+	ProviderNames, SubagentNames []string
+	PermissionMode               string
+}
+type ConfigUpdate struct{ Model, PermissionMode string }
+type Subagent struct{ ID, Name, Status, Task string }
+type API interface {
+	Create(context.Context, string) (Session, error)
+	Resume(context.Context, string) (Session, error)
+	List(context.Context) ([]Session, error)
+	Close(context.Context, string) error
+	Start(context.Context, string, string) (Turn, error)
+	Cancel(context.Context, string) error
+	Queue(context.Context, string, string) error
+	Steer(context.Context, string, string) error
+	Subscribe(context.Context, string, uint64) (*Subscription, error)
+	PendingInteractions(context.Context, string) ([]Interaction, error)
+	RespondInteraction(context.Context, string, string, string, []string) error
+	History(context.Context, string) ([]HistoryRecord, error)
+	Config(context.Context, string) (Config, error)
+	UpdateConfig(context.Context, string, ConfigUpdate) error
+	Usage(context.Context, string) ([]Usage, error)
+}
+type GatewayAdapter struct {
+	Gateway *gateway.Gateway
+	Store   *sessions.Store
+}
+
+func NewGatewayAdapter(g *gateway.Gateway, s *sessions.Store) *GatewayAdapter {
+	return &GatewayAdapter{Gateway: g, Store: s}
+}
+func meta(m sessions.Metadata) Session { return Session{m.ID, m.WorkingDir, m.CreatedAt} }
+func (a *GatewayAdapter) Create(c context.Context, d string) (Session, error) {
+	if e := c.Err(); e != nil {
+		return Session{}, e
+	}
+	r, e := a.Gateway.Create(c, d)
+	if e != nil {
+		return Session{}, e
+	}
+	return meta(r.Session), nil
+}
+func (a *GatewayAdapter) Resume(c context.Context, id string) (Session, error) {
+	if e := c.Err(); e != nil {
+		return Session{}, e
+	}
+	r, e := a.Gateway.Resume(c, id)
+	if e != nil {
+		return Session{}, e
+	}
+	return meta(r.Session), nil
+}
+func (a *GatewayAdapter) List(c context.Context) ([]Session, error) {
+	if e := c.Err(); e != nil {
+		return nil, e
+	}
+	if a.Store == nil {
+		return nil, errors.New("session store unavailable")
+	}
+	ms, e := a.Store.List()
+	if e != nil {
+		return nil, e
+	}
+	out := make([]Session, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, meta(m))
+	}
+	return out, nil
+}
+func (a *GatewayAdapter) Close(c context.Context, id string) error {
+	if e := c.Err(); e != nil {
+		return e
+	}
+	return a.Gateway.CloseSession(id)
+}
+func (a *GatewayAdapter) Start(c context.Context, id, input string) (Turn, error) {
+	if e := c.Err(); e != nil {
+		return Turn{}, e
+	}
+	h, e := a.Gateway.Start(c, id, input, nil)
+	return Turn{h.Events, h.Result}, e
+}
+func (a *GatewayAdapter) Cancel(c context.Context, id string) error {
+	if e := c.Err(); e != nil {
+		return e
+	}
+	return a.Gateway.Cancel(id)
+}
+func (a *GatewayAdapter) Queue(c context.Context, id, input string) error {
+	if e := c.Err(); e != nil {
+		return e
+	}
+	return a.Gateway.Queue(id, input)
+}
+func (a *GatewayAdapter) Steer(c context.Context, id, input string) error {
+	return a.Queue(c, id, input)
+}
+func (a *GatewayAdapter) Subscribe(c context.Context, id string, after uint64) (*Subscription, error) {
+	if e := c.Err(); e != nil {
+		return nil, e
+	}
+	s, e := a.Gateway.Subscribe(id, after)
+	if e != nil {
+		return nil, e
+	}
+	out := &Subscription{Snapshot: copySnapshot(s.Snapshot), RecoveryRequired: s.RecoveryRequired, close: s.Close, done: s.Done()}
+	for _, x := range s.Replay {
+		out.Replay = append(out.Replay, Event{x.SessionID, x.TurnID, x.Sequence, x.Event})
+	}
+	out.Events = convertEvents(s.Events, c.Done())
+	go func() {
+		select {
+		case <-c.Done():
+			out.Close()
+		case <-s.Done():
+		}
+	}()
+	return out, nil
+}
+func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
+	out := make(chan Event)
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-done:
+				return
+			case x, ok := <-in:
+				if !ok {
+					return
+				}
+				select {
+				case out <- Event{x.SessionID, x.TurnID, x.Sequence, x.Event}:
+				case <-done:
+					return
+				}
+			}
+		}
+	}()
+	return out
+}
+func copySnapshot(s gateway.Snapshot) Snapshot {
+	o := Snapshot{Session: meta(s.Session), Sequence: s.Sequence}
+	for _, m := range s.Messages {
+		x := Message{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		for _, c := range m.ToolCalls {
+			x.ToolCalls = append(x.ToolCalls, ToolCall{c.ID, c.Name, string(c.Arguments)})
+		}
+		o.Messages = append(o.Messages, x)
+	}
+	for _, i := range s.Interactions {
+		o.Interactions = append(o.Interactions, convertInteraction(i))
+	}
+	return o
+}
+func convertInteraction(i gateway.Interaction) Interaction {
+	o := Interaction{ID: i.ID, SessionID: i.SessionID, TurnID: i.TurnID, AgentID: i.AgentID, Kind: string(i.Kind), ToolName: i.ToolName, Reason: i.Reason, CreatedAt: i.CreatedAt}
+	for _, q := range i.Questions {
+		o.Questions = append(o.Questions, Question{q.Question, append([]string(nil), q.Choices...)})
+	}
+	return o
+}
+func (a *GatewayAdapter) PendingInteractions(c context.Context, id string) ([]Interaction, error) {
+	if e := c.Err(); e != nil {
+		return nil, e
+	}
+	xs, e := a.Gateway.PendingInteractions(id)
+	if e != nil {
+		return nil, e
+	}
+	out := make([]Interaction, 0, len(xs))
+	for _, x := range xs {
+		out = append(out, convertInteraction(x))
+	}
+	return out, nil
+}
+func (a *GatewayAdapter) RespondInteraction(c context.Context, id, turn, i string, answers []string) error {
+	if e := c.Err(); e != nil {
+		return e
+	}
+	xs, e := a.Gateway.PendingInteractions(id)
+	if e != nil {
+		return e
+	}
+	for _, p := range xs {
+		if p.ID == i {
+			r := gateway.InteractionResponse{Kind: p.Kind, Answers: answers}
+			if p.Kind == gateway.InteractionApproval {
+				if len(answers) != 1 || (answers[0] != "true" && answers[0] != "false") {
+					return gateway.ErrInteractionInvalid
+				}
+				r.Approved = answers[0] == "true"
+			}
+			return a.Gateway.RespondInteraction(id, turn, i, r)
+		}
+	}
+	return gateway.ErrInteractionNotFound
+}
+func (a *GatewayAdapter) History(c context.Context, id string) ([]HistoryRecord, error) {
+	if e := c.Err(); e != nil {
+		return nil, e
+	}
+	if a.Store == nil {
+		return nil, errors.New("session store unavailable")
+	}
+	s, e := a.Store.Load(id)
+	if e != nil {
+		return nil, e
+	}
+	out := make([]HistoryRecord, 0, len(s.Records))
+	for _, r := range s.Records {
+		x := HistoryRecord{ID: r.ID, Type: r.Type, At: r.At, Content: r.Content, ToolCallID: r.ToolCallID, ToolName: r.ToolName, Output: r.Output, Error: r.Error, AgentID: r.AgentID, Duration: r.Duration}
+		for _, call := range r.Calls {
+			x.Calls = append(x.Calls, ToolCall{call.ID, call.Name, string(call.Arguments)})
+		}
+		if r.Call != nil {
+			x.Calls = append(x.Calls, ToolCall{r.Call.ID, r.Call.Name, string(r.Call.Arguments)})
+		}
+		out = append(out, x)
+	}
+	return out, nil
+}
+func (a *GatewayAdapter) Config(c context.Context, id string) (Config, error) {
+	if e := c.Err(); e != nil {
+		return Config{}, e
+	}
+	r, e := a.Gateway.Get(id)
+	if e != nil {
+		return Config{}, e
+	}
+	cfg, e := gateway.LoadConfig(r.Session.WorkingDir)
+	if e != nil {
+		return Config{}, e
+	}
+	o := Config{Models: map[string]string{}, PermissionMode: cfg.PermissionMode()}
+	for k, v := range cfg.Models {
+		o.Models[k] = v
+	}
+	for k := range cfg.Providers {
+		o.ProviderNames = append(o.ProviderNames, k)
+	}
+	for k := range cfg.Subagents {
+		o.SubagentNames = append(o.SubagentNames, k)
+	}
+	sort.Strings(o.ProviderNames)
+	sort.Strings(o.SubagentNames)
+	return o, nil
+}
+func (a *GatewayAdapter) UpdateConfig(c context.Context, id string, u ConfigUpdate) error {
+	if e := c.Err(); e != nil {
+		return e
+	}
+	if _, e := a.Gateway.Get(id); e != nil {
+		return e
+	}
+	return errors.New("runtime configuration updates are unsupported; edit config.yaml and resume the session")
+}
+func (a *GatewayAdapter) Usage(c context.Context, id string) ([]Usage, error) {
+	if e := c.Err(); e != nil {
+		return nil, e
+	}
+	es, e := a.Gateway.Usage(id)
+	if e != nil {
+		return nil, e
+	}
+	out := make([]Usage, 0, len(es))
+	for _, x := range es {
+		out = append(out, Usage{SessionID: x.SessionID, InputTokens: int64(x.InputTokens), OutputTokens: int64(x.OutputTokens), Model: x.Model, At: x.At})
+	}
+	return out, nil
+}
+
+var _ API = (*GatewayAdapter)(nil)

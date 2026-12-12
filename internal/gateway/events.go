@@ -53,6 +53,13 @@ type Subscription struct {
 	done             chan struct{}
 }
 
+func (s *Subscription) Done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.done
+}
+
 func (s *Subscription) Close() {
 	if s != nil && s.cancel != nil {
 		s.cancel()

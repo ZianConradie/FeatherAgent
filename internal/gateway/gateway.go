@@ -446,3 +446,28 @@ func (e *entry) publish(turnID string, event agent.Event, capacity int) {
 		}
 	}
 }
+
+// Usage returns persisted usage events scoped to one session.
+func (g *Gateway) Usage(id string) ([]usage.Event, error) {
+	g.mu.Lock()
+	_, ok := g.sessions[id]
+	closed := g.closed
+	g.mu.Unlock()
+	if closed {
+		return nil, ErrClosed
+	}
+	if !ok {
+		return nil, ErrNotFound
+	}
+	events, err := g.usageStore.Load()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]usage.Event, 0)
+	for _, e := range events {
+		if e.SessionID == id {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
