@@ -86,6 +86,15 @@ func NewPaneManager(width, height int) *PaneManager {
 	return &PaneManager{Tree: layout.New(ChatPaneID), Panes: map[layout.ID]*Pane{ChatPaneID: {ID: ChatPaneID, Tool: "chat", Title: "Chat", Kind: "chat"}}, Max: DefaultMaxPanes, Timeout: DefaultTimeout, Width: width, Height: height, Now: time.Now}
 }
 
+func (m *PaneManager) SetMax(limit int) {
+	if limit < 1 || limit > 32 {
+		return
+	}
+	m.Max = limit
+	m.rebalance()
+	m.drainQueue()
+}
+
 func (m *PaneManager) now() time.Time {
 	if m.Now != nil {
 		return m.Now()
@@ -285,59 +294,64 @@ func (m *PaneManager) Resize(width, height int) {
 	if height > 0 {
 		m.Height = height
 	}
-	// Shrinking may reduce capacity. Move the least useful visible panes to
-	// the waiting queue instead of deleting them, so output and running work
-	// survive a temporary resize.
-	m.rebalance()
+	// Resize hides excess panes in the FIFO queue so content and active work
+	// remain available when terminal dimensions recover.
+	m.rebalanceForResize()
 	m.drainQueue()
 }
 
 // rebalance queues visible panes until the layout fits its adaptive capacity.
-// Running panes are only hidden, never cancelled; their content and status
-// remain in the queue and they are admitted again when space returns.
+// Only completed ordinary panes are candidates; running and protected panes
+// remain visible even if that temporarily exceeds capacity.
 func (m *PaneManager) rebalance() {
 	for m.capacityCount() > m.capacityLimit() {
 		victim := m.shrinkCandidate()
 		if victim == nil {
 			return
 		}
+		m.remove(victim.ID)
+	}
+}
+
+func (m *PaneManager) rebalanceForResize() {
+	for m.capacityCount() > m.capacityLimit() {
+		victim := m.shrinkCandidate()
+		if victim == nil {
+			victim = m.shrinkRunningCandidate()
+		}
+		if victim == nil {
+			return
+		}
 		pane := *victim
-		m.remove(pane.ID)
+		m.remove(victim.ID)
 		m.Queue = append(m.Queue, PaneRequest{Pane: pane})
 	}
 }
 
-func (m *PaneManager) shrinkCandidate() *Pane {
-	var completed, running, persistent *Pane
+func (m *PaneManager) shrinkRunningCandidate() *Pane {
+	var newest *Pane
 	for id, pane := range m.Panes {
-		if id == ChatPaneID || pane == nil {
+		if id == ChatPaneID || pane == nil || pane.Persistent || pane.Kind == "subagent" || pane.Status != PaneRunning {
 			continue
 		}
-		switch {
-		case pane.Persistent:
-			if persistent == nil || pane.CreatedAt.After(persistent.CreatedAt) {
-				persistent = pane
-			}
-		case pane.Status == PaneRunning:
-			if running == nil || pane.CreatedAt.After(running.CreatedAt) {
-				running = pane
-			}
-		default:
-			if completed == nil || pane.CreatedAt.Before(completed.CreatedAt) {
-				completed = pane
-			}
+		if newest == nil || pane.CreatedAt.After(newest.CreatedAt) {
+			newest = pane
 		}
 	}
-	// Finished work gives up screen space first; persistent todo state is the
-	// last thing hidden. Active work is hidden (never cancelled) only when no
-	// finished or persistent pane can make room.
-	if completed != nil {
-		return completed
+	return newest
+}
+
+func (m *PaneManager) shrinkCandidate() *Pane {
+	var oldest *Pane
+	for id, pane := range m.Panes {
+		if id == ChatPaneID || pane == nil || pane.Persistent || pane.Kind == "subagent" || pane.Status == PaneRunning {
+			continue
+		}
+		if oldest == nil || pane.CreatedAt.Before(oldest.CreatedAt) {
+			oldest = pane
+		}
 	}
-	if running != nil {
-		return running
-	}
-	return persistent
+	return oldest
 }
 
 func (m *PaneManager) Expire(now time.Time) []layout.ID {
@@ -386,7 +400,7 @@ func (m *PaneManager) capacityCount() int {
 // pane, matching the existing hard limit.
 func (m *PaneManager) capacityLimit() int {
 	limit := m.Max
-	if limit < 1 || limit > DefaultMaxPanes {
+	if limit < 1 || limit > 32 {
 		limit = DefaultMaxPanes
 	}
 	if m.Width < 1 || m.Height < 1 {
@@ -403,7 +417,7 @@ func (m *PaneManager) capacityLimit() int {
 func (m *PaneManager) evictOldest() bool {
 	items := make([]*Pane, 0, m.toolCount())
 	for id, pane := range m.Panes {
-		if id != ChatPaneID && !pane.Persistent && pane.Status != PaneRunning {
+		if id != ChatPaneID && !pane.Persistent && pane.Kind != "subagent" && pane.Status != PaneRunning {
 			items = append(items, pane)
 		}
 	}

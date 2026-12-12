@@ -37,9 +37,9 @@ func TestAdaptivePaneCapacityTracksAvailableClientSize(t *testing.T) {
 		t.Fatalf("tiny client admitted a tool pane: visible=%d queued=%d", len(small.Panes), len(small.Queue))
 	}
 	large := NewPaneManager(400, 100)
-	large.Max = 100
-	if got := large.capacityLimit(); got != DefaultMaxPanes {
-		t.Fatalf("hard maximum = %d, want %d", got, DefaultMaxPanes)
+	large.Max = 32
+	if got := large.capacityLimit(); got != 32 {
+		t.Fatalf("configured maximum = %d, want 32", got)
 	}
 }
 

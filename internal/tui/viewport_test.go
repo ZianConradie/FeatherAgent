@@ -125,6 +125,15 @@ func TestViewKeepsEveryPaneInsideItsExactRectangle(t *testing.T) {
 	}
 	model.focus = "diff"
 
+	// Keep both renders on one deterministic clock tick. A real-time clock
+	// can cross a second boundary between View and the reference render.
+	fixedNow := time.Unix(1_700_000_000, 0)
+	model.panes.Now = func() time.Time { return fixedNow }
+	for id, pane := range model.panes.Panes {
+		if id != ChatPaneID {
+			pane.VisibleAt = fixedNow.Add(-time.Minute)
+		}
+	}
 	screen := strings.Split(model.View(), "\n")
 	leaves := model.panes.Tree.Leaves(model.panes.Width, model.panes.Height)
 	if len(leaves) != 5 {

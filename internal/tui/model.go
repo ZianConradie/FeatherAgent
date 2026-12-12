@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
@@ -122,6 +123,9 @@ func New(runtime *sessions.Runtime) *Model {
 	input.Focus()
 	model := &Model{runtime: runtime, input: input, panes: NewPaneManager(80, 24), focus: ChatPaneID, callPanes: make(map[string]layout.ID), status: "ready", agentState: "READY", historyAt: -1, chatFollow: true, nested: map[string]*Model{}, nestedPane: map[string]layout.ID{}, nestedEvents: map[string]<-chan agent.Event{}, nestedIDs: map[layout.ID]string{}}
 	if runtime != nil {
+		if cfg, err := config.Load(runtime.Session.WorkingDir); err == nil && cfg.MaxPanes > 0 {
+			model.panes.Max = cfg.MaxPanes
+		}
 		model.setSnapshot(runtime.Agent.History)
 		model.restoreChatBlocks(runtime)
 		if len(model.panes.Panes[ChatPaneID].Blocks) > 0 {
@@ -684,7 +688,7 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		m.status = "no assistant message to copy"
 		return nil
 	case text == "/help":
-		m.overlay = "Commands: /new · /sessions · /model · /providers · /settings · /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /mcp · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
+		m.overlay = "Commands: /new · /sessions · /model · /providers · /settings · /clear · /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /mcp · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
 	case text == "/new":
 		m.startNewSession()
 	case text == "/sessions":
@@ -695,6 +699,9 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		m.openProvidersOverlay()
 	case text == "/settings":
 		m.openSettingsOverlay()
+	case text == "/clear":
+		removed := m.clearPanes()
+		m.status = fmt.Sprintf("cleared %d pane(s)", removed)
 	case strings.HasPrefix(text, "/permissions"):
 		m.handlePermissions(strings.TrimSpace(strings.TrimPrefix(text, "/permissions")))
 	case text == "/quit":
@@ -892,6 +899,28 @@ func (m *Model) clearCompletedPanes() {
 			}
 		}
 	}
+}
+
+func (m *Model) clearPanes() int {
+	if m.panes == nil {
+		return 0
+	}
+	removed := m.panes.ClearCompleted()
+	for call, pane := range m.callPanes {
+		for _, id := range removed {
+			if pane == id {
+				delete(m.callPanes, call)
+				break
+			}
+		}
+	}
+	if m.panes.Panes[m.focus] == nil {
+		m.focus = ChatPaneID
+	}
+	if m.inputSel != nil {
+		m.inputSel = nil
+	}
+	return len(removed)
 }
 
 func (m *Model) askSideQuestion(question string) tea.Cmd {

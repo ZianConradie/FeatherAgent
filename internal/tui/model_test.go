@@ -1054,3 +1054,54 @@ func TestTodoIsolationAcrossSessionsSwitchingRestorationAndNewSessions(t *testin
 		t.Fatalf("session record todo was not restored: %+v", pane)
 	}
 }
+
+func TestClearCommandPreservesProtectedPanesAndDropsStaleQueueEntries(t *testing.T) {
+	model := New(nil)
+	model.panes = NewPaneManager(120, 40)
+	model.panes.Add(Pane{ID: "completed-a", Tool: "read_file", Kind: "code", Status: PaneCompleted})
+	model.panes.Add(Pane{ID: "completed-b", Tool: "edit_file", Kind: "diff", Status: PaneFailed})
+	model.panes.Add(Pane{ID: "active", Tool: "terminal", Kind: "terminal", Status: PaneRunning})
+	model.panes.Add(Pane{ID: "subagent", Tool: "subagent", Kind: "subagent", Status: PaneRunning})
+	model.panes.AddPersistent(Pane{ID: "todo", Tool: "todo", Kind: "todo"})
+	model.panes.Queue = append(model.panes.Queue, PaneRequest{Pane: Pane{ID: "queued-done", Tool: "read_file", Status: PaneCompleted}}, PaneRequest{Pane: Pane{ID: "queued-running", Tool: "terminal", Status: PaneRunning}})
+	model.callPanes = map[string]layout.ID{"old-call": "completed-a", "active-call": "active"}
+	model.focus = "completed-a"
+	model.handleInput("/clear")
+	if model.panes.Panes["completed-a"] != nil || model.panes.Panes["completed-b"] != nil {
+		t.Fatal("completed pane remains")
+	}
+	for _, id := range []layout.ID{ChatPaneID, "active", "subagent", "todo"} {
+		if model.panes.Panes[id] == nil {
+			t.Fatalf("protected pane %s missing", id)
+		}
+	}
+	for _, r := range model.panes.Queue {
+		if r.Pane.ID == "queued-done" {
+			t.Fatal("cleared queued completion survived")
+		}
+	}
+	if len(model.panes.Queue) != 0 || model.panes.Panes["queued-running"] == nil {
+		t.Fatalf("queued running request not admitted: queue=%v", model.panes.Queue)
+	}
+	if model.focus != ChatPaneID || model.callPanes["old-call"] != "" || model.callPanes["active-call"] != "active" {
+		t.Fatalf("focus/call panes stale: %q %+v", model.focus, model.callPanes)
+	}
+	if !model.panes.Tree.Contains(ChatPaneID, model.panes.Width, model.panes.Height) {
+		t.Fatal("chat missing from layout")
+	}
+	model.handleInput("/clear")
+	if !strings.Contains(model.status, "cleared 0") {
+		t.Fatalf("repeat clear status=%q", model.status)
+	}
+}
+
+func TestClearCommandRegisteredAndHelpDiscoverable(t *testing.T) {
+	if got := commandMatches("/cl"); len(got) != 1 || got[0] != "/clear" {
+		t.Fatalf("autocomplete=%v", got)
+	}
+	m := New(nil)
+	m.handleInput("/help")
+	if !strings.Contains(m.overlay, "/clear") {
+		t.Fatal("help omits /clear")
+	}
+}

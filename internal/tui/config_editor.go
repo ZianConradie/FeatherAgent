@@ -345,6 +345,13 @@ const (
 	noteRestart   = "restart"
 )
 
+func effectiveMaxPanes(value int) int {
+	if value == 0 {
+		return DefaultMaxPanes
+	}
+	return value
+}
+
 // openSettingsOverlay presents the editable application settings. Saving
 // validates every value first; only the permission mode is applied live.
 func (m *Model) openSettingsOverlay() {
@@ -373,6 +380,7 @@ func (m *Model) openSettingsOverlay() {
 		{Label: "RTK timeout seconds", Value: strconv.Itoa(cfg.RTK.TimeoutSeconds), Editable: true, Note: noteRestart},
 		{Label: "Permission mode", Value: cfg.PermissionMode(), Editable: true, Note: noteImmediate},
 		{Label: "Subagent concurrency", Value: strconv.Itoa(cfg.SubagentConcurrency), Editable: true, Note: noteRestart},
+		{Label: "Maximum Panes", Value: strconv.Itoa(effectiveMaxPanes(cfg.MaxPanes)), Editable: true, Note: noteRestart},
 	}
 	form := &overlayForm{
 		Title:     "Settings",
@@ -413,6 +421,13 @@ func (m *Model) openSettingsOverlay() {
 		if err != nil {
 			return "", err
 		}
+		maxPanes, err := formInt(form, 12, "maximum panes")
+		if err != nil {
+			return "", err
+		}
+		if maxPanes < 1 || maxPanes > 32 {
+			return "", fmt.Errorf("maximum panes must be between 1 and 32")
+		}
 		rtk, err := parseRTKEnabled(strings.TrimSpace(form.Fields[7].Value))
 		if err != nil {
 			return "", err
@@ -430,12 +445,14 @@ func (m *Model) openSettingsOverlay() {
 		updated.RTK.TimeoutSeconds = rtkTimeout
 		updated.Permissions.Mode = strings.TrimSpace(form.Fields[10].Value)
 		updated.SubagentConcurrency = concurrency
+		updated.MaxPanes = maxPanes
 		if err := updated.Validate(); err != nil {
 			return "", err
 		}
 		if err := config.SaveSettings(m.workingDir(), updated); err != nil {
 			return "", err
 		}
+		m.panes.SetMax(maxPanes)
 		if m.permissions != nil {
 			mode, err := permissions.ParseMode(updated.PermissionMode())
 			if err != nil {
