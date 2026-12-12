@@ -5,8 +5,10 @@
 - [x] `/clear`: remove completed ordinary tool panes while preserving active/protected panes, queue semantics, focus and session data. Commit `5045e9a`.
 - [x] Maximum Panes (8 default; 1–32): persisted, editable, dynamically applied and regression-qualified through `6c97bda`.
 - [x] Inspect current subagent architecture and record focused audit below.
-- [x] Implement concise active-assignment context and close/delegate reservation cleanup (`pending commit`).
-- [ ] Complete documentation/release notes and cross-platform/local/native CI qualification.
+- [x] Implement concise active-assignment context and close/delegate reservation cleanup (`cb2cb8c`).
+- [x] Documentation and draft release notes (`de38e3b`).
+- [x] Local suites, race suite, vet, verify script and diff check passed.
+- [x] Native GitHub Actions matrix passed (run 48997094613).
 
 ## Architectural decisions
 
@@ -19,7 +21,7 @@
 | Area | Current behavior / evidence | Limitation and minimal next step | Benefit / risk / tests |
 |---|---|---|---|
 | Creation/lifecycle | `internal/subagents/subagents.go`: `Delegate` allocates ID, checks profile/concurrency/retention, builds worker; `Worker.run` resolves completed/failed/cancelled and emits once by single run path. | Fixed: close racing factory completion now decrements the reserved active slot before return; regression test added. | Prevent leaked active count; low risk; race-tested. |
-| Context/model | Child gets only task and optional supplied context; `subagentPrompt` uses parent prompt/profile/task; provider/profile config comes from factory. | Prompt does not reveal sibling assignments; ownership can be added as concise manager index, but avoid entire histories. | Less duplicate investigations; low/moderate prompt impact; test active assignment descriptions. |
+| Context/model | Child gets only task and optional supplied context; `subagentPrompt` uses parent prompt/profile/task; provider/profile config comes from factory. | Prompt inherits parent prompt through factory and otherwise receives only task/supplied context; no full parent transcript is copied by manager. Active assignments are now supplied concisely by delegate tool when no explicit context is provided (see assignment row). |
 | Assignment/dedup | `tools.go` accepts agent/task/context, concurrency checks only; no assignment registry beyond retained `Workers()`. | Duplicate work is not detected or made visible to parent. Provide deterministic active-assignment listing/context; do not reject same tasks. | Parent can coordinate; low risk; test precise task visibility without enforcement. |
 | Completion/event delivery | `Worker.run` enqueues all terminal reports to manager inbox, emits lifecycle to buffered channel; `NotifyParentMessages` coalesces wake. TUI drains mailbox and resumes only while idle. | Lifecycle channel events are best-effort (buffer 128), but parent report mailbox is durable; TUI periodically syncs workers. No user-facing loss found. Burst test remains useful. | Existing wake + sync retained; avoid redundant redesign. |
 | Cancellation | Context cancellation becomes `StatusCancelled`; reports to parent. TUI cancels manager on `/cancel`; session switching blocks while active agents. | `Worker.Cancel` is repeatable but underlying context handles idempotency; test cancellation and completion race. | Explicit single terminal outcome; low risk; gated-provider race test. |
@@ -39,4 +41,4 @@
 
 - Shared working-tree concurrent writes are not conflict-locked; advise independent file ownership.
 - Lifecycle channel is best-effort; durable parent mailbox and TUI state sync are the user-facing recovery path. Verify burst behavior.
-- Native GitHub Actions CI and release notes are pending.
+- Shared working-tree conflicts and best-effort lifecycle event channel remain documented limitations; parent completion mailbox remains durable.
