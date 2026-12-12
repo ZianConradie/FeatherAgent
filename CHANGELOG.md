@@ -2,6 +2,26 @@
 
 All notable changes for FeatherAgent are documented here.
 
+## v0.4.0 — The Orchestration Update
+
+Release candidate: prerelease; see `RELEASE_NOTES_v0.4.0.md`.
+
+### Added
+- Configurable Maximum Panes in `/settings` and YAML (`max_panes`), default 8 and range 1–32; effective capacity adapts to terminal dimensions. Changes apply immediately, eligible queued work resumes, and running/protected panes are not evicted.
+- `/clear` removes completed ordinary tool panes from the visible layout without clearing conversation context/history; chat, todo/clarification, running tool, and subagent panes remain protected.
+- Delegation supplies concise active assignment awareness to newly delegated tasks when explicit context is omitted; deliberately parallel assignments remain allowed.
+
+### Reliability and verification
+- Release reserved subagent concurrency when manager shutdown races with worker factory completion.
+- Added regressions for pane clear/capacity/resize and subagent assignment/shutdown handling.
+- Existing limitations: concurrent subagents share a project working tree and writes to the same file are not automatically serialized; coordinate file ownership. The lifecycle event stream is best-effort, while terminal completion reports use the parent mailbox. Subagents remain disposable, bounded-concurrency workers and cannot delegate recursively.
+
+### Platform support
+- Linux AMD64 — supported.
+- Windows AMD64 — beta.
+- macOS AMD64 and ARM64 — experimental.
+- See `RELEASE_NOTES_v0.4.0.md`; classifications unchanged.
+
 ## v0.3.1 — The Reliability Update
 
 ### Reliability

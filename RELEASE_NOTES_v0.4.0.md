@@ -1,23 +1,20 @@
-# FeatherAgent v0.4.0 — The Orchestration Update (Draft)
+# FeatherAgent v0.4.0 — The Orchestration Update
 
-Status: development draft; not a published release.
+FeatherAgent v0.4.0 improves pane management and lightweight subagent coordination. Platform support classifications remain unchanged: Linux AMD64 supported; Windows AMD64 beta; macOS AMD64 and ARM64 experimental. Automated CI does not replace interactive platform qualification.
 
-## User-facing changes
+## Added
 
-- `/clear` removes completed ordinary tool panes from the current tiled view. It preserves conversation history/context, chat, running tools, todo/clarification panes, and subagent panes. Queued running panes remain eligible to appear as space opens.
-- Maximum Panes is configurable in `/settings` and YAML as `max_panes`. It defaults to 8 and accepts 1–32; effective capacity also respects available terminal dimensions. Changes apply immediately.
-- Delegation now passes a compact list of active assignments to later workers when no explicit context is supplied, helping agents coordinate without rejecting deliberate parallel review.
+- **Configurable Maximum Panes.** Set Maximum Panes in `/settings` or `max_panes` in YAML. The default is 8; values from 1 to 32 are supported. Capacity changes apply immediately and effective layout capacity also respects terminal dimensions. Increasing capacity resumes eligible queued requests. When reducing capacity, only eligible completed panes are evicted; running or protected panes remain.
+- **`/clear`.** Remove completed ordinary tool panes from the visible tiling layout. Chat, conversation history/context, todo/clarification panes, running tools and subagent panes are preserved. Queued running tools remain eligible to appear as capacity permits.
+- **Active assignment awareness.** If no explicit context is supplied to a delegation, the new subagent receives a concise list of current assignments. This supports coordination but does not reject duplicate-looking work or replace deliberate independent review.
 
-## Reliability and internal improvements
+## Reliability
 
-- Close racing worker creation releases its reserved concurrency slot.
-- Added deterministic regression coverage for pane clearing, capacity, resize and subagent assignment/shutdown behavior.
-- Existing async mailbox completion wakeups, bounded concurrency, permission forks, and disposable workers remain in use.
+- A subagent factory completing after manager shutdown now releases its reserved concurrency slot rather than leaking active capacity.
+- Regression tests cover pane clearing, configured capacity, adaptive resize and subagent coordination/shutdown paths.
 
-## Verification status
+## Remaining limitations
 
-Pending final local, race, vet, package and native GitHub Actions verification. Not release-qualified until the development tracker records green results for all required platforms.
-
-## Platform support
-
-Linux AMD64 supported; Windows AMD64 beta; macOS AMD64 and ARM64 experimental (unchanged).
+- Subagents share the project working tree; simultaneous modifications to the same file are not automatically serialized or conflict-resolved. Coordinate ownership of files for parallel changes.
+- Lifecycle events on the manager event stream are best-effort. Terminal completion reports use the parent mailbox and the TUI also synchronizes worker state.
+- Subagents remain disposable workers, bounded by configured concurrency, and cannot recursively delegate. They have no automatic semantic duplicate-task detector.

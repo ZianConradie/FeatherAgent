@@ -24,7 +24,13 @@ These are preliminary measurements, not guaranteed savings
 or equivalent billing comparisons.
 
 
-> **Current release: v0.3.1 — The Reliability Update.** Linux AMD64 is supported. Windows AMD64 is beta; manual beta testing confirmed launch, but comprehensive interactive qualification was not completed. macOS AMD64 and ARM64 are experimental; manual macOS testing is unavailable. Native CI exercises builds, package/install paths and full Go suites on all four targets, but does not establish complete interactive platform qualification. See [release notes](RELEASE_NOTES_v0.3.1.md) and [platform installation instructions](BETA_TESTING.md).
+> **Current public release: v0.3.1 — The Reliability Update.** FeatherAgent v0.4.0 is the current development prerelease (pending final publication). Linux AMD64 is supported. Windows AMD64 is beta; manual beta testing confirmed launch, but comprehensive interactive qualification was not completed. macOS AMD64 and ARM64 are experimental; manual macOS testing is unavailable. Native CI exercises builds, package/install paths and full Go suites on all four targets, but does not establish complete interactive platform qualification. See [release notes](RELEASE_NOTES_v0.3.1.md) and [platform installation instructions](BETA_TESTING.md).
+
+## FeatherAgent v0.4.0 — The Orchestration Update
+
+This development prerelease adds configurable Maximum Panes (1–32, default 8), a visual `/clear` command for completed ordinary tool panes, and concise active-assignment awareness when delegating subagent tasks. `/clear` does not remove conversation history or model context; it preserves chat, todo/clarification panes, running tools and subagents. Pane capacity adapts to terminal dimensions and settings changes apply immediately.
+
+Subagents continue to share the project working tree: simultaneous writes to the same file are not automatically coordinated, so assign distinct file ownership for parallel changes. Lifecycle events are best-effort; completion reports use the parent mailbox. Subagents remain disposable, bounded-concurrency workers and cannot recursively delegate. Platform classifications are unchanged: Linux AMD64 supported, Windows AMD64 beta, macOS AMD64/ARM64 experimental. See `RELEASE_NOTES_v0.4.0.md`.
 
 ## v0.3.1 platform support
 
