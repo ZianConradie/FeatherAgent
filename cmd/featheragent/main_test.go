@@ -10,6 +10,7 @@ import (
 
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/demo"
+	"github.com/featheragent/featheragent/internal/runtimebuild"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/subagents"
 )
@@ -39,7 +40,7 @@ func TestSubagentEventsPersistWithAgentID(t *testing.T) {
 		},
 	})
 	t.Cleanup(func() { _ = manager.Close() })
-	bindSubagentPersistence(manager, store, metadata.ID)
+	runtimebuild.BindSubagentPersistence(manager, store, metadata.ID)
 	worker, err := manager.Delegate("worker", "persist me", "")
 	if err != nil {
 		t.Fatal(err)
