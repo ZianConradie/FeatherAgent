@@ -28,7 +28,7 @@ or equivalent billing comparisons.
 
 ## v0.3.0 beta and platform support
 
-The v0.3.0 cross-platform beta has automated native CI coverage for Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64. macOS is **experimental**: CI and packaging checks passed, but manual macOS testing has not been completed. Manual Windows beta testing is also pending; automated tests are not a substitute for interactive user testing. Downloadable beta builds are temporary CI artifacts, not releases; see [BETA_TESTING.md](BETA_TESTING.md) for Windows installation, testing and bug reporting, and [draft release notes](RELEASE_NOTES_v0.3.0.md). Latest verified artifact run: [#48954050997](https://github.com/ZianConradie/FeatherAgent/actions/runs/48954050997).
+The v0.3.0 cross-platform beta has automated native CI coverage for Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64. macOS is **experimental**: CI and packaging checks passed, but manual macOS testing has not been completed. Manual Windows beta testing is also pending; automated tests are not a substitute for interactive user testing. Downloadable beta builds are temporary CI artifacts, not releases; see [BETA_TESTING.md](BETA_TESTING.md) for Windows installation, testing and bug reporting, and [draft release notes](RELEASE_NOTES_v0.3.0.md). Latest verified artifact run: [#48954050997](https://github.com/ZianConradie/FeatherAgent/actions/runs/48964672461).
 
 Cross-platform beta installation is documented separately in [BETA_TESTING.md](BETA_TESTING.md). Windows AMD64 has a user-local ZIP installer. macOS architecture-specific packages remain experimental.
 

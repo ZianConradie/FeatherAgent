@@ -15,11 +15,11 @@ Native package builds and installation checks now cover Linux AMD64, Windows AMD
 
 ## Qualification evidence and limits
 
-Automated native CI run [#48954050997](https://github.com/ZianConradie/FeatherAgent/actions/runs/48954050997) passed on all four target architectures, including full Go suites and native package checks. Focused local race-detector tests passed for tools, agent, TUI, RTK, web, config and usage packages. CI/package checks are automated verification, not interactive user acceptance testing. Manual Windows/macOS testing remains outstanding; macOS is experimental. Packages linked below are temporary CI artifacts, not published release downloads.
+Automated native CI run [#48954050997](https://github.com/ZianConradie/FeatherAgent/actions/runs/48964672461) passed on all four target architectures, including full Go suites and native package checks. Focused local race-detector tests passed for tools, agent, TUI, RTK, web, config and usage packages. CI/package checks are automated verification, not interactive user acceptance testing. Manual Windows/macOS testing remains outstanding; macOS is experimental. Packages linked below are temporary CI artifacts, not published release downloads.
 
-- [Linux AMD64 beta package](https://github.com/ZianConradie/FeatherAgent/actions/runs/48954050997) — `featheragent-linux-amd64`
-- [Windows AMD64 beta package](https://github.com/ZianConradie/FeatherAgent/actions/runs/48954050997) — `featheragent-windows-amd64`
-- [macOS AMD64 experimental package](https://github.com/ZianConradie/FeatherAgent/actions/runs/48954050997) — `featheragent-darwin-amd64`
-- [macOS ARM64 experimental package](https://github.com/ZianConradie/FeatherAgent/actions/runs/48954050997) — `featheragent-darwin-arm64`
+- [Linux AMD64 beta package](https://github.com/ZianConradie/FeatherAgent/actions/runs/48964672461) — `featheragent-linux-amd64`
+- [Windows AMD64 beta package](https://github.com/ZianConradie/FeatherAgent/actions/runs/48964672461) — `featheragent-windows-amd64`
+- [macOS AMD64 experimental package](https://github.com/ZianConradie/FeatherAgent/actions/runs/48964672461) — `featheragent-darwin-amd64`
+- [macOS ARM64 experimental package](https://github.com/ZianConradie/FeatherAgent/actions/runs/48964672461) — `featheragent-darwin-arm64`
 
 See [BETA_TESTING.md](BETA_TESTING.md) for Windows installation, practical checks and bug reporting. See [CROSS_PLATFORM.md](CROSS_PLATFORM.md) for detailed scope and evidence.

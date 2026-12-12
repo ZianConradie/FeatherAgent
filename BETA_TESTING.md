@@ -4,7 +4,7 @@ This is a beta build, not a stable release. Back up important project and user d
 
 ## Download and install (Windows AMD64)
 
-1. Open the latest verified [GitHub Actions run](https://github.com/ZianConradie/FeatherAgent/actions/runs/48954050997) and download the `featheragent-windows-amd64` artifact from the **Artifacts** section. GitHub downloads it as a ZIP containing the app ZIP and checksum file.
+1. Open the latest verified [GitHub Actions run](https://github.com/ZianConradie/FeatherAgent/actions/runs/48964672461) and download the `featheragent-windows-amd64` artifact from the **Artifacts** section. GitHub downloads it as a ZIP containing the app ZIP and checksum file.
 2. Create a folder such as `Downloads\FeatherAgent-beta`, extract the downloaded artifact ZIP there, then extract `FeatherAgent-windows-amd64.zip` in that folder. You should see a `FeatherAgent` folder and the checksum sidecar. The `FeatherAgent` folder contains `install.ps1` and `uninstall.ps1`.
 3. (Recommended) Open PowerShell in the folder with the app ZIP and checksum, then run `Get-FileHash .\FeatherAgent-windows-amd64.zip -Algorithm SHA256`. Compare the `Hash` value with the text in `FeatherAgent-windows-amd64.zip.sha256`. Continue only when they match.
 4. In File Explorer, open the extracted `FeatherAgent` folder. Right-click in empty space and choose **Open in Terminal** (or open PowerShell and `cd` to that folder). Run `.\install.ps1`. The installer finds the ZIP alongside the script, installs for your Windows user, and adds its install folder to your user PATH. It does not need administrator access or change PowerShell's execution policy. If Windows blocks the unsigned beta, do not bypass security warnings; stop and report the issue.
