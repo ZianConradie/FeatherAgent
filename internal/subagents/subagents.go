@@ -68,6 +68,9 @@ type PersistedEvent struct {
 	Content string
 	Output  string
 	Data    json.RawMessage
+	Profile string
+	Task    string
+	Status  Status
 }
 
 type WorkerDeps struct {
@@ -165,6 +168,20 @@ func (m *Manager) NotifyParentMessages() {
 func (m *Manager) SetPersist(persist func(PersistedEvent) error) {
 	m.mu.Lock()
 	m.persist = persist
+	m.mu.Unlock()
+}
+func (m *Manager) AddPersist(persist func(PersistedEvent) error) {
+	if persist == nil {
+		return
+	}
+	m.mu.Lock()
+	previous := m.persist
+	m.persist = func(ev PersistedEvent) error {
+		if previous != nil {
+			_ = previous(ev)
+		}
+		return persist(ev)
+	}
 	m.mu.Unlock()
 }
 
@@ -411,7 +428,7 @@ func (m *Manager) Delegate(profileName, task, suppliedContext string) (*Worker, 
 		handler(worker)
 	}
 	m.emit(Event{Type: EventSpawned, AgentID: id, Profile: worker.Profile, Task: task})
-	worker.persist(PersistedEvent{AgentID: id, Type: "subagent_spawned", Content: fmt.Sprintf("profile: %s\ntask: %s", worker.Profile, task), Data: mustJSON(map[string]any{"profile": worker.Profile, "task": task})})
+	worker.persist(PersistedEvent{AgentID: id, Type: "subagent_spawned", Content: fmt.Sprintf("profile: %s\ntask: %s", worker.Profile, task), Data: mustJSON(map[string]any{"profile": worker.Profile, "task": task, "status": StatusRunning}), Profile: worker.Profile, Task: task, Status: StatusRunning})
 	go worker.run()
 	return worker, nil
 }
@@ -604,6 +621,7 @@ type Worker struct {
 
 	manager *Manager
 	ctx     context.Context
+	turnID  string
 	cancel  context.CancelFunc
 	done    chan struct{}
 	once    sync.Once
@@ -643,6 +661,14 @@ func (w *Worker) Result() agent.Result {
 	return w.result
 }
 
+// Snapshot returns an immutable copy of the worker's public inspection state.
+func (w *Worker) Snapshot() (Status, []agent.Event, agent.Result) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.status, append([]agent.Event(nil), w.history...), w.result
+}
+func (w *Worker) Assignment() (string, string) { return w.Profile, w.Task }
+func (w *Worker) Manager() *Manager            { return w.manager }
 func (w *Worker) Cancel() {
 	if w == nil {
 		return
@@ -755,11 +781,11 @@ func (w *Worker) run() {
 			report = "(no final text)"
 		}
 		w.manager.enqueueParent(fmt.Sprintf("Subagent %s (%s) completed:\n%s", w.ID, w.Profile, report))
-		w.persist(PersistedEvent{AgentID: w.ID, Type: "subagent_completed", Content: report})
+		w.persist(PersistedEvent{AgentID: w.ID, Type: "subagent_completed", Content: report, Data: mustJSON(map[string]any{"profile": w.Profile, "task": w.Task, "status": StatusCompleted}), Profile: w.Profile, Task: w.Task, Status: StatusCompleted})
 	}
 	if status == StatusFailed || status == StatusCancelled {
 		w.manager.enqueueParent(fmt.Sprintf("Subagent %s (%s) %s: %v", w.ID, w.Profile, status, result.Err))
-		w.persist(PersistedEvent{AgentID: w.ID, Type: "subagent_" + string(status), Content: errorString(result.Err)})
+		w.persist(PersistedEvent{AgentID: w.ID, Type: "subagent_" + string(status), Content: errorString(result.Err), Data: mustJSON(map[string]any{"profile": w.Profile, "task": w.Task, "status": status, "result": result.Text}), Profile: w.Profile, Task: w.Task, Status: status})
 	}
 	w.manager.emit(Event{Type: eventType, AgentID: w.ID, Profile: w.Profile, Text: result.Text, Err: result.Err})
 	w.mu.Lock()
@@ -794,7 +820,8 @@ func (w *Worker) persistEvent(event agent.Event) {
 	if content == "" && output == "" && event.ToolName == "" {
 		return
 	}
-	w.persist(PersistedEvent{AgentID: w.ID, Type: "subagent_event", Content: content, Output: output, Data: event.Data})
+	payload, _ := json.Marshal(event)
+	w.persist(PersistedEvent{AgentID: w.ID, Type: "subagent_event", Content: content, Output: output, Data: payload, Profile: w.Profile, Task: w.Task, Status: w.Status()})
 }
 
 func (w *Worker) persist(event PersistedEvent) {

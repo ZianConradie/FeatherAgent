@@ -39,9 +39,12 @@ type Record struct {
 	AgentID    string           `json:"agent_id,omitempty"`
 	// Context is a compacted replacement context. The original records remain
 	// untouched; replay starts from the latest context and appends later records.
-	Context  []agent.Message `json:"context,omitempty"`
-	Duration time.Duration   `json:"duration,omitempty"`
-	Data     json.RawMessage `json:"data,omitempty"`
+	Context       []agent.Message `json:"context,omitempty"`
+	Duration      time.Duration   `json:"duration,omitempty"`
+	Data          json.RawMessage `json:"data,omitempty"`
+	WorkerProfile string          `json:"worker_profile,omitempty"`
+	WorkerTask    string          `json:"worker_task,omitempty"`
+	WorkerStatus  string          `json:"worker_status,omitempty"`
 }
 
 type Session struct {

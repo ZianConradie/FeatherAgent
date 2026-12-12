@@ -37,7 +37,20 @@ type Interaction struct {
 	Questions []interaction.Question `json:"questions,omitempty"`
 	CreatedAt time.Time              `json:"created_at"`
 }
+type SubagentStatus string
+type SubagentView struct {
+	ID        string         `json:"id"`
+	SessionID string         `json:"session_id"`
+	Profile   string         `json:"profile"`
+	Task      string         `json:"task"`
+	Status    SubagentStatus `json:"status"`
+	History   []agent.Event  `json:"history,omitempty"`
+	Reasoning []agent.Event  `json:"reasoning,omitempty"`
+	Result    string         `json:"result,omitempty"`
+	Usage     any            `json:"usage,omitempty"`
+}
 type Snapshot struct {
+	Subagents     []SubagentView    `json:"subagents,omitempty"`
 	Configuration *ConfigView       `json:"configuration,omitempty"`
 	Interactions  []Interaction     `json:"interactions,omitempty"`
 	Session       sessions.Metadata `json:"session"`

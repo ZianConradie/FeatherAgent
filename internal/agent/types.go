@@ -107,6 +107,7 @@ const (
 	EventInteractionRequested EventType = "interaction.requested"
 	EventInteractionResolved  EventType = "interaction.resolved"
 	EventConfigChanged        EventType = "config.changed"
+	EventSubagent             EventType = "subagent.event"
 	EventAgentMessage         EventType = "agent.message"
 	EventPermissionAsked      EventType = "permission.requested"
 	EventPermissionDone       EventType = "permission.resolved"

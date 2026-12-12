@@ -35,6 +35,7 @@ type Interaction struct {
 	CreatedAt                                              time.Time
 }
 type Snapshot struct {
+	Subagents     []Subagent
 	Session       Session
 	Messages      []Message
 	Interactions  []Interaction
@@ -78,7 +79,7 @@ type Usage struct {
 }
 type Config = gateway.ConfigView
 type ConfigUpdate = gateway.ConfigUpdate
-type Subagent struct{ ID, Name, Status, Task string }
+type Subagent = gateway.SubagentView
 type API interface {
 	Create(context.Context, string) (Session, error)
 	Resume(context.Context, string) (Session, error)
@@ -95,6 +96,11 @@ type API interface {
 	Config(context.Context, string, gateway.ConfigScope) (Config, error)
 	UpdateConfig(context.Context, string, ConfigUpdate) error
 	Usage(context.Context, string) ([]Usage, error)
+	ListSubagents(context.Context, string) ([]Subagent, error)
+	GetSubagent(context.Context, string, string) (Subagent, error)
+	MessageSubagent(context.Context, string, string, string) error
+	SteerSubagent(context.Context, string, string, string) error
+	CancelSubagent(context.Context, string, string) error
 }
 type GatewayAdapter struct {
 	Gateway *gateway.Gateway
@@ -215,7 +221,7 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 	return out
 }
 func copySnapshot(s gateway.Snapshot) Snapshot {
-	o := Snapshot{Session: meta(s.Session), Sequence: s.Sequence}
+	o := Snapshot{Session: meta(s.Session), Sequence: s.Sequence, Subagents: append([]Subagent(nil), s.Subagents...)}
 	if s.Configuration != nil {
 		cfg := *s.Configuration
 		cfg.Providers = cloneProviderMap(cfg.Providers)
@@ -359,3 +365,40 @@ func (a *GatewayAdapter) Usage(c context.Context, id string) ([]Usage, error) {
 }
 
 var _ API = (*GatewayAdapter)(nil)
+
+func (a *GatewayAdapter) ListSubagents(c context.Context, id string) ([]Subagent, error) {
+	if e := c.Err(); e != nil {
+		return nil, e
+	}
+	xs, err := a.Gateway.ListSubagents(id)
+	out := make([]Subagent, len(xs))
+	for i, x := range xs {
+		out[i] = gateway.SubagentView{ID: x.ID, SessionID: x.SessionID, Profile: x.Profile, Task: x.Task, Status: x.Status, History: x.History, Result: x.Result}
+	}
+	return out, err
+}
+func (a *GatewayAdapter) GetSubagent(c context.Context, id, worker string) (Subagent, error) {
+	if e := c.Err(); e != nil {
+		return Subagent{}, e
+	}
+	x, err := a.Gateway.GetSubagent(id, worker)
+	return gateway.SubagentView{ID: x.ID, SessionID: x.SessionID, Profile: x.Profile, Task: x.Task, Status: x.Status, History: x.History, Result: x.Result}, err
+}
+func (a *GatewayAdapter) MessageSubagent(c context.Context, id, worker, text string) error {
+	if e := c.Err(); e != nil {
+		return e
+	}
+	return a.Gateway.MessageSubagent(id, worker, text)
+}
+func (a *GatewayAdapter) SteerSubagent(c context.Context, id, worker, text string) error {
+	if e := c.Err(); e != nil {
+		return e
+	}
+	return a.Gateway.SteerSubagent(id, worker, text)
+}
+func (a *GatewayAdapter) CancelSubagent(c context.Context, id, worker string) error {
+	if e := c.Err(); e != nil {
+		return e
+	}
+	return a.Gateway.CancelSubagent(id, worker)
+}

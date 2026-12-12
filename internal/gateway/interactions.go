@@ -238,7 +238,6 @@ func attachInteractionHandlers(g *Gateway, e *entry, t *turn) {
 		})
 	}
 	if m, ok := e.session.Subagents.(*subagents.Manager); ok && m != nil {
-		m.SetWorkerHandler(func(w *subagents.Worker) { g.attachWorkerInteractions(e, t, w) })
 		for _, w := range m.Workers() {
 			g.attachWorkerInteractions(e, t, w)
 		}

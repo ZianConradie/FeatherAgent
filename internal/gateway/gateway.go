@@ -11,6 +11,7 @@ import (
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/runtimebuild"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/subagents"
 	"github.com/featheragent/featheragent/internal/tokens"
 	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/usage"
@@ -55,6 +56,7 @@ type entry struct {
 	pending            map[string]*pendingInteraction
 	interactionHistory map[string]Interaction
 	configVersion      uint64
+	subagentCancels    map[string]context.CancelFunc
 	closing            bool
 	closed             bool
 	closeErr           error
@@ -172,7 +174,11 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 			return nil, err
 		}
 	}
-	g.sessions[meta.ID] = &entry{session: wrapped, steering: make(chan string, 32), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...), pending: make(map[string]*pendingInteraction), interactionHistory: make(map[string]Interaction)}
+	e := &entry{session: wrapped, steering: make(chan string, 32), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...), pending: make(map[string]*pendingInteraction), interactionHistory: make(map[string]Interaction), subagentCancels: make(map[string]context.CancelFunc)}
+	g.sessions[meta.ID] = e
+	if subs != nil {
+		g.attachSubagents(e, subs)
+	}
 	return wrapped, nil
 }
 func (g *Gateway) Get(id string) (*sessions.Runtime, error) {
@@ -299,6 +305,9 @@ func (g *Gateway) closeEntry(e *entry) error {
 	done := e.closeDone
 	t := e.active
 	e.mu.Unlock()
+	if manager, ok := e.session.Subagents.(*subagents.Manager); ok && manager != nil {
+		_ = manager.Close()
+	}
 	if t != nil {
 		if t.cancel != nil {
 			t.cancel()
@@ -395,6 +404,33 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 	}
 	snapshot := Snapshot{Session: e.session.Session, Messages: append([]agent.Message(nil), e.state...), Sequence: e.sequence}
 	snapshot.Configuration, _ = snapshotConfigLocked(e)
+	if manager, ok := e.session.Subagents.(*subagents.Manager); ok && manager != nil {
+		for _, info := range g.persistedSubagents(e) {
+			found := false
+			for _, w := range manager.Workers() {
+				if w.ID == info.ID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				snapshot.Subagents = append(snapshot.Subagents, SubagentView{ID: info.ID, SessionID: info.SessionID, Profile: info.Profile, Task: info.Task, Status: info.Status, History: info.History, Reasoning: info.Reasoning, Result: info.Result})
+			}
+		}
+	}
+	if m := e.session.Subagents; m != nil {
+		if manager, ok := m.(*subagents.Manager); ok && manager != nil {
+			for _, w := range manager.Workers() {
+				status, hist, result := w.Snapshot()
+				snapshot.Subagents = append(snapshot.Subagents, SubagentView{ID: w.ID, SessionID: id, Profile: w.Profile, Task: w.Task, Status: SubagentStatus(status), History: hist, Result: result.Text})
+			}
+		}
+	}
+	if manager, ok := e.session.Subagents.(*subagents.Manager); !ok || manager == nil {
+		for _, info := range g.persistedSubagents(e) {
+			snapshot.Subagents = append(snapshot.Subagents, SubagentView{ID: info.ID, SessionID: info.SessionID, Profile: info.Profile, Task: info.Task, Status: info.Status, History: info.History, Reasoning: info.Reasoning, Result: info.Result})
+		}
+	}
 	for _, p := range e.pending {
 		snapshot.Interactions = append(snapshot.Interactions, p.public)
 	}

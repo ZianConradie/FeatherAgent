@@ -558,9 +558,13 @@ func BindSubagentPersistence(manager *subagents.Manager, store *sessions.Store, 
 		return
 	}
 	manager.SetPersist(func(event subagents.PersistedEvent) error {
-		return store.Append(sessionID, sessions.Record{
-			Type: event.Type, Content: event.Content, Output: event.Output, AgentID: event.AgentID,
-		})
+		rec := sessions.Record{Type: event.Type, Content: event.Content, Output: event.Output, AgentID: event.AgentID, Data: event.Data}
+		if worker, ok := manager.Worker(event.AgentID); ok {
+			rec.WorkerProfile = worker.Profile
+			rec.WorkerTask = worker.Task
+			rec.WorkerStatus = string(worker.Status())
+		}
+		return store.Append(sessionID, rec)
 	})
 }
 
