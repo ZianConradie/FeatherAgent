@@ -117,6 +117,32 @@ jobs:
           & (Join-Path $out 'uninstall.ps1') -InstallDir $install
           if (Test-Path $install) { throw 'Uninstaller left installation directory' }
           Remove-Item $out,$install -Recurse -Force -ErrorAction SilentlyContinue
+      - name: Build and test native macOS distribution
+        if: ${{ matrix.goos == 'darwin' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/Feather Agent Distribution"
+          prefix="$RUNNER_TEMP/Feather Agent Install"
+          packaging/macos/build.sh "$out"
+          archive="$out/featheragent-darwin-${{ matrix.goarch }}.zip"
+          shasum -a 256 -c "$archive.sha256"
+          unzip -q "$archive" -d "$out/extracted"
+          pkg="$out/extracted/FeatherAgent"
+          test -x "$pkg/bin/featheragent" && test -x "$pkg/bin/feather-rtk"
+          test -f "$pkg/share/ddgs/setup.sh"
+          FEATHERAGENT_PREFIX="$prefix" bash "$pkg/install.sh"
+          test -x "$prefix/bin/featheragent"
+          user="$RUNNER_TEMP/Feather Agent User Data"
+          mkdir -p "$user"
+          FEATHERAGENT_CONFIG_HOME="$user" "$prefix/bin/featheragent" -h
+          printf keep > "$prefix/lib/featheragent/credentials.json"
+          printf keep-session > "$prefix/lib/featheragent/sessions"
+          FEATHERAGENT_PREFIX="$prefix" bash "$pkg/install.sh"
+          test "$(cat "$prefix/lib/featheragent/credentials.json")" = keep
+          test "$(cat "$prefix/lib/featheragent/sessions")" = keep-session
+          FEATHERAGENT_PREFIX="$prefix" bash "$pkg/uninstall.sh"
+          test ! -e "$prefix/bin/featheragent" && test ! -e "$prefix/lib/featheragent"
       - name: Run complete Go test suite
         if: ${{ always() }}
         run: go test -count=1 ./...

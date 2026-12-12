@@ -192,3 +192,22 @@ Targeted native shell CI in run [#48810697396](https://github.com/ZianConradie/F
 Terminal foreground and background execution share the platform shell resolver. `FEATHERAGENT_SHELL` explicitly selects a shell; otherwise Windows prefers PowerShell 7 (`pwsh`) and falls back to Windows PowerShell, while Unix honors `SHELL` and then uses `/bin/sh`. MCP integrations continue to launch configured executables and argument vectors directly, never through this shell. The system prompt reports OS, selected shell and syntax, working-directory semantics, and exit-code reporting. PowerShell native executable exit status is propagated where available; PowerShell script errors follow the shell's native non-terminating-error behavior.
 
 Portable fixtures cover shell selection, native PowerShell environment/working-directory behavior, paths with spaces, pipeline execution, stdout/stderr, and nonzero exit propagation. Local `go test ./internal/tools -count=1` and `./verify.sh` passed; Windows cross-target test-package compilation passed (compile-only, not runtime evidence). Native Windows PowerShell integration passed in #48760488309. macOS runs do not use PowerShell and show only deferred M4 failures in the current run. Still required: verify custom shell selection and all shell-specific launcher fixtures natively, and resolve any M3-specific findings before marking complete. Process-tree cancellation, PTY semantics, and RTK portability remain deferred to Milestones 4 and 5. No tests are disabled.
+
+## Milestone 5.4 — native macOS distribution
+
+Added native-host package builder `packaging/macos/build.sh`, producing distinct Intel
+(AMD64) and Apple Silicon (ARM64) ZIPs with checksums, precompiled FeatherAgent and
+RTK helpers, bundled skills (Go embedded), DDGS bridge/provisioning files, and
+license notices. The user-local installer defaults to `~/.local` (override with
+`FEATHERAGENT_PREFIX`), works with spaced paths, wires the runtime RTK/DDGS helpers,
+and does not modify shell startup files or PATH. PATH guidance is printed instead.
+DDGS provisioning remains optional. Upgrade preserves configuration, credentials,
+sessions and memory; uninstall removes installed app payload (review guidance calls
+out data stored inside that directory).
+
+Native macOS CI now builds and tests both architecture packages, verifies checksums,
+installs into spaced paths, launches the executable, checks upgrade preservation,
+and uninstalls. Archives are unsigned/not notarized; Gatekeeper warnings or blocking
+may occur. Documentation advises users not to weaken security controls, and the
+installer does not strip quarantine or bypass Gatekeeper. Completion awaits successful
+CI for both native macOS architectures and the retained Linux/Windows suites.
