@@ -140,42 +140,24 @@ func (m *PaneManager) AddPersistent(p Pane) layout.ID {
 		p.ID = layout.ID(fmt.Sprintf("persistent-%d", m.now().UnixNano()))
 	}
 	if existing := m.Panes[p.ID]; existing != nil {
-		p.CreatedAt = existing.CreatedAt
-		p.VisibleAt = existing.VisibleAt
-		p.Scroll = existing.Scroll
-		p.ScrollX = existing.ScrollX
+		p.CreatedAt, p.VisibleAt, p.Scroll, p.ScrollX = existing.CreatedAt, existing.VisibleAt, existing.Scroll, existing.ScrollX
 		m.Panes[p.ID] = &p
 		return p.ID
 	}
-	if _, exists := m.Panes[p.ID]; !exists && m.capacityCount() >= m.capacityLimit() {
-		if m.evictOldest() {
-			m.drainQueue()
-			if m.capacityCount() >= m.capacityLimit() { // queued work filled the freed slot
-				for i := range m.PendingPersistent {
-					if m.PendingPersistent[i].ID == p.ID {
-						m.PendingPersistent[i] = p
-						return p.ID
-					}
-				}
-				m.PendingPersistent = append(m.PendingPersistent, p)
-				return p.ID
-			}
-		} else {
-			for i := range m.PendingPersistent {
-				if m.PendingPersistent[i].ID == p.ID {
-					m.PendingPersistent[i] = p
-					return p.ID
-				}
-			}
-			m.PendingPersistent = append(m.PendingPersistent, p)
+	for i := range m.PendingPersistent {
+		if m.PendingPersistent[i].ID == p.ID {
+			m.PendingPersistent[i] = p
 			return p.ID
 		}
+	}
+	if m.capacityCount() >= m.capacityLimit() && !m.evictOldest() {
+		m.PendingPersistent = append(m.PendingPersistent, p)
+		return p.ID
 	}
 	if err := m.Tree.Add(p.ID, ChatPaneID, m.Width, m.Height); err != nil {
 		return ""
 	}
-	p.VisibleAt = m.now()
-	p.CreatedAt = p.VisibleAt
+	p.VisibleAt, p.CreatedAt = m.now(), m.now()
 	m.Panes[p.ID] = &p
 	return p.ID
 }
