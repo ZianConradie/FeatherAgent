@@ -3,6 +3,7 @@ package web
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -39,11 +40,32 @@ func TestNewDDGSResolvedFromExecutableInstallationPath(t *testing.T) {
 	}
 
 	searcher := newDDGS("", executable, envOf(""))
-	if searcher.Python != python {
+	if !sameCanonicalPath(searcher.Python, python) {
 		t.Errorf("expected Python=%q; got %q", python, searcher.Python)
 	}
-	if searcher.Script != script {
+	if !sameCanonicalPath(searcher.Script, script) {
 		t.Errorf("expected Script=%q; got %q", script, searcher.Script)
+	}
+}
+
+func TestNewDDGSDiscoversWindowsVirtualenvLayout(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "integrations", "ddgs", ".venv", "Scripts")
+	if err := os.MkdirAll(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	python := filepath.Join(bin, "python.exe")
+	script := filepath.Join(root, "integrations", "ddgs", "ddgs_bridge.py")
+	createFile(t, python)
+	createFile(t, script)
+	executable := filepath.Join(root, "bin", "featheragent.exe")
+	if err := os.MkdirAll(filepath.Dir(executable), 0755); err != nil {
+		t.Fatal(err)
+	}
+	createFile(t, executable)
+	searcher := newDDGS("", executable, envOf(""))
+	if !sameCanonicalPath(searcher.Python, python) || !sameCanonicalPath(searcher.Script, script) {
+		t.Fatalf("Windows venv layout not discovered: python=%q script=%q", searcher.Python, searcher.Script)
 	}
 }
 
@@ -75,10 +97,10 @@ func TestNewDDGSDiscoversBridgeBesideConfiguredPythonOutsideExecutableTree(t *te
 	createFile(t, executable)
 
 	searcher := newDDGS(python, executable, envOf(""))
-	if searcher.Python != python {
+	if !sameCanonicalPath(searcher.Python, python) {
 		t.Errorf("expected configured Python=%q; got %q", python, searcher.Python)
 	}
-	if searcher.Script != script {
+	if !sameCanonicalPath(searcher.Script, script) {
 		t.Errorf("expected bridge beside configured Python=%q; got %q", script, searcher.Script)
 	}
 	if err := searcher.Available(); err != nil {
@@ -102,7 +124,7 @@ func TestNewDDGSDiscoversDistributionLayoutFromExecutable(t *testing.T) {
 	createFile(t, executable)
 
 	searcher := newDDGS("", executable, envOf(""))
-	if searcher.Python != python || searcher.Script != script {
+	if !sameCanonicalPath(searcher.Python, python) || !sameCanonicalPath(searcher.Script, script) {
 		t.Fatalf("distribution layout not discovered: python=%q script=%q", searcher.Python, searcher.Script)
 	}
 }
@@ -130,10 +152,10 @@ func TestNewDDGSRespectsEnvironmentOverrides(t *testing.T) {
 	// The stub must be keyed by the real variable names: anything else is
 	// never looked up by newDDGS.
 	searcher := newDDGS("", "", envOf("FEATHERAGENT_DDGS_PYTHON="+python, "FEATHERAGENT_DDGS_SCRIPT="+script))
-	if searcher.Python != python {
+	if !sameCanonicalPath(searcher.Python, python) {
 		t.Errorf("expected env Python=%q; got %q", python, searcher.Python)
 	}
-	if searcher.Script != script {
+	if !sameCanonicalPath(searcher.Script, script) {
 		t.Errorf("expected env Script=%q; got %q", script, searcher.Script)
 	}
 }
@@ -186,6 +208,9 @@ func TestNewDDGSIgnoresWorldWritableInstallationDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	createFile(t, executable)
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix mode-bit trust fixture is covered on Unix; Windows ACL trust policy is separate")
+	}
 	if err := os.Chmod(root, 0o777); err != nil {
 		t.Fatal(err)
 	}

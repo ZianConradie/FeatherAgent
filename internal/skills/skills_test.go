@@ -14,7 +14,7 @@ func skillMarkdown(name, description, body string) []byte {
 func newTestManager(t *testing.T) (*Manager, string) {
 	t.Helper()
 	project := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", t.TempDir())
 	manager, err := NewManager(project)
 	if err != nil {
 		t.Fatal(err)

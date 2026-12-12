@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+archive="${1:?archive path required}"
+work="$(mktemp -d "${TMPDIR:-/tmp}/fa-package-independent.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+(cd "$(dirname "$archive")" && sha256sum -c "$(basename "$archive").sha256")
+tar -tzf "$archive" > "$work/list"
+! grep -Eiq 'credentials|/\.git/|/\.venv/' "$work/list"
+tar -xzf "$archive" -C "$work"
+pkg="$work/featheragent"
+file "$pkg/bin/featheragent" | grep -q 'x86-64'
+file "$pkg/bin/feather-rtk" | grep -q 'x86-64'
+test -f "$pkg/share/ddgs/ddgs_bridge.py" -a -f "$pkg/LICENSE-rtk" -a -f "$pkg/FeatherAgent-SKILL.md"
+user="$work/user data"; mkdir -p "$user"
+export FEATHERAGENT_PREFIX="$work/install path"
+export FEATHERAGENT_CONFIG_HOME="$user"
+cd "$work"
+bash "$pkg/install.sh"
+"$FEATHERAGENT_PREFIX/bin/featheragent" -h
+# Run a real RTK compression invocation independent of the source checkout.
+printf 'package smoke line\n%.0s' {1..100} | "$FEATHERAGENT_PREFIX/lib/featheragent/bin/feather-rtk" pipe -f go-test > "$work/rtk-output"
+test -s "$work/rtk-output"
+printf preserve > "$FEATHERAGENT_PREFIX/lib/featheragent/credentials.json"
+printf session > "$FEATHERAGENT_PREFIX/lib/featheragent/sessions"
+bash "$pkg/install.sh"
+test "$(cat "$FEATHERAGENT_PREFIX/lib/featheragent/credentials.json")" = preserve
+test "$(cat "$FEATHERAGENT_PREFIX/lib/featheragent/sessions")" = session
+rm -f "$FEATHERAGENT_PREFIX/bin/featheragent"
+rm -rf "$FEATHERAGENT_PREFIX/lib/featheragent"
+test ! -e "$FEATHERAGENT_PREFIX/bin/featheragent"

@@ -34,6 +34,7 @@ rm -rf "$out"
 mkdir -p "$out/bin" "$out/share"
 
 cp "$here/bin/featheragent" "$out/bin/featheragent"
+cp "$here/internal/skills/bundled/featheragent/SKILL.md" "$out/FeatherAgent-SKILL.md"
 cp "$here/LICENSE" "$out/"
 cp "$here/README.md" "$out/"
 cp "$here/LIVE_BENCHMARK.md" "$here/TOKEN_BENCHMARK.md" "$here/TUI_BENCHMARK.md" "$here/CHANGELOG.md" "$out/"
@@ -176,6 +177,8 @@ EOF
 
 # Tarball + checksum.
 dist_name="featheragent-arch-x86_64"
+# Distribution must not carry the developer host virtual environment.
+rm -rf "$out/share/ddgs/.venv"
 tar -C "$here/dist" -czf "$here/dist/$dist_name.tar.gz" featheragent
 (cd "$here/dist" && sha256sum "$dist_name.tar.gz" >"$dist_name.tar.gz.sha256")
 

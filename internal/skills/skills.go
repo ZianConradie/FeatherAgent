@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/featheragent/featheragent/internal/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -55,7 +56,7 @@ func NewManager(workingDir string) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	configDir, err := os.UserConfigDir()
+	configDir, err := config.UserConfigDir()
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +151,7 @@ func bundledSkills() ([]Skill, error) {
 		if !entry.IsDir() || !validName.MatchString(entry.Name()) {
 			continue
 		}
-		data, err := bundled.ReadFile(filepath.Join("bundled", entry.Name(), SkillFile))
+		data, err := fs.ReadFile(bundled, "bundled/"+entry.Name()+"/"+SkillFile)
 		if err != nil {
 			continue
 		}
@@ -192,7 +193,7 @@ func (m *Manager) Read(name, file string) (Skill, string, error) {
 		if file != SkillFile {
 			return Skill{}, "", errors.New("bundled skills only provide SKILL.md")
 		}
-		data, err := bundled.ReadFile(filepath.Join("bundled", name, SkillFile))
+		data, err := fs.ReadFile(bundled, "bundled/"+name+"/"+SkillFile)
 		if err != nil {
 			return Skill{}, "", err
 		}

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -14,6 +15,9 @@ func writeCredentialFile(t *testing.T, mode os.FileMode, body string) string {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := SecureCredentialFile(path); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -68,6 +72,9 @@ func TestLoadCredentialFileIgnoresMissingFile(t *testing.T) {
 }
 
 func TestLoadCredentialFileRejectsInsecurePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("use TestWindowsCredentialACLPolicy for Windows ACL-specific coverage")
+	}
 	path := writeCredentialFile(t, 0o644, "export FEATHER_TEST_INSECURE='value'\n")
 	os.Unsetenv("FEATHER_TEST_INSECURE")
 	err := LoadCredentialFile(path)
@@ -97,12 +104,16 @@ func TestLoadCredentialFileRejectsMalformedLines(t *testing.T) {
 
 func TestLoadCredentialsUsesUserConfigDir(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", root)
 	dir := filepath.Join(root, "featheragent")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "credentials.sh"), []byte("export FEATHER_TEST_GLOBAL='from global'\n"), 0o600); err != nil {
+	path := filepath.Join(dir, "credentials.sh")
+	if err := os.WriteFile(path, []byte("export FEATHER_TEST_GLOBAL='from global'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SecureCredentialFile(path); err != nil {
 		t.Fatal(err)
 	}
 	os.Unsetenv("FEATHER_TEST_GLOBAL")

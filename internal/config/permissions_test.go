@@ -9,7 +9,7 @@ import (
 func loadProjectConfig(t *testing.T, contents string) (Config, error) {
 	t.Helper()
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "user-config"))
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "user-config"))
 	project := filepath.Join(root, "project")
 	if err := os.MkdirAll(filepath.Join(project, ".featheragent"), 0o700); err != nil {
 		t.Fatal(err)

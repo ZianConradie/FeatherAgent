@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -37,7 +38,7 @@ func scriptedSetupInput() string {
 
 func TestSetupWizardWritesValidConfigurationAndCredentials(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", root)
 
 	var stdout, stderr bytes.Buffer
 	if err := setupEntry(strings.NewReader(scriptedSetupInput()), &stdout, &stderr); err != nil {
@@ -92,8 +93,11 @@ func TestSetupWizardWritesValidConfigurationAndCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("credentials permissions = %v", info.Mode().Perm())
+	}
+	if err := config.LoadCredentialFile(credPath); err != nil {
+		t.Fatalf("credential security check failed: %v", err)
 	}
 
 	// The credential resolves through the existing infrastructure.
@@ -114,7 +118,7 @@ func TestSetupWizardWritesValidConfigurationAndCredentials(t *testing.T) {
 
 func TestSetupWizardQuotesCredentialSpecialCharacters(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", root)
 
 	secret := `sk-'quote space $dollar \backslash & amp`
 	input := strings.Replace(scriptedSetupInput(), "sk-test-secret", secret, 1)
@@ -124,11 +128,17 @@ func TestSetupWizardQuotesCredentialSpecialCharacters(t *testing.T) {
 
 	credPath := filepath.Join(root, "featheragent", "credentials.sh")
 	cmd := exec.Command("bash", "-c", `. "$1"; printf %s "$MOCKPROVIDER_API_KEY"`, "_", credPath)
-	got, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("source credentials: %v", err)
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("pwsh.exe", "-NoProfile", "-Command", ". $args[0]; [Console]::Write($env:MOCKPROVIDER_API_KEY)", credPath)
 	}
-	if string(got) != secret {
+	got, err := cmd.Output()
+	if runtime.GOOS == "windows" {
+		if err == nil {
+			t.Fatalf("Unix credentials unexpectedly source in PowerShell: %q", got)
+		}
+	} else if err != nil {
+		t.Fatalf("source credentials: %v", err)
+	} else if string(got) != secret {
 		t.Fatalf("sourced credential = %q, want %q", got, secret)
 	}
 	if raw, err := os.ReadFile(credPath); err != nil || strings.Contains(string(raw), secret) {
@@ -138,7 +148,7 @@ func TestSetupWizardQuotesCredentialSpecialCharacters(t *testing.T) {
 
 func TestSetupWizardPreservesExistingFilesAndValidatesInput(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", root)
 	cfgDir := filepath.Join(root, "featheragent")
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		t.Fatal(err)

@@ -17,7 +17,7 @@ import (
 type ProcessTool struct{ Manager *ProcessManager }
 
 func (t *ProcessTool) Spec() agent.ToolSpec {
-	return agent.ToolSpec{Name: "process", Description: "Manage processes. Retrieve full output with action=log, process_id, offset and limit.", Parameters: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["list","poll","log","wait","write","submit","close","kill","handoff"]},"process_id":{"type":"string"},"data":{"type":"string"},"timeout":{"type":"integer"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["action"]}`)}
+	return agent.ToolSpec{Name: "process", Description: "Manage processes. Retrieve full output with action=log, process_id, offset and limit.", Parameters: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["list","poll","log","wait","write","submit","close","resize","kill","handoff"]},"process_id":{"type":"string"},"data":{"type":"string"},"timeout":{"type":"integer"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["action"]}`)}
 }
 
 func (t *ProcessTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
@@ -40,7 +40,7 @@ func (t *ProcessTool) Execute(ctx context.Context, args json.RawMessage) (string
 		return m.list(), nil
 	}
 	switch in.Action {
-	case "poll", "log", "wait", "write", "submit", "close", "kill", "handoff":
+	case "poll", "log", "wait", "write", "submit", "close", "resize", "kill", "handoff":
 	default:
 		return "", fmt.Errorf("unsupported process action %q", in.Action)
 	}
@@ -70,6 +70,22 @@ func (t *ProcessTool) Execute(ctx context.Context, args json.RawMessage) (string
 		case <-timer.C:
 			return m.waitResult(entry, "wait timed out"), nil
 		}
+	case "resize":
+		var dims struct {
+			Width  int `json:"width"`
+			Height int `json:"height"`
+		}
+		if err := json.Unmarshal(args, &dims); err != nil {
+			return "", err
+		}
+		rp, ok := entry.process.(interface{ Resize(int, int) error })
+		if !ok {
+			return "", errors.New("process does not support resizing")
+		}
+		if dims.Width < 1 || dims.Height < 1 || dims.Width > 32767 || dims.Height > 32767 {
+			return "", errors.New("resize dimensions out of range")
+		}
+		return "resized process " + entry.id, rp.Resize(dims.Width, dims.Height)
 	case "write", "submit":
 		entry.stdinMu.Lock()
 		defer entry.stdinMu.Unlock()
@@ -97,7 +113,7 @@ func (t *ProcessTool) Execute(ctx context.Context, args json.RawMessage) (string
 		if m.isDone(entry) {
 			return m.status(entry), nil
 		}
-		if err := killProcess(entry.cmd); err != nil {
+		if err := entry.process.Cancel(); err != nil {
 			return "", err
 		}
 		if entry.cancel != nil {

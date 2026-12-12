@@ -206,7 +206,7 @@ func (c Config) validateIntegrations() error {
 }
 
 func Load(workDir string) (Config, error) {
-	globalDir, err := os.UserConfigDir()
+	globalDir, err := UserConfigDir()
 	if err != nil {
 		return Config{}, err
 	}
@@ -291,7 +291,7 @@ func loadIntegrationDirectories(cfg *Config, globalDir, projectDir string) error
 
 // LoadPrompt reads optional global plain-text prompt files, in stable order.
 func LoadPrompt() (string, error) {
-	configDir, err := os.UserConfigDir()
+	configDir, err := UserConfigDir()
 	if err != nil {
 		return "", err
 	}

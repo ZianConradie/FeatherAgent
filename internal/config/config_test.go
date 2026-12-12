@@ -8,7 +8,7 @@ import (
 
 func TestLoadMergesGlobalAndProjectConfig(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "user-config"))
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "user-config"))
 	global := filepath.Join(root, "user-config", "featheragent")
 	project := filepath.Join(root, "project")
 	if err := os.MkdirAll(global, 0700); err != nil {
@@ -52,7 +52,7 @@ func TestCredentialUsesEnvironmentAndRejectsInlineSecretFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", root)
 	if err := os.MkdirAll(filepath.Join(root, "featheragent"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestCredentialUsesEnvironmentAndRejectsInlineSecretFields(t *testing.T) {
 
 func TestContextBudgetAndPricingConfiguration(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "config"))
 	dir := filepath.Join(root, "config", "featheragent")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -121,7 +121,7 @@ func TestSubagentConcurrencyValidation(t *testing.T) {
 
 func TestLoadPromptCombinesOptionalGlobalFiles(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", root)
 	dir := filepath.Join(root, "featheragent")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)

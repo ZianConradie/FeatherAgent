@@ -32,6 +32,8 @@ import (
 	"github.com/featheragent/featheragent/internal/web"
 )
 
+const version = "v0.3.0"
+
 var launchTUI = tui.Run
 var launchDemoTUI = tui.RunWithPrompt
 
@@ -103,6 +105,13 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) error {
 	// Support `featheragent setup` as a direct subcommand in addition to the
 	// --setup flag; flags.Parse would otherwise treat it as a prompt.
+	if len(args) > 0 && (args[0] == "--version" || args[0] == "version") {
+		if len(args) != 1 {
+			return errors.New("version does not accept arguments")
+		}
+		_, err := fmt.Fprintln(stdout, version)
+		return err
+	}
 	if len(args) > 0 && args[0] == "setup" {
 		if len(args) != 1 {
 			return errors.New("setup does not accept arguments")
@@ -267,6 +276,9 @@ func runDemo(args []string) error {
 	if err != nil {
 		return err
 	}
+	if resolved, resolveErr := filepath.EvalSymlinks(workingDir); resolveErr == nil {
+		workingDir = resolved
+	}
 	runtime, err := demo.NewRuntime()
 	if err != nil {
 		return err
@@ -291,6 +303,9 @@ func resolveArgs(args []string) (workingDir, input string) {
 	candidate, err := filepath.Abs(args[0])
 	if err == nil {
 		if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
+			if resolved, resolveErr := filepath.EvalSymlinks(candidate); resolveErr == nil {
+				candidate = resolved
+			}
 			return candidate, strings.TrimSpace(strings.Join(args[1:], " "))
 		}
 	}
@@ -438,7 +453,7 @@ func loadRuntime(workingDir, sessionID string, live, interactive bool, store *se
 			terminal.TokenCount = counter.CountText
 		}
 		runtime.Authorizer = permissionsManager
-		configDir, err := os.UserConfigDir()
+		configDir, err := config.UserConfigDir()
 		if err != nil {
 			return agent.Runtime{}, nil, nil, nil, err
 		}
@@ -537,6 +552,8 @@ func loadRuntime(workingDir, sessionID string, live, interactive bool, store *se
 			prompt = strings.TrimRight(prompt, "\n") + "\n\n" + strings.Join(index, "\n") + "\n"
 		}
 	}
+	goos, shell, syntax := tools.ShellEnvironment()
+	prompt = strings.TrimRight(prompt, "\n") + fmt.Sprintf("\n\nExecution environment: OS=%s; shell=%s (%s). Use only this shell syntax for terminal commands. Quote paths and values using its rules; use native environment-variable assignment and command chaining. The terminal workdir sets the command current directory, and the tool reports the process exit code. Do not assume Unix commands or POSIX syntax on Windows.\n", goos, shell, syntax)
 	runtime.SystemPrompt = prompt
 	return runtime, skillManager, clarifications, subagentManager, nil
 }

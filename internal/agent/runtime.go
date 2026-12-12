@@ -49,16 +49,35 @@ func (r *Runtime) runAsync(ctx context.Context, input string, steering <-chan st
 				terminal.Type = EventFailed
 			}
 		}
-		select {
-		case events <- terminal:
-		case <-ctx.Done():
-			// Cancellation must not stall on an abandoned event consumer.
-			select {
-			case <-events:
-			default:
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// The cancellation event is lifecycle-critical: a consumer may be
+			// draining a one-element buffer while the control loop is also
+			// handling the cancel request. Wait for either buffer capacity or a
+			// consumer to make progress, but never abandon the notification.
+			for {
+				select {
+				case events <- terminal:
+					goto terminalSent
+				default:
+				}
+				select {
+				case <-events:
+				case events <- terminal:
+					goto terminalSent
+				}
 			}
-			events <- terminal
+		} else {
+			select {
+			case events <- terminal:
+			case <-ctx.Done():
+				select {
+				case <-events:
+				default:
+				}
+				events <- terminal
+			}
 		}
+	terminalSent:
 		results <- Result{Text: text, Err: err}
 	}()
 	return events, results
@@ -315,6 +334,9 @@ func (r *Runtime) ControlLoop(ctx context.Context, controls <-chan Control) <-ch
 				case ControlCancel:
 					if cancel != nil {
 						cancel()
+						// Reserve room for the lifecycle notification so it cannot
+						// be displaced by a queued progress event before delivery.
+						pending = append(pending[:0], Event{Type: EventCancelled, Err: context.Canceled})
 					}
 				case ControlSubmit:
 					if events != nil || results != nil {

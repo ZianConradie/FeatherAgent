@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,7 @@ const (
 // Bubblewrap sandbox. BwrapPath is an optional override for tests.
 type TerminalTool struct {
 	WorkDir    string
+	Shell      string
 	Manager    *ProcessManager
 	Enabled    bool
 	RTK        *rtk.Compressor
@@ -135,7 +137,7 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 	if plan {
 		cmd, err = t.sandboxedShellCommand(runCtx, in.Command, workdir)
 	} else {
-		cmd = shellCommand(runCtx, in.Command, workdir)
+		cmd = shellCommandWithShell(runCtx, in.Command, workdir, t.Shell)
 	}
 	if err != nil {
 		return "", err
@@ -145,31 +147,58 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 		return "", err
 	}
 	entry := &processEntry{id: newProcessID(), output: spool, started: time.Now(), workdir: workdir, command: in.Command, done: make(chan struct{}), owner: t.Manager.owner, cancel: cancel}
-	entry.cmd = cmd
+	entry.process = newExecManagedProcess(cmd)
+	if in.PTY && runtime.GOOS == "windows" {
+		entry.process = newPlatformPTYProcess(cmd)
+	}
 	start := time.Now()
 	out := &streamBuffer{outputSpool: spool, emit: emit, cancel: cancel}
 	var ptyFile *os.File
 	var closePTY func()
-	if in.PTY {
+	if in.PTY && runtime.GOOS != "windows" {
 		ptyFile, closePTY, err = setupPTY(cmd)
 		if err != nil {
 			_ = spool.Remove()
 			return "", err
 		}
 	}
-	if ptyFile == nil {
+	if ptyFile == nil && !(in.PTY && runtime.GOOS == "windows") {
 		cmd.Stdout, cmd.Stderr = out, out
 	}
-	if err := cmd.Start(); err != nil {
+	if err := entry.process.Start(); err != nil {
 		if closePTY != nil {
 			closePTY()
 		}
 		_ = spool.Remove()
 		return "", err
 	}
+	if _, ok := entry.process.(*execManagedProcess); ok {
+		if err := processStarted(cmd); err != nil {
+			_ = entry.process.Cancel()
+			_, _ = entry.process.Wait()
+			_ = entry.process.Cleanup()
+			if ptyFile != nil {
+				_ = ptyFile.Close()
+				closePTY()
+			}
+			_ = spool.Remove()
+			return "", err
+		}
+	}
+	if in.PTY && runtime.GOOS == "windows" {
+		entry.stdin, err = entry.process.StdinPipe()
+		if err != nil {
+			_ = entry.process.Cancel()
+			_, _ = entry.process.Wait()
+			_ = entry.process.Cleanup()
+			_ = spool.Remove()
+			return "", err
+		}
+	}
 	if err := t.Manager.register(entry); err != nil {
-		_ = killProcess(cmd)
-		_ = cmd.Wait()
+		_ = entry.process.Cancel()
+		_, _ = entry.process.Wait()
+		_ = entry.process.Cleanup()
 		if ptyFile != nil {
 			_ = ptyFile.Close()
 			closePTY()
@@ -194,13 +223,60 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 			}
 		}()
 	}
-	waitErr := cmd.Wait()
-	if ptyFile != nil {
-		_ = ptyFile.Close()
-		<-ptyDone
-		closePTY()
+	if cp, ok := entry.process.(interface{ OutputFile() *os.File }); ok {
+		ptyFile = cp.OutputFile()
+		ptyDone = make(chan struct{})
+		go func() {
+			defer close(ptyDone)
+			buf := make([]byte, 4096)
+			for {
+				n, e := ptyFile.Read(buf)
+				if n > 0 {
+					_, _ = out.WriteStream(buf[:n], "pty")
+				}
+				if e != nil {
+					return
+				}
+			}
+		}()
 	}
-	waitErr = t.Manager.finish(entry, waitErr)
+	type waitResultType struct {
+		code int
+		err  error
+	}
+	waitResult := make(chan waitResultType, 1)
+	waitFinished := make(chan struct{})
+	go func() {
+		defer close(waitFinished)
+		code, waitErr := entry.process.Wait()
+		waitResult <- waitResultType{code, waitErr}
+	}()
+	var exitCode int
+	var waitErr error
+	if _, isConPTY := entry.process.(nativeConPTYProcess); isConPTY {
+		select {
+		case result := <-waitResult:
+			exitCode, waitErr = result.code, result.err
+		case <-runCtx.Done():
+			_ = entry.process.Cancel()
+			result := <-waitResult
+			exitCode, waitErr = result.code, result.err
+		}
+	} else {
+		result := <-waitResult
+		exitCode, waitErr = result.code, result.err
+	}
+	if ptyFile != nil {
+		if runtime.GOOS != "windows" {
+			_ = ptyFile.Close()
+		}
+		<-ptyDone
+		if closePTY != nil {
+			closePTY()
+		}
+	}
+	_ = entry.process.Cleanup()
+	waitErr = t.Manager.finish(entry, exitCode, waitErr)
 	elapsed := time.Since(start)
 	output := spool.String()
 	truncated := spool.Truncated()
@@ -225,12 +301,10 @@ func (t *TerminalTool) ExecuteWithEvents(ctx context.Context, args json.RawMessa
 			rtkSavedTokens = rtkOriginalTokens - rtkCompressedTokens
 		}
 	}
-	code := 0
+	code := exitCode
 	if waitErr != nil {
 		var exit *exec.ExitError
-		if errors.As(waitErr, &exit) {
-			code = exit.ExitCode()
-		} else {
+		if !errors.As(waitErr, &exit) {
 			return "", waitErr
 		}
 	}
@@ -344,7 +418,7 @@ func (b *streamBuffer) WriteStream(p []byte, stream string) (int, error) {
 
 type processEntry struct {
 	id         string
-	cmd        *exec.Cmd
+	process    ManagedProcess
 	stdin      io.WriteCloser
 	stdinMu    sync.Mutex
 	output     *outputSpool
@@ -408,7 +482,7 @@ func (m *ProcessManager) register(entry *processEntry) error {
 	return nil
 }
 
-func (m *ProcessManager) finish(entry *processEntry, err error) error {
+func (m *ProcessManager) finish(entry *processEntry, exitCode int, err error) error {
 	err = errors.Join(err, entry.output.Close())
 	entry.stdinMu.Lock()
 	if entry.stdin != nil {
@@ -418,12 +492,7 @@ func (m *ProcessManager) finish(entry *processEntry, err error) error {
 	entry.stdinMu.Unlock()
 	entry.mu.Lock()
 	entry.err = err
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			entry.exitCode = exit.ExitCode()
-		}
-	}
+	entry.exitCode = exitCode
 	entry.mu.Unlock()
 	select {
 	case <-entry.done:
@@ -453,7 +522,7 @@ func (m *ProcessManager) Close() error {
 		if entry.cancel != nil {
 			entry.cancel()
 		}
-		_ = killProcess(entry.cmd)
+		_ = entry.process.Cancel()
 	}
 	var errs []error
 	for _, entry := range entries {
@@ -597,9 +666,9 @@ func (t *TerminalTool) startBackground(ctx context.Context, command, workdir str
 		cancel()
 		return "", err
 	}
-	cmd := shellCommand(cmdCtx, command, workdir)
-	entry := &processEntry{id: newProcessID(), cmd: cmd, output: spool, started: time.Now(), workdir: workdir, command: command, owner: manager.owner, done: make(chan struct{}), cancel: cancel}
-	pipe, err := cmd.StdinPipe()
+	cmd := shellCommandWithShell(cmdCtx, command, workdir, t.Shell)
+	entry := &processEntry{id: newProcessID(), process: newExecManagedProcess(cmd), output: spool, started: time.Now(), workdir: workdir, command: command, owner: manager.owner, done: make(chan struct{}), cancel: cancel}
+	pipe, err := entry.process.StdinPipe()
 	if err != nil {
 		cancel()
 		_ = spool.Remove()
@@ -607,7 +676,7 @@ func (t *TerminalTool) startBackground(ctx context.Context, command, workdir str
 	}
 	entry.stdin = pipe
 	cmd.Stdout, cmd.Stderr = spool, spool
-	if err := cmd.Start(); err != nil {
+	if err := entry.process.Start(); err != nil {
 		cancel()
 		_ = pipe.Close()
 		_ = spool.Remove()
@@ -615,13 +684,17 @@ func (t *TerminalTool) startBackground(ctx context.Context, command, workdir str
 	}
 	if err := manager.register(entry); err != nil {
 		cancel()
-		_ = killProcess(cmd)
-		_ = cmd.Wait()
+		_ = entry.process.Cancel()
+		_, _ = entry.process.Wait()
 		_ = pipe.Close()
 		_ = spool.Remove()
 		return "", err
 	}
-	go func() { manager.finish(entry, cmd.Wait()) }()
+	go func() {
+		code, waitErr := entry.process.Wait()
+		_ = entry.process.Cleanup()
+		manager.finish(entry, code, waitErr)
+	}()
 	return entry.id, nil
 }
 

@@ -450,12 +450,7 @@ func atomicWrite(path string, data []byte, expected *string) error {
 	if err = os.Rename(name, path); err != nil {
 		return err
 	}
-	d, err := os.Open(dir)
-	if err == nil {
-		err = d.Sync()
-		d.Close()
-	}
-	if err != nil {
+	if err = syncDir(dir); err != nil {
 		return err
 	}
 	ok = true

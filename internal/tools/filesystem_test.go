@@ -264,3 +264,25 @@ func TestReadFileCallIdentityFollowsContentAndGeneration(t *testing.T) {
 		t.Fatalf("identity did not follow context generation: %q -> %q", changed, after)
 	}
 }
+
+func TestFileSystemResolveRejectsEscapes(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := NewFileSystem(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"../secret.txt", filepath.Join(outside, "secret.txt")} {
+		if _, err := fs.resolve(path); err == nil {
+			t.Errorf("resolve(%q) unexpectedly allowed", path)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err == nil {
+		if _, err := fs.resolve(filepath.Join("escape", "secret.txt")); err == nil {
+			t.Fatal("symlink escape unexpectedly allowed")
+		}
+	}
+}

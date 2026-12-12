@@ -13,7 +13,7 @@ import (
 // file is private by contract: group- or world-readable files are rejected
 // instead of silently trusting a secret that other users can read.
 func LoadCredentials() error {
-	dir, err := os.UserConfigDir()
+	dir, err := UserConfigDir()
 	if err != nil {
 		return err
 	}
@@ -34,8 +34,8 @@ func LoadCredentialFile(path string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("credentials file %s is not a regular file", path)
 	}
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return fmt.Errorf("credentials file %s is accessible by group or others (mode %04o); run chmod 600 %s", path, perm, path)
+	if err := verifyCredentialSecurity(path, info); err != nil {
+		return err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

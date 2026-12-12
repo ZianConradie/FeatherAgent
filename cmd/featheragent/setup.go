@@ -52,7 +52,7 @@ func setupEntry(stdin io.Reader, stdout, stderr io.Writer) error {
 		return n, nil
 	}
 
-	configDir, err := os.UserConfigDir()
+	configDir, err := config.UserConfigDir()
 	if err != nil {
 		return err
 	}
@@ -230,6 +230,9 @@ func setupEntry(stdin io.Reader, stdout, stderr io.Writer) error {
 		}
 		if err := os.WriteFile(credPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 			return err
+		}
+		if err := config.SecureCredentialFile(credPath); err != nil {
+			return fmt.Errorf("secure credentials file ACL: %w", err)
 		}
 	}
 

@@ -50,16 +50,20 @@ else
 fi
 
 # -------------------------------------------------------- DDGS Python bridge
-# A virtualenv that exists is not enough: both required packages must import.
-# Re-run the pinned installer when either dependency is missing or broken.
-if [ -x "$here/integrations/ddgs/.venv/bin/python" ] && \
-   "$here/integrations/ddgs/.venv/bin/python" -c 'import ddgs, trafilatura' >/dev/null 2>&1; then
+# Optional integration: failure to provision web dependencies does not prevent
+# FeatherAgent's core Go application or terminal tools from being built.
+venv_python="$here/integrations/ddgs/.venv/bin/python"
+if [ -x "$here/integrations/ddgs/.venv/Scripts/python.exe" ]; then
+  venv_python="$here/integrations/ddgs/.venv/Scripts/python.exe"
+fi
+if [ -x "$venv_python" ] && "$venv_python" -c 'import ddgs, trafilatura' >/dev/null 2>&1; then
   echo "[setup] DDGS virtual environment already provisioned"
 else
-  echo "[setup] provisioning DDGS virtual environment (ddgs, trafilatura)"
-  "$here/integrations/ddgs/setup.sh"
+  echo "[setup] provisioning optional DDGS virtual environment (ddgs, trafilatura)"
+  if ! "$here/integrations/ddgs/setup.sh"; then
+    echo "[setup] warning: DDGS unavailable; core FeatherAgent functionality remains available" >&2
+  fi
 fi
-
 # ------------------------------------------------------------------- verify
 if [ "$do_verify" -eq 1 ]; then
   echo "[setup] running verification suite"

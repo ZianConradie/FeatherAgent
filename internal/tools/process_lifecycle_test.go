@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func processCall(t *testing.T, tool *ProcessTool, action, id, data string, timeo
 }
 
 func TestProcessDocumentedActionsAndHandoff(t *testing.T) {
-	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("FEATHERAGENT_SHELL", testShell(t))
 	root := t.TempDir()
 	parent, child := NewProcessManager(), NewProcessManager()
 	t.Cleanup(func() { _ = parent.Close(); _ = child.Close() })
@@ -34,7 +35,11 @@ func TestProcessDocumentedActionsAndHandoff(t *testing.T) {
 	terminal := &TerminalTool{WorkDir: root, Manager: child, Enabled: true}
 	process := &ProcessTool{Manager: child}
 
-	id, err := terminal.startBackground(context.Background(), `echo ready; IFS= read -r first; IFS= read -r second; echo "$first|$second"`, root)
+	command := `echo ready; IFS= read -r first; IFS= read -r second; echo "$first|$second"`
+	if runtime.GOOS == "windows" {
+		command = `Write-Output ready; $first = [Console]::ReadLine(); $second = [Console]::ReadLine(); Write-Output ($first + '|' + $second)`
+	}
+	id, err := terminal.startBackground(context.Background(), command, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,12 +120,17 @@ func TestProcessDocumentedActionsAndHandoff(t *testing.T) {
 }
 
 func TestTerminalKeepsCompleteOutputBeyondModelLimit(t *testing.T) {
-	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("FEATHERAGENT_SHELL", testShell(t))
 	manager := NewProcessManager()
 	t.Cleanup(func() { _ = manager.Close() })
 	terminal := &TerminalTool{WorkDir: t.TempDir(), Manager: manager, Enabled: true}
 	var completion json.RawMessage
-	out, err := terminal.ExecuteWithEvents(context.Background(), json.RawMessage(`{"command":"head -c 4500000 /dev/zero | tr '\\000' x; printf END"}`), func(event agent.ToolEvent) bool {
+	command := `head -c 4500000 /dev/zero | tr '\000' x; printf END`
+	if runtime.GOOS == "windows" {
+		command = "$s = 'x' * 4500000; [Console]::Write($s + 'END')"
+	}
+	args, _ := json.Marshal(map[string]string{"command": command})
+	out, err := terminal.ExecuteWithEvents(context.Background(), args, func(event agent.ToolEvent) bool {
 		if event.Type == agent.EventProcessComplete || event.Type == agent.EventProcessFailed {
 			completion = event.Data
 		}
@@ -186,7 +196,7 @@ func TestTerminalKeepsCompleteOutputBeyondModelLimit(t *testing.T) {
 }
 
 func TestProcessManagerCleanupStopsProcessesAndRemovesSpools(t *testing.T) {
-	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("FEATHERAGENT_SHELL", testShell(t))
 	root := t.TempDir()
 	manager := NewProcessManager()
 	terminal := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
@@ -215,7 +225,7 @@ func TestProcessManagerCleanupStopsProcessesAndRemovesSpools(t *testing.T) {
 }
 
 func TestForegroundCancellationStopsChildProcess(t *testing.T) {
-	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("FEATHERAGENT_SHELL", testShell(t))
 	root := t.TempDir()
 	manager := NewProcessManager()
 	t.Cleanup(func() { _ = manager.Close() })
@@ -223,6 +233,8 @@ func TestForegroundCancellationStopsChildProcess(t *testing.T) {
 	marker := filepath.Join(root, "child-finished")
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
+	// Keep a real descendant alive while the outer shell waits. The marker
+	// distinguishes killing only the shell from terminating its process group.
 	command := fmt.Sprintf("sh -c 'sleep 0.25; touch %q' & wait", marker)
 	if _, err := terminal.Execute(ctx, json.RawMessage(fmt.Sprintf(`{"command":%q}`, command))); err == nil {
 		t.Fatal("cancelled foreground command succeeded")
@@ -234,7 +246,7 @@ func TestForegroundCancellationStopsChildProcess(t *testing.T) {
 }
 
 func TestForegroundTimeoutStopsChildProcess(t *testing.T) {
-	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("FEATHERAGENT_SHELL", testShell(t))
 	root := t.TempDir()
 	manager := NewProcessManager()
 	t.Cleanup(func() { _ = manager.Close() })

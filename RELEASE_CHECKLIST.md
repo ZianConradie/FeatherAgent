@@ -1,4 +1,4 @@
-# FeatherAgent 0.1.0 Pre-alpha Release Checklist
+# FeatherAgent v0.3.0 Release Checklist
 
 This checklist records the readiness work for the first public release. Items below are what has been verified locally; Extended verification is deferred beyond the initial pre-alpha release.
 
@@ -107,3 +107,17 @@ The supported release target remains Arch Linux x86-64.
 
 Live benchmarks are preliminary and were collected across
 pre-release builds, rather than exclusively from the final archive.
+
+
+## v0.3.0 release qualification
+
+- [x] Windows beta tester confirmed application launch; comprehensive manual Windows testing was not completed.
+- [x] Manual macOS testing unavailable. macOS AMD64 and ARM64 remain experimental.
+- [x] Platform support is stated distinctly: Linux AMD64 supported; Windows AMD64 beta; both macOS architectures experimental.
+- [x] Windows installer supports direct use from extracted package layout; PowerShell 5.1 compatibility and PATH behavior have automated native tests.
+- [x] Review final branch and release notes; no unrelated feature changes intended.
+- [ ] Update release sources/docs for v0.3.0 and final support descriptions.
+- [ ] Final native CI on Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64 must pass; stop on any required failure.
+- [ ] Merge verified branch to main, build release packages from final release commit, verify contents/checksums, tag v0.3.0 and publish prerelease with all four packages and checksums.
+
+Prior release checklist history above refers to v0.1.0 and remains historical, not current v0.3.0 qualification.

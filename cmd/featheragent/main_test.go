@@ -56,7 +56,7 @@ func TestSubagentEventsPersistWithAgentID(t *testing.T) {
 
 func TestTUIFlagLaunchesWithoutPrompt(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "config"))
 	workDir := filepath.Join(root, "project")
 	if err := os.MkdirAll(workDir, 0700); err != nil {
 		t.Fatal(err)
@@ -64,7 +64,7 @@ func TestTUIFlagLaunchesWithoutPrompt(t *testing.T) {
 	called := false
 	previous := launchTUI
 	launchTUI = func(runtime *sessions.Runtime) error {
-		called = runtime != nil && runtime.Session.WorkingDir == workDir
+		called = runtime != nil && samePath(runtime.Session.WorkingDir, workDir)
 		return nil
 	}
 	t.Cleanup(func() { launchTUI = previous })
@@ -93,7 +93,7 @@ func TestDemoRoutesToSafeTUIAndRejectsConflicts(t *testing.T) {
 	called := false
 	previous := launchDemoTUI
 	launchDemoTUI = func(runtime *sessions.Runtime, prompt string) error {
-		called = runtime != nil && runtime.Agent.Model == "demo" && runtime.Store != nil && runtime.Session.WorkingDir == workDir && prompt == demo.Prompt
+		called = runtime != nil && runtime.Agent.Model == "demo" && runtime.Store != nil && samePath(runtime.Session.WorkingDir, workDir) && prompt == demo.Prompt
 		return nil
 	}
 	t.Cleanup(func() { launchDemoTUI = previous })
@@ -112,7 +112,7 @@ func TestDemoRoutesToSafeTUIAndRejectsConflicts(t *testing.T) {
 
 func TestMockCLIListAndResume(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "config"))
 	workDir := filepath.Join(root, "project")
 	if err := os.MkdirAll(workDir, 0700); err != nil {
 		t.Fatal(err)
@@ -138,7 +138,7 @@ func TestMockCLIListAndResume(t *testing.T) {
 	if err := run([]string{"--list-sessions"}, &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stdout.String(), id) || !strings.Contains(stdout.String(), workDir) {
+	if !strings.Contains(stdout.String(), id) || !strings.Contains(stdout.String(), filepath.Base(workDir)) {
 		t.Fatalf("session listing = %q", stdout.String())
 	}
 	originalDir, err := os.Getwd()
@@ -156,7 +156,7 @@ func TestMockCLIListAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	current, err := os.Getwd()
-	if err != nil || current != otherDir {
+	if err != nil || !samePath(current, otherDir) {
 		t.Fatalf("resume did not restore caller directory: %q, %v", current, err)
 	}
 	store, err := sessions.DefaultStore()
@@ -176,5 +176,29 @@ func TestMockCLIListAndResume(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("resumed message was not persisted: %+v", loaded.Messages)
+	}
+}
+
+func samePath(a, b string) bool {
+	aa, ea := filepath.Abs(a)
+	bb, eb := filepath.Abs(b)
+	if ea != nil || eb != nil {
+		return false
+	}
+	ra, ea := filepath.EvalSymlinks(aa)
+	rb, eb := filepath.EvalSymlinks(bb)
+	if ea == nil && eb == nil {
+		aa, bb = ra, rb
+	}
+	return filepath.Clean(aa) == filepath.Clean(bb)
+}
+
+func TestVersionCommand(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"--version"}, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if got := stdout.String(); got != "v0.3.0\n" {
+		t.Fatalf("version output = %q", got)
 	}
 }

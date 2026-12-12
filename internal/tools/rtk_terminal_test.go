@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,8 +23,19 @@ func (errorServiceDetector) ClassifyService(context.Context, string, string) (bo
 
 func fakeRTK(t *testing.T, body string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "feather-rtk")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+	t.Setenv("FEATHERAGENT_RTK_BIN", "")
+	dir := t.TempDir()
+	name := "feather-rtk"
+	if runtime.GOOS == "windows" {
+		name += ".cmd"
+		body = rtk.WindowsRTKFixtureBody(body)
+	}
+	path := filepath.Join(dir, name)
+	contents := "#!/bin/sh\n" + body + "\n"
+	if runtime.GOOS == "windows" {
+		contents = "@echo off\r\n" + body + "\r\n"
+	}
+	if err := os.WriteFile(path, []byte(contents), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -93,7 +105,13 @@ func TestTerminalRTKReportsTokenSavings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "rtk_original_tokens: "+strconv.Itoa(len(raw)+1)) || !strings.Contains(out, "rtk_saved_tokens: "+strconv.Itoa(len(raw)+1-len("COMPRESSED"))) {
+	// Windows cmd.exe fixtures emit a CRLF after echoing their payload; those
+	// two bytes are counted as tokens by this deliberately byte-based estimator.
+	compressedTokens := len("COMPRESSED")
+	if runtime.GOOS == "windows" {
+		compressedTokens += 2
+	}
+	if !strings.Contains(out, "rtk_original_tokens: "+strconv.Itoa(len(raw)+1)) || !strings.Contains(out, "rtk_saved_tokens: "+strconv.Itoa(len(raw)+1-compressedTokens)) {
 		t.Fatalf("token savings missing from %q", out)
 	}
 }

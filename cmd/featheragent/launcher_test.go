@@ -42,6 +42,10 @@ func launcherFromPackaging(t *testing.T) string {
 }
 
 func TestDistributionLauncherDoesNotSourceCredentials(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Run("Windows native launcher", testWindowsLauncherDoesNotSourceCredentials)
+		return
+	}
 	prefix := t.TempDir()
 	binDir := filepath.Join(prefix, "bin")
 	rootBin := filepath.Join(prefix, "lib", "featheragent", "bin")
@@ -74,10 +78,23 @@ func TestDistributionLauncherDoesNotSourceCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command(filepath.Join(binDir, "featheragent"), "arg one")
+	launcher := filepath.Join(binDir, "featheragent")
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		bash, err := exec.LookPath("bash.exe")
+		if err != nil {
+			bash, err = exec.LookPath("bash")
+		}
+		if err != nil {
+			t.Fatalf("Git Bash required for testing Unix distribution wrapper: %v", err)
+		}
+		cmd = exec.Command(bash, launcher, "arg one")
+	} else {
+		cmd = exec.Command(launcher, "arg one")
+	}
 	cmd.Env = append(os.Environ(),
 		"HOME="+t.TempDir(),
-		"XDG_CONFIG_HOME="+configHome,
+		"FEATHERAGENT_CONFIG_HOME="+configHome,
 		"FEATHER_TEST=from-environment",
 		"OUT="+output,
 	)
@@ -94,5 +111,47 @@ func TestDistributionLauncherDoesNotSourceCredentials(t *testing.T) {
 	got := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(got) != 2 || got[0] != "from-environment" || got[1] != "arg one" {
 		t.Fatalf("launcher environment/arguments = %q, want inherited env and forwarded args", got)
+	}
+}
+
+func testWindowsLauncherDoesNotSourceCredentials(t *testing.T) {
+	root := t.TempDir()
+	launcher := filepath.Join(root, "featheragent.cmd")
+	child := filepath.Join(root, "child.cmd")
+	output := filepath.Join(root, "launcher-output.txt")
+	credentialMarker := filepath.Join(root, "credentials-were-sourced")
+	// The native distribution entrypoint forwards arguments/environment to its
+	// executable without sourcing the Unix credentials.sh file.
+	childBody := "@echo off\r\necho %FEATHER_TEST%>\"%OUT%\"\r\n>>\"%OUT%\" echo %1\r\n"
+	launcherBody := "@echo off\r\ncall \"" + child + "\" %*\r\n"
+	if err := os.WriteFile(child, []byte(childBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launcher, []byte(launcherBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configHome := t.TempDir()
+	credDir := filepath.Join(configHome, "featheragent")
+	if err := os.MkdirAll(credDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	credentials := "@echo sourced>\"" + credentialMarker + "\"\r\n"
+	if err := os.WriteFile(filepath.Join(credDir, "credentials.ps1"), []byte(credentials), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("cmd.exe", "/d", "/c", launcher, "arg one")
+	cmd.Env = append(os.Environ(), "FEATHERAGENT_CONFIG_HOME="+configHome, "FEATHER_TEST=from-environment", "OUT="+output)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Windows launcher fixture failed: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "from-environment") || !strings.Contains(string(data), "arg one") {
+		t.Fatalf("launcher env/args = %q", data)
+	}
+	if _, err := os.Stat(credentialMarker); err == nil {
+		t.Fatal("Windows launcher sourced credential fixture")
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/featheragent/featheragent/internal/config"
 )
 
 // Event is one persisted model-call or RTK-savings record.
@@ -43,7 +45,7 @@ func NewStore(path string) *Store { return &Store{Path: path} }
 
 // DefaultStore resolves the user-local usage log.
 func DefaultStore() (*Store, error) {
-	dir, err := os.UserConfigDir()
+	dir, err := config.UserConfigDir()
 	if err != nil {
 		return nil, err
 	}

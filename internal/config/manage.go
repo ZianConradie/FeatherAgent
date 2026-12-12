@@ -21,7 +21,7 @@ func projectConfigPath(workDir string) (string, error) {
 }
 
 func globalConfigPath() (string, error) {
-	dir, err := os.UserConfigDir()
+	dir, err := UserConfigDir()
 	if err != nil {
 		return "", err
 	}

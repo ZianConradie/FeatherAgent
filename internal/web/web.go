@@ -64,6 +64,9 @@ func newDDGS(configuredPython, executable string, getenv func(string) string) *D
 		if err != nil {
 			resolved = filepath.Clean(dir)
 		}
+		if real, resolveErr := filepath.EvalSymlinks(resolved); resolveErr == nil {
+			resolved = real
+		}
 		if !seen[resolved] && trustedInstallRoot(resolved) {
 			seen[resolved] = true
 			roots = append(roots, resolved)
@@ -85,11 +88,13 @@ func newDDGS(configuredPython, executable string, getenv func(string) string) *D
 	}
 	pythonCandidates := []string{configuredPython, getenv("FEATHERAGENT_DDGS_PYTHON")}
 	scriptCandidates := []string{getenv("FEATHERAGENT_DDGS_SCRIPT")}
+	venvPythonNames := []string{filepath.Join("bin", "python"), filepath.Join("Scripts", "python.exe")}
 	for _, root := range roots {
-		pythonCandidates = append(pythonCandidates,
-			filepath.Join(root, "integrations", "ddgs", ".venv", "bin", "python"),
-			filepath.Join(root, "share", "ddgs", ".venv", "bin", "python"),
-		)
+		for _, relative := range []string{filepath.Join("integrations", "ddgs", ".venv"), filepath.Join("share", "ddgs", ".venv")} {
+			for _, executable := range venvPythonNames {
+				pythonCandidates = append(pythonCandidates, filepath.Join(root, relative, executable))
+			}
+		}
 		scriptCandidates = append(scriptCandidates,
 			filepath.Join(root, "integrations", "ddgs", "ddgs_bridge.py"),
 			filepath.Join(root, "share", "ddgs", "ddgs_bridge.py"),

@@ -1,0 +1,252 @@
+name: Cross-platform Go CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux AMD64
+            runner: ubuntu-24.04
+            goos: linux
+            goarch: amd64
+          - name: Windows AMD64
+            runner: windows-2025
+            goos: windows
+            goarch: amd64
+          - name: macOS AMD64
+            runner: macos-15-intel
+            goos: darwin
+            goarch: amd64
+          - name: macOS ARM64
+            runner: macos-15
+            goos: darwin
+            goarch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify native runner architecture
+        shell: bash
+        run: |
+          test "$(go env GOOS)" = "${{ matrix.goos }}"
+          test "$(go env GOARCH)" = "${{ matrix.goarch }}"
+      - name: Targeted Milestone 3 shell tests
+        if: ${{ always() }}
+        run: go test -count=1 ./internal/tools -run 'Test(Shell|PowerShell|Foreground(Cancellation|Timeout)StopsChildProcess|Terminal(HarmlessCommand|FailureIncludesOutput|CancellationAndBackgroundProcessActions|BackgroundStdinEOF|ProcessManagerRejectsUnknownActions|ForegroundProcessOutputLimit)|ProcessDocumentedActionsAndHandoff|TerminalKeepsCompleteOutputBeyondModelLimit)$' -v
+      - name: Targeted Milestone 4 process lifecycle tests
+        if: ${{ always() }}
+        run: go test -count=1 ./internal/agent ./internal/tui -run '^(TestControlLoopRejectsBusyAndCancels|TestForegroundCancellationStopsChildProcess|TestForegroundTimeoutStopsChildProcess|TestSessionSwitchingAllowedWhenIdle)$' -timeout 90s -v
+      - name: Targeted native Windows ConPTY tests
+        if: ${{ always() && matrix.goos == 'windows' }}
+        run: go test -count=1 ./internal/tools -run '^TestWindows(ConPTY|Ordinary)' -timeout 75s -v
+      - name: Windows handle diagnostics (individual tests)
+        if: ${{ always() && matrix.goos == 'windows' }}
+        shell: pwsh
+        run: |
+          $tests = @(
+            'TestWindowsOrdinaryTerminalExecutionUnaffected',
+            'TestTerminalKeepsCompleteOutputBeyondModelLimit',
+            'TestWindowsConPTYProcessStartupAndCompletion',
+            'TestWindowsConPTYInteractiveInputUnicodeResizeAndNumericExit',
+            'TestWindowsConPTYCancelAndRepeatedCleanup',
+            'TestWindowsConPTYTerminalRunContextCancels'
+          )
+          $failed = $false
+          foreach ($test in $tests) {
+            Write-Host "=== $test ==="
+            go test -count=1 ./internal/tools -run "^$test$" -timeout 75s -v
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+      - name: Build native RTK companion
+        run: cargo build --manifest-path integrations/rtk/Cargo.toml --release --locked --bin feather-rtk
+      - name: Verify RTK target artifact
+        shell: bash
+        run: test -f "integrations/rtk/target/release/feather-rtk${{ matrix.goos == 'windows' && '.exe' || '' }}"
+      - name: Exercise native RTK pipe interface
+        shell: bash
+        run: |
+          printf 'raw line\n%.0s' {1..100} | integrations/rtk/target/release/feather-rtk${{ matrix.goos == 'windows' && '.exe' || '' }} pipe -f go-test > "$RUNNER_TEMP/rtk-output.txt"
+          test -s "$RUNNER_TEMP/rtk-output.txt"
+      - name: RTK compression tests
+        run: go test -count=1 ./internal/rtk ./internal/tools -run 'RTK|Compress' -v
+      - name: DDGS provisioning and runtime-layout tests
+        run: go test -count=1 ./internal/web -run 'DDGS|Provision' -v
+      - name: Verify DDGS optional provisioner syntax
+        shell: bash
+        run: bash -n integrations/ddgs/setup.sh setup.sh
+      - name: Build Linux distribution before Go tests
+        if: ${{ matrix.goos == 'linux' }}
+        run: ./setup.sh
+      - name: Build and install Windows distribution in isolated spaced path
+        if: ${{ matrix.goos == 'windows' }}
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'Feather Agent Distribution'
+          $install = Join-Path $env:RUNNER_TEMP 'Isolated Feather Agent Install'
+          $userPath = [Environment]::GetEnvironmentVariable('Path','User')
+          & ./packaging/windows/build.ps1 -OutputDir $out
+          if ($LASTEXITCODE -ne 0) { throw 'Windows package build failed' }
+          # Test the exact downloadable package: app ZIP, checksum, extracted
+          # FeatherAgent directory and its installer scripts.
+          $artifactDir = Join-Path $env:RUNNER_TEMP 'Final Windows Artifact'
+          New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
+          Copy-Item (Join-Path $out 'FeatherAgent-windows-amd64.zip') $artifactDir
+          Copy-Item (Join-Path $out 'FeatherAgent-windows-amd64.zip.sha256') $artifactDir
+          $artifactZip = Join-Path $artifactDir 'FeatherAgent-windows-amd64.zip'
+          $hashLine = (Get-Content (Join-Path $artifactDir 'FeatherAgent-windows-amd64.zip.sha256') -Raw).Trim()
+          if ($hashLine.Split(' ')[0] -ne (Get-FileHash -Algorithm SHA256 $artifactZip).Hash.ToLowerInvariant()) { throw 'Artifact checksum mismatch' }
+          Expand-Archive -LiteralPath $artifactZip -DestinationPath $artifactDir
+          # Users extract the ZIP and invoke the installer from its FeatherAgent
+          # subdirectory. The installer locates the parent ZIP automatically.
+          $artifactPackage = Join-Path $artifactDir 'FeatherAgent'
+          foreach ($script in @('install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1')) { if (-not (Test-Path (Join-Path $artifactPackage $script))) { throw "Final archive missing $script" } }
+          $windowsPowerShell = Get-Command powershell.exe -ErrorAction Stop
+          $powerShellCore = Get-Command pwsh.exe -ErrorAction Stop
+          foreach ($engine in @(@{Name='Windows PowerShell 5.1'; Path=$windowsPowerShell.Source}, @{Name='PowerShell Core'; Path=$powerShellCore.Source})) {
+            Write-Host "Checking packaged scripts with $($engine.Name)"
+            foreach ($script in @('install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1')) {
+              $scriptPath = Join-Path $artifactPackage $script
+              $parseCommand = '$scriptPath = ' + [char]39 + $scriptPath.Replace([string][char]39,([string][char]39)+[char]39) + [char]39 + '; $tokens=$null; $parseErrors=$null; [System.Management.Automation.Language.Parser]::ParseFile($scriptPath,[ref]$tokens,[ref]$parseErrors) | Out-Null; if ($parseErrors.Count) { $parseErrors | ForEach-Object { [Console]::Error.WriteLine($_) }; exit 1 }'
+              & $engine.Path -NoProfile -NonInteractive -Command $parseCommand
+              if ($LASTEXITCODE -ne 0) { throw "$($engine.Name) parse failure in $script" }
+            }
+          }
+          # Run install/uninstall scripts from only the extracted final artifact.
+          # Isolate user PATH so the test proves the installer creates the entry.
+          $existingPathEntry = Join-Path $env:RUNNER_TEMP 'Existing User Path Entry'
+          $originalUserPath = [Environment]::GetEnvironmentVariable('Path','User')
+          $sentinelPath = if ($originalUserPath) { "$originalUserPath;$existingPathEntry" } else { $existingPathEntry }
+          [Environment]::SetEnvironmentVariable('Path',$sentinelPath,'User')
+          try {
+            # Install as users do: invoke the script from its extracted package
+            # folder and let it locate the adjacent app ZIP automatically.
+            Push-Location $artifactPackage
+            try { & .\install.ps1 -InstallDir $install } finally { Pop-Location }
+            if ($LASTEXITCODE -ne 0) { throw 'Extracted-package installer failed' }
+            $installedUserPath = [Environment]::GetEnvironmentVariable('Path','User')
+            $pathEntries = @($installedUserPath -split ';')
+            if ($pathEntries -notcontains $existingPathEntry) { throw 'Installer dropped pre-existing user PATH entry' }
+            if ($pathEntries -notcontains $install) { throw 'Installer did not add exact install directory to user PATH' }
+            if ($installedUserPath -match '"|\s+$|;;') { throw 'Installer introduced quoting, trailing whitespace, or empty PATH entries' }
+            $expectedEntries = @($sentinelPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) + $install
+            if (($pathEntries -join ';') -ne ($expectedEntries -join ';')) { throw 'Installer changed or reordered existing user PATH entries' }
+            $savedUserPath = $installedUserPath
+            foreach ($engine in @(@{Name='Windows PowerShell 5.1'; Path=$windowsPowerShell.Source}, @{Name='PowerShell 7'; Path=$powerShellCore.Source})) {
+              $expectedExe = (Join-Path $install 'featheragent.exe').Replace("'","''")
+              $workingDir = $env:TEMP.Replace("'","''")
+              $probe = "Set-Location '$workingDir'; `$cmd=Get-Command featheragent -ErrorAction Stop; if (`$cmd.CommandType -ne 'Application' -or `$cmd.Source -ine '$expectedExe') { throw 'Unexpected command resolution: ' + `$cmd.Source }; featheragent -h; if (`$LASTEXITCODE -ne 0) { exit `$LASTEXITCODE }"
+              & $engine.Path -NoProfile -NonInteractive -Command $probe
+              if ($LASTEXITCODE -ne 0) { throw "$($engine.Name) failed to discover/run installed featheragent from another working directory" }
+            }
+          } finally { [Environment]::SetEnvironmentVariable('Path',$originalUserPath,'User') }
+          if (-not (Test-Path (Join-Path $install 'featheragent.exe'))) { throw 'Installer did not install launcher' }
+          if (-not (Test-Path (Join-Path $install 'feather-rtk.exe'))) { throw 'RTK companion missing' }
+          if (-not (Test-Path (Join-Path $install 'integrations/ddgs/ddgs_bridge.py'))) { throw 'DDGS files missing' }
+          # Bundled skills are compiled into the Windows launcher through Go embed.
+          Set-Content -LiteralPath (Join-Path $install 'credentials.json') -Value 'preserve-me'
+          Set-Content -LiteralPath (Join-Path $install '.featheragent') -Value 'preserve-session'
+          $userPath = [Environment]::GetEnvironmentVariable('Path','User')
+          & (Join-Path $artifactPackage 'install.ps1') -Archive $artifactZip -InstallDir $install -NoPath
+          if ((Get-Content (Join-Path $install 'credentials.json')) -ne 'preserve-me') { throw 'Upgrade lost credentials' }
+          if ((Get-Content (Join-Path $install '.featheragent')) -ne 'preserve-session') { throw 'Upgrade lost session data' }
+          $user = Join-Path $env:RUNNER_TEMP 'Feather Agent User Data'
+          New-Item -ItemType Directory -Force -Path $user | Out-Null
+          $env:FEATHERAGENT_CONFIG_HOME = $user
+          & (Join-Path $install 'featheragent.exe') -h
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged launcher failed' }
+          if (-not (Test-Path (Join-Path $install 'FeatherAgent-SKILL.md'))) { throw 'Bundled skill missing' }
+          if ([Environment]::GetEnvironmentVariable('Path','User') -ne $userPath) { throw 'NoPath upgrade modified the user PATH entry' }
+          & (Join-Path $install 'uninstall.ps1') -InstallDir $install
+          if (Test-Path $install) { throw 'Uninstaller left installation directory' }
+          Remove-Item $out,$install -Recurse -Force -ErrorAction SilentlyContinue
+      - name: Build and test native macOS distribution
+        if: ${{ matrix.goos == 'darwin' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/Feather Agent Distribution"
+          prefix="$RUNNER_TEMP/Feather Agent Install"
+          packaging/macos/build.sh "$out"
+          archive="$out/featheragent-darwin-${{ matrix.goarch }}.zip"
+          shasum -a 256 -c "$archive.sha256"
+          unzip -q "$archive" -d "$out/extracted"
+          pkg="$out/extracted/FeatherAgent"
+          test -x "$pkg/bin/featheragent" && test -x "$pkg/bin/feather-rtk"
+          test -f "$pkg/share/ddgs/setup.sh" && test -f "$pkg/FeatherAgent-SKILL.md"
+          file "$pkg/bin/featheragent" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
+          file "$pkg/bin/feather-rtk" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
+          ! find "$pkg" \( -name credentials.json -o -name .venv -o -name .git \) -print | grep .
+          FEATHERAGENT_PREFIX="$prefix" bash "$pkg/install.sh"
+          test -x "$prefix/bin/featheragent"
+          user="$RUNNER_TEMP/Feather Agent User Data"
+          mkdir -p "$user"
+          FEATHERAGENT_CONFIG_HOME="$user" "$prefix/bin/featheragent" -h
+          printf 'mac package input\n%.0s' {1..100} | "$prefix/lib/featheragent/bin/feather-rtk" pipe -f go-test > "$RUNNER_TEMP/rtk-output"
+          test -s "$RUNNER_TEMP/rtk-output"
+          printf keep > "$prefix/lib/featheragent/credentials.json"
+          printf keep-session > "$prefix/lib/featheragent/sessions"
+          FEATHERAGENT_PREFIX="$prefix" bash "$pkg/install.sh"
+          test "$(cat "$prefix/lib/featheragent/credentials.json")" = keep
+          test "$(cat "$prefix/lib/featheragent/sessions")" = keep-session
+          FEATHERAGENT_PREFIX="$prefix" bash "$pkg/uninstall.sh"
+          test ! -e "$prefix/bin/featheragent" && test ! -e "$prefix/lib/featheragent"
+      - name: Build Linux distribution
+        if: ${{ matrix.goos == 'linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./packaging/build-linux.sh "$RUNNER_TEMP/package-out"
+          tar -tzf "$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz" > "$RUNNER_TEMP/linux-files.txt"
+          grep -q 'featheragent/bin/featheragent' "$RUNNER_TEMP/linux-files.txt"
+          grep -q 'featheragent/bin/feather-rtk' "$RUNNER_TEMP/linux-files.txt"
+          grep -q 'FeatherAgent-SKILL.md' "$RUNNER_TEMP/linux-files.txt"
+          tar -xzf "$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz" -C "$RUNNER_TEMP"
+          file "$RUNNER_TEMP/featheragent/bin/featheragent" | grep -q 'x86-64'
+          file "$RUNNER_TEMP/featheragent/bin/feather-rtk" | grep -q 'x86-64'
+          ! grep -Eiq 'credentials|/\.git/|/\.venv/' "$RUNNER_TEMP/linux-files.txt"
+          packaging/linux/smoke-test.sh "$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz"
+      - name: Build Windows archive and checksum
+        if: ${{ matrix.goos == 'windows' }}
+        shell: pwsh
+        run: |
+          # Archive/checksum were built and tested above from the final artifact contents.
+      - name: Verify macOS package contents and executable architecture
+        if: ${{ matrix.goos == 'darwin' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/Feather Agent Distribution"
+          pkg="$out/extracted/FeatherAgent"
+          test -x "$pkg/bin/featheragent" && test -x "$pkg/bin/feather-rtk"
+          file "$pkg/bin/featheragent" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
+          file "$pkg/bin/feather-rtk" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
+          test -f "$pkg/share/ddgs/setup.sh" && test -f "$pkg/LICENSE-rtk" && test -f "$pkg/FeatherAgent-SKILL.md"
+          ! find "$pkg" \( -name credentials.json -o -name .venv -o -name .git \) -print | grep .
+      - name: Upload verified distribution artifact
+        if: ${{ always() && (matrix.goos == 'linux' || matrix.goos == 'windows' || matrix.goos == 'darwin') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: featheragent-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            ${{ runner.temp }}/package-out/featheragent-linux-amd64.tar.gz*
+            ${{ runner.temp }}/Final Windows Artifact/FeatherAgent-windows-amd64.zip*
+            ${{ runner.temp }}/Feather Agent Distribution/featheragent-darwin-*.zip*
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Run complete Go test suite
+        if: ${{ always() }}
+        run: go test -count=1 ./...
