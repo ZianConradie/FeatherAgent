@@ -163,7 +163,7 @@ jobs:
           & (Join-Path $install 'featheragent.exe') -h
           if ($LASTEXITCODE -ne 0) { throw 'Packaged launcher failed' }
           if (-not (Test-Path (Join-Path $install 'FeatherAgent-SKILL.md'))) { throw 'Bundled skill missing' }
-          if ([Environment]::GetEnvironmentVariable('Path','User') -ne $savedUserPath) { throw 'NoPath upgrade modified the user PATH entry' }
+          if ([Environment]::GetEnvironmentVariable('Path','User') -ne $userPath) { throw 'NoPath upgrade modified the user PATH entry' }
           & (Join-Path $install 'uninstall.ps1') -InstallDir $install
           if (Test-Path $install) { throw 'Uninstaller left installation directory' }
           Remove-Item $out,$install -Recurse -Force -ErrorAction SilentlyContinue
