@@ -26,6 +26,7 @@ type Config struct {
 	MCP map[string]Integration `yaml:"mcp,omitempty" json:"mcp,omitempty"`
 	// SubagentConcurrency caps simultaneously running disposable workers.
 	SubagentConcurrency int `yaml:"subagent_concurrency,omitempty" json:"subagent_concurrency,omitempty"`
+	MaxPanes            int `yaml:"max_panes,omitempty" json:"max_panes,omitempty"`
 }
 
 // Integration describes one lazily launched MCP server. Credential-bearing
@@ -327,6 +328,9 @@ func merge(base, override map[string]any) map[string]any {
 }
 
 func (c Config) Validate() error {
+	if c.MaxPanes < 0 || c.MaxPanes > 32 {
+		return fmt.Errorf("max_panes must be between 1 and 32")
+	}
 	if err := c.validateIntegrations(); err != nil {
 		return err
 	}

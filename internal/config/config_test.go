@@ -137,3 +137,27 @@ func TestLoadPromptCombinesOptionalGlobalFiles(t *testing.T) {
 		t.Fatalf("LoadPrompt() = %q, %v", got, err)
 	}
 }
+
+func TestMaxPanesValidationAndDefaultCompatibility(t *testing.T) {
+	for _, value := range []int{0, 1, 8, 32} {
+		if err := (Config{MaxPanes: value}).Validate(); err != nil {
+			t.Fatalf("max_panes %d rejected: %v", value, err)
+		}
+	}
+	for _, value := range []int{-1, 33} {
+		if err := (Config{MaxPanes: value}).Validate(); err == nil {
+			t.Fatalf("max_panes %d accepted", value)
+		}
+	}
+	root := t.TempDir()
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", root)
+	project := filepath.Join(root, "project")
+	writeTestConfig(t, filepath.Join(project, ".featheragent", "config.yaml"), "context:\n  window_tokens: 1000\n")
+	cfg, err := Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxPanes != 0 {
+		t.Fatalf("legacy config max_panes = %d, want unset default", cfg.MaxPanes)
+	}
+}

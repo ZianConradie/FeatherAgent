@@ -238,5 +238,6 @@ func SaveSettings(workDir string, cfg Config) error {
 	setConfigValue(layer, cfg.RTK.TimeoutSeconds, "rtk", "timeout_seconds")
 	setConfigValue(layer, cfg.Permissions.Mode, "permissions", "mode")
 	setConfigValue(layer, cfg.SubagentConcurrency, "subagent_concurrency")
+	setConfigValue(layer, cfg.MaxPanes, "max_panes")
 	return writeConfigLayer(path, layer)
 }

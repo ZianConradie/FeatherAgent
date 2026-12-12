@@ -54,6 +54,7 @@ context:
 	cfg.RTK.Enabled = nil
 	cfg.Permissions.Mode = "plan"
 	cfg.SubagentConcurrency = 4
+	cfg.MaxPanes = 12
 	if err := SaveSettings(project, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ context:
 	if !reloaded.RTKEnabled() || reloaded.RTK.Path != "/opt/custom/rtk" {
 		t.Fatalf("rtk settings = %+v", reloaded.RTK)
 	}
-	if reloaded.Permissions.Mode != "plan" || reloaded.SubagentConcurrency != 4 {
+	if reloaded.Permissions.Mode != "plan" || reloaded.SubagentConcurrency != 4 || reloaded.MaxPanes != 12 {
 		t.Fatalf("saved mode/concurrency = %+v %d", reloaded.Permissions, reloaded.SubagentConcurrency)
 	}
 	// Unrelated configuration, including values not managed by the menu, is
@@ -94,6 +95,7 @@ func TestSaveSettingsRejectsInvalidValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.SubagentConcurrency = 99
+	cfg.MaxPanes = 33
 	if err := SaveSettings(project, cfg); err == nil {
 		t.Fatal("invalid subagent_concurrency was saved")
 	}
