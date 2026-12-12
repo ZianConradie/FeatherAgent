@@ -452,6 +452,7 @@ func (m *Model) openSettingsOverlay() {
 		if err := config.SaveSettings(m.workingDir(), updated); err != nil {
 			return "", err
 		}
+		m.panes.SetMax(maxPanes)
 		if m.permissions != nil {
 			mode, err := permissions.ParseMode(updated.PermissionMode())
 			if err != nil {

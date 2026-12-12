@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
@@ -122,6 +123,9 @@ func New(runtime *sessions.Runtime) *Model {
 	input.Focus()
 	model := &Model{runtime: runtime, input: input, panes: NewPaneManager(80, 24), focus: ChatPaneID, callPanes: make(map[string]layout.ID), status: "ready", agentState: "READY", historyAt: -1, chatFollow: true, nested: map[string]*Model{}, nestedPane: map[string]layout.ID{}, nestedEvents: map[string]<-chan agent.Event{}, nestedIDs: map[layout.ID]string{}}
 	if runtime != nil {
+		if cfg, err := config.Load(runtime.Session.WorkingDir); err == nil && cfg.MaxPanes > 0 {
+			model.panes.Max = cfg.MaxPanes
+		}
 		model.setSnapshot(runtime.Agent.History)
 		model.restoreChatBlocks(runtime)
 		if len(model.panes.Panes[ChatPaneID].Blocks) > 0 {

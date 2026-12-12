@@ -156,3 +156,30 @@ func TestProcessDoesNotCreatePaneAndANSIOutputRemainsStyled(t *testing.T) {
 		t.Fatalf("terminal ANSI output changed: %q", rendered)
 	}
 }
+
+func TestConfiguredCapacityIncreaseResumesQueue(t *testing.T) {
+	m := NewPaneManager(400, 100)
+	m.SetMax(2)
+	m.Add(Pane{ID: "running", Tool: "terminal"})
+	m.Add(Pane{ID: "queued", Tool: "read_file"})
+	if len(m.Queue) != 1 {
+		t.Fatalf("queue=%d", len(m.Queue))
+	}
+	m.SetMax(3)
+	if len(m.Queue) != 0 || m.Panes["queued"] == nil || m.capacityLimit() != 3 {
+		t.Fatalf("increase failed: queue=%d visible=%d limit=%d", len(m.Queue), len(m.Panes), m.capacityLimit())
+	}
+}
+
+func TestConfiguredCapacityDecreaseEvictsOldestOnly(t *testing.T) {
+	m := NewPaneManager(400, 100)
+	m.SetMax(6)
+	m.Add(Pane{ID: "old", Tool: "read_file", Status: PaneCompleted, CreatedAt: time.Unix(1, 0)})
+	m.Add(Pane{ID: "new", Tool: "read_file", Status: PaneCompleted, CreatedAt: time.Unix(2, 0)})
+	m.Add(Pane{ID: "running", Tool: "terminal"})
+	m.AddPersistent(Pane{ID: "protected", Tool: "todo"})
+	m.SetMax(4)
+	if m.Panes["old"] != nil || m.Panes["new"] == nil || m.Panes["running"] == nil || m.Panes["protected"] == nil {
+		t.Fatalf("wrong eviction: %+v", m.Panes)
+	}
+}
