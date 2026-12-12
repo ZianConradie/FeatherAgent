@@ -52,11 +52,20 @@ try {
   }
 } finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
 if (-not $NoPath) {
-  $bin = $InstallDir
+  $bin = $InstallDir.TrimEnd('\')
+  if (-not $bin) { $bin = [IO.Path]::GetPathRoot($InstallDir) }
   $current = [Environment]::GetEnvironmentVariable('Path','User')
-  $entries = @($current -split ';' | Where-Object { $_ })
-  if (-not ($entries | Where-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') -ieq $bin.TrimEnd('\') })) {
-    [Environment]::SetEnvironmentVariable('Path', (($entries + $bin) -join ';'), 'User')
+  $entries = @($current -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+  $present = $false
+  foreach ($entry in $entries) {
+    $normalized = $entry.Trim().Trim('"').TrimEnd('\')
+    if ($normalized -ieq $bin) { $present = $true; break }
+  }
+  if (-not $present) {
+    $newPath = (@($entries) + $bin) -join ';'
+    [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+    # Update this PowerShell process too so child-process tests and immediate use see it.
+    $env:Path = (@($env:Path -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) + $bin) -join ';'
   }
 }
 Write-Host "FeatherAgent installed to: $InstallDir"

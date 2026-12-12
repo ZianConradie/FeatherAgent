@@ -123,7 +123,30 @@ jobs:
             }
           }
           # Run install/uninstall scripts from only the extracted final artifact.
-          & (Join-Path $artifactPackage 'install.ps1') -Archive $artifactZip -InstallDir $install -NoPath
+          # Isolate user PATH so the test proves the installer creates the entry.
+          $existingPathEntry = Join-Path $env:RUNNER_TEMP 'Existing User Path Entry'
+          $originalUserPath = [Environment]::GetEnvironmentVariable('Path','User')
+          $sentinelPath = if ($originalUserPath) { "$originalUserPath;$existingPathEntry" } else { $existingPathEntry }
+          [Environment]::SetEnvironmentVariable('Path',$sentinelPath,'User')
+          try {
+            & (Join-Path $artifactPackage 'install.ps1') -Archive $artifactZip -InstallDir $install
+            if ($LASTEXITCODE -ne 0) { throw 'Artifact installer failed' }
+            $installedUserPath = [Environment]::GetEnvironmentVariable('Path','User')
+            $pathEntries = @($installedUserPath -split ';')
+            if ($pathEntries -notcontains $existingPathEntry) { throw 'Installer dropped pre-existing user PATH entry' }
+            if ($pathEntries -notcontains $install) { throw 'Installer did not add exact install directory to user PATH' }
+            if ($installedUserPath -match '"|\s+$|;;') { throw 'Installer introduced quoting, trailing whitespace, or empty PATH entries' }
+            $expectedEntries = @($sentinelPath -split ';') + $install
+            if (($pathEntries -join ';') -ne ($expectedEntries -join ';')) { throw 'Installer changed or reordered existing user PATH entries' }
+            $savedUserPath = $installedUserPath
+            foreach ($engine in @(@{Name='Windows PowerShell 5.1'; Path=$windowsPowerShell.Source}, @{Name='PowerShell 7'; Path=$powerShellCore.Source})) {
+              $expectedExe = (Join-Path $install 'featheragent.exe').Replace("'","''")
+              $workingDir = $env:TEMP.Replace("'","''")
+              $probe = "Set-Location '$workingDir'; `$cmd=Get-Command featheragent -ErrorAction Stop; if (`$cmd.CommandType -ne 'Application' -or `$cmd.Source -ine '$expectedExe') { throw 'Unexpected command resolution: ' + `$cmd.Source }; featheragent -h; if (`$LASTEXITCODE -ne 0) { exit `$LASTEXITCODE }"
+              & $engine.Path -NoProfile -NonInteractive -Command $probe
+              if ($LASTEXITCODE -ne 0) { throw "$($engine.Name) failed to discover/run installed featheragent from another working directory" }
+            }
+          } finally { [Environment]::SetEnvironmentVariable('Path',$originalUserPath,'User') }
           if (-not (Test-Path (Join-Path $install 'featheragent.exe'))) { throw 'Installer did not install launcher' }
           if (-not (Test-Path (Join-Path $install 'feather-rtk.exe'))) { throw 'RTK companion missing' }
           if (-not (Test-Path (Join-Path $install 'integrations/ddgs/ddgs_bridge.py'))) { throw 'DDGS files missing' }
@@ -140,7 +163,7 @@ jobs:
           & (Join-Path $install 'featheragent.exe') -h
           if ($LASTEXITCODE -ne 0) { throw 'Packaged launcher failed' }
           if (-not (Test-Path (Join-Path $install 'FeatherAgent-SKILL.md'))) { throw 'Bundled skill missing' }
-          if ([Environment]::GetEnvironmentVariable('Path','User') -ne $userPath) { throw 'NoPath upgrade unexpectedly changed user PATH' }
+          if ([Environment]::GetEnvironmentVariable('Path','User') -ne $savedUserPath) { throw 'NoPath upgrade modified the user PATH entry' }
           & (Join-Path $install 'uninstall.ps1') -InstallDir $install
           if (Test-Path $install) { throw 'Uninstaller left installation directory' }
           Remove-Item $out,$install -Recurse -Force -ErrorAction SilentlyContinue
