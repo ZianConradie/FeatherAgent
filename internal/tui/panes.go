@@ -109,6 +109,10 @@ func (m *PaneManager) Add(p Pane) (layout.ID, bool) {
 	if p.Scroll == 0 {
 		p.Scroll = -1
 	}
+	// Running work has no retention start time; completion starts the clock.
+	if p.Status == PaneRunning {
+		p.VisibleAt = time.Time{}
+	}
 	limit := m.capacityLimit()
 	if m.capacityCount() >= limit {
 		if !m.evictOldest() {
@@ -119,7 +123,11 @@ func (m *PaneManager) Add(p Pane) (layout.ID, bool) {
 	if err := m.Tree.AddWithPriority(p.ID, ChatPaneID, m.Width, m.Height, panePriority(p)); err != nil {
 		return "", false
 	}
-	p.VisibleAt = m.now()
+	if p.Status != PaneRunning {
+		p.VisibleAt = m.now()
+	} else {
+		p.VisibleAt = time.Time{}
+	}
 	m.Panes[p.ID] = &p
 	return p.ID, false
 }
@@ -202,6 +210,7 @@ func (m *PaneManager) Complete(id layout.ID, content string, failed bool, exitCo
 	}
 	p.ExitCode = exitCode
 	p.UpdatedAt = m.now()
+	p.VisibleAt = m.now()
 	p.Status = PaneCompleted
 	if failed {
 		p.Status = PaneFailed
@@ -236,6 +245,7 @@ func (m *PaneManager) FailRunning(reason string) []layout.ID {
 		}
 		pane.Status = PaneFailed
 		pane.UpdatedAt = m.now()
+		pane.VisibleAt = m.now()
 		if strings.TrimSpace(pane.Content) == "" {
 			pane.Content = reason
 		} else {
@@ -250,6 +260,7 @@ func (m *PaneManager) FailRunning(reason string) []layout.ID {
 		}
 		pane.Status = PaneFailed
 		pane.UpdatedAt = m.now()
+		pane.VisibleAt = m.now()
 		if strings.TrimSpace(pane.Content) == "" {
 			pane.Content = reason
 		} else {
