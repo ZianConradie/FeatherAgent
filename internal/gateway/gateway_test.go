@@ -10,7 +10,10 @@ import (
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/interaction"
+	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/subagents"
 	"github.com/featheragent/featheragent/internal/usage"
 )
 
@@ -359,3 +362,257 @@ func TestSubscriptionCloseAndShutdownAreSafe(t *testing.T) {
 	}
 	sub2.Close()
 }
+
+func TestInteractionConcurrentResponsesAreExactlyOnce(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	manager := permissions.New(permissions.ModeManual)
+	manager.SetPrompter(manager.Broker())
+	e := g.sessions[s.Session.ID]
+	turn := &turn{id: "concurrent", done: make(chan struct{})}
+	e.mu.Lock()
+	e.active = turn
+	e.mu.Unlock()
+	manager.Broker().SetPendingHandler(func(a *permissions.Approval) {
+		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, nil, a, nil)
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = manager.Authorize(context.Background(), agent.PermissionRequest{ToolName: "write_file"})
+	}()
+	deadline := time.After(time.Second)
+	var pending []Interaction
+	for len(pending) == 0 {
+		pending, _ = g.PendingInteractions(s.Session.ID)
+		select {
+		case <-deadline:
+			t.Fatal("interaction not registered")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	item := pending[0]
+	var wg sync.WaitGroup
+	answers := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); answers <- g.RespondApproval(s.Session.ID, turn.id, item.ID, true) }()
+	}
+	wg.Wait()
+	close(answers)
+	success := 0
+	for err := range answers {
+		if err == nil {
+			success++
+		}
+	}
+	if success != 1 {
+		t.Fatalf("success responses=%d", success)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("broker response blocked")
+	}
+	close(turn.done)
+	e.mu.Lock()
+	e.active = nil
+	e.mu.Unlock()
+}
+
+func TestInteractionReconnectAndScopeIsolation(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	manager := permissions.New(permissions.ModeManual)
+	manager.SetPrompter(manager.Broker())
+	s.Agent.Authorizer = manager
+
+	e := g.sessions[s.Session.ID]
+	turn := &turn{id: "reconnect-turn", done: make(chan struct{})}
+	e.mu.Lock()
+	e.active = turn
+	e.mu.Unlock()
+	attachInteractionHandlers(g, e, turn)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = manager.Authorize(context.Background(), agent.PermissionRequest{ToolName: "terminal"})
+	}()
+	deadline := time.After(time.Second)
+	var p []Interaction
+	for len(p) == 0 {
+		p, _ = g.PendingInteractions(s.Session.ID)
+		select {
+		case <-deadline:
+			t.Fatal("pending request missing")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sub.Snapshot.Interactions) == 0 {
+		t.Fatalf("reconnect snapshot omitted pending interaction: snapshot=%+v pending=%+v", sub.Snapshot.Interactions, p)
+	}
+	sub.Close()
+	other, _ := g.Create(context.Background(), dir)
+	if err := g.RespondApproval(other.Session.ID, turn.id, p[0].ID, true); !errors.Is(err, ErrInteractionNotFound) {
+		t.Fatalf("cross-session response: %v", err)
+	}
+	if err := g.RespondApproval(s.Session.ID, "stale-turn", p[0].ID, true); !errors.Is(err, ErrInteractionScope) {
+		t.Fatalf("cross-turn response: %v", err)
+	}
+	if err := g.RespondApproval(s.Session.ID, turn.id, p[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("approval did not resolve")
+	}
+	close(turn.done)
+	e.mu.Lock()
+	e.active = nil
+	e.mu.Unlock()
+}
+func TestInteractionCancellationAndShutdownFailsClosed(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	manager := permissions.New(permissions.ModeManual)
+	manager.SetPrompter(manager.Broker())
+	s.Agent.Authorizer = manager
+
+	e := g.sessions[s.Session.ID]
+	turn := &turn{id: "cancel-turn", done: make(chan struct{})}
+	var once sync.Once
+	turn.cancel = func() { once.Do(func() { close(turn.done) }) }
+	e.mu.Lock()
+	e.active = turn
+	e.mu.Unlock()
+	attachInteractionHandlers(g, e, turn)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		decision, _ := manager.Authorize(context.Background(), agent.PermissionRequest{ToolName: "terminal"})
+		if decision.Allowed {
+			t.Error("cancel implicitly allowed approval")
+		}
+	}()
+	until := time.After(time.Second)
+	var p []Interaction
+	for len(p) == 0 {
+		p, _ = g.PendingInteractions(s.Session.ID)
+		select {
+		case <-until:
+			t.Fatal("no pending approval")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if err := g.Cancel(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("cancel left approval hanging")
+	}
+	if err := g.RespondApproval(s.Session.ID, p[0].TurnID, p[0].ID, true); !errors.Is(err, ErrInteractionNotFound) {
+		t.Fatalf("stale response=%v", err)
+	}
+}
+func TestClarificationInteractionAndSubagentIdentity(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	b := interaction.NewBroker()
+	s.Clarifications = b
+	e := g.sessions[s.Session.ID]
+	turn := &turn{id: "question-turn", done: make(chan struct{})}
+	e.mu.Lock()
+	e.active = turn
+	e.mu.Unlock()
+	b.SetPendingHandler(func(c *interaction.Request) {
+		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionClarification, "", "", c.Questions, nil, c)
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = b.Ask(context.Background(), []interaction.Question{{Question: "Choose", Choices: []string{"a", "b"}}})
+	}()
+	deadline := time.After(time.Second)
+	var p []Interaction
+	for len(p) == 0 {
+		p, _ = g.PendingInteractions(s.Session.ID)
+		select {
+		case <-deadline:
+			t.Fatal("clarification missing")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if p[0].Kind != InteractionClarification {
+		t.Fatal("wrong interaction kind")
+	}
+	if err := g.RespondClarification(s.Session.ID, p[0].TurnID, p[0].ID, []string{"invalid"}); !errors.Is(err, ErrInteractionInvalid) {
+		t.Fatalf("invalid answer accepted: %v", err)
+	}
+	if err := g.RespondClarification(s.Session.ID, p[0].TurnID, p[0].ID, []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("clarification unresolved")
+	}
+	if err := g.RespondClarification(s.Session.ID, turn.id, p[0].ID, []string{"a"}); !errors.Is(err, ErrInteractionNotFound) {
+		t.Fatalf("duplicate clarification response=%v", err)
+	}
+	close(turn.done)
+	e.mu.Lock()
+	e.active = nil
+	e.mu.Unlock()
+	// Exercise worker-origin identity through the manager's registration callback.
+	manager := subagents.NewManager(subagents.Options{Profiles: map[string]subagents.Profile{}, Factory: nil})
+	s.Subagents = manager
+	workerTurnPtr := makeWorkerTurn()
+	entry := g.sessions[s.Session.ID]
+	entry.mu.Lock()
+	entry.active = workerTurnPtr
+	entry.mu.Unlock()
+	workerManager := permissions.New(permissions.ModeManual)
+	workerManager.SetPrompter(workerManager.Broker())
+	worker := &subagents.Worker{ID: "worker-7", Permissions: workerManager}
+	g.attachWorkerInteractions(entry, workerTurnPtr, worker)
+	pendingApproval := make(chan struct{})
+	go func() {
+		defer close(pendingApproval)
+		_, _ = worker.Permissions.Authorize(context.Background(), agent.PermissionRequest{ToolName: "write_file"})
+	}()
+	until := time.After(time.Second)
+	p = nil
+	for len(p) == 0 {
+		p, _ = g.PendingInteractions(s.Session.ID)
+		select {
+		case <-until:
+			t.Fatal("worker approval missing")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if p[0].AgentID != "worker-7" {
+		t.Fatalf("agent id=%q", p[0].AgentID)
+	}
+	if err := g.RespondApproval(s.Session.ID, workerTurnPtr.id, p[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	<-pendingApproval
+	close(workerTurnPtr.done)
+	entry.mu.Lock()
+	entry.active = nil
+	entry.mu.Unlock()
+}
+
+func makeWorkerTurn() *turn { return &turn{id: "worker-turn", done: make(chan struct{})} }

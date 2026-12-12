@@ -5,7 +5,9 @@ import (
 	"sync/atomic"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"time"
 )
 
 // Event is a client-neutral update. Sequence is monotonic for one live gateway session.
@@ -17,10 +19,29 @@ type Event struct {
 }
 
 // Snapshot is a consistent session view paired with the sequence that follows it.
+type InteractionKind string
+
+const (
+	InteractionApproval      InteractionKind = "approval"
+	InteractionClarification InteractionKind = "clarification"
+)
+
+type Interaction struct {
+	ID        string                 `json:"id"`
+	SessionID string                 `json:"session_id"`
+	TurnID    string                 `json:"turn_id"`
+	AgentID   string                 `json:"agent_id,omitempty"`
+	Kind      InteractionKind        `json:"kind"`
+	ToolName  string                 `json:"tool_name,omitempty"`
+	Reason    string                 `json:"reason,omitempty"`
+	Questions []interaction.Question `json:"questions,omitempty"`
+	CreatedAt time.Time              `json:"created_at"`
+}
 type Snapshot struct {
-	Session  sessions.Metadata `json:"session"`
-	Messages []agent.Message   `json:"messages"`
-	Sequence uint64            `json:"sequence"`
+	Interactions []Interaction     `json:"interactions,omitempty"`
+	Session      sessions.Metadata `json:"session"`
+	Messages     []agent.Message   `json:"messages"`
+	Sequence     uint64            `json:"sequence"`
 }
 
 type Subscription struct {

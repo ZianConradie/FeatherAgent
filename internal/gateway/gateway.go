@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/config"
@@ -37,22 +38,25 @@ type Gateway struct {
 	usageStore        *usage.Store
 	replayLimit       int
 	subscriberBuffer  int
+	nextInteraction   atomic.Uint64
 	live, interactive bool
 }
 type entry struct {
-	mu             sync.Mutex
-	session        *sessions.Runtime
-	active         *turn
-	steering       chan string
-	sequence       uint64
-	replay         eventRing
-	subscribers    map[uint64]*subscriber
-	nextSubscriber uint64
-	state          []agent.Message
-	closing        bool
-	closed         bool
-	closeErr       error
-	closeDone      chan struct{}
+	mu                 sync.Mutex
+	session            *sessions.Runtime
+	active             *turn
+	steering           chan string
+	sequence           uint64
+	replay             eventRing
+	subscribers        map[uint64]*subscriber
+	nextSubscriber     uint64
+	state              []agent.Message
+	pending            map[string]*pendingInteraction
+	interactionHistory map[string]Interaction
+	closing            bool
+	closed             bool
+	closeErr           error
+	closeDone          chan struct{}
 }
 type turn struct {
 	id     string
@@ -137,7 +141,7 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 	}
 	tracker.SetSession(meta.ID)
 	counter := tokens.New()
-	runtime, skills, clarifications, subs, err := runtimebuild.Build(meta.WorkingDir, meta.ID, g.live, g.interactive, g.store, tracker, counter)
+	runtime, skills, clarifications, subs, err := runtimebuild.Build(meta.WorkingDir, meta.ID, g.live, true, g.store, tracker, counter)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +166,7 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 			return nil, err
 		}
 	}
-	g.sessions[meta.ID] = &entry{session: wrapped, steering: make(chan string, 32), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...)}
+	g.sessions[meta.ID] = &entry{session: wrapped, steering: make(chan string, 32), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...), pending: make(map[string]*pendingInteraction), interactionHistory: make(map[string]Interaction)}
 	return wrapped, nil
 }
 func (g *Gateway) Get(id string) (*sessions.Runtime, error) {
@@ -207,6 +211,7 @@ func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan s
 	if steering != nil {
 		queue = steering
 	}
+	attachInteractionHandlers(g, e, t)
 	ev, res := e.session.RunWithSteering(runCtx, input, queue)
 	out := make(chan agent.Event, 1)
 	result := make(chan agent.Result, 1)
@@ -224,15 +229,16 @@ func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan s
 			}
 		}
 		got := <-res
-		select {
-		case result <- got:
-		default:
-		}
+		g.cancelTurnInteractions(e, t)
 		e.mu.Lock()
 		if e.active == t {
 			e.active = nil
 		}
 		e.mu.Unlock()
+		select {
+		case result <- got:
+		default:
+		}
 	}()
 
 	return Handle{Events: out, Result: result}, nil
@@ -248,7 +254,10 @@ func (g *Gateway) Cancel(id string) error {
 	t := e.active
 	e.mu.Unlock()
 	if t != nil {
-		t.cancel()
+		if t.cancel != nil {
+			t.cancel()
+		}
+		g.cancelTurnInteractions(e, t)
 	}
 	return nil
 }
@@ -262,9 +271,9 @@ func (g *Gateway) CloseSession(id string) error {
 	if e == nil {
 		return ErrNotFound
 	}
-	return closeEntry(e)
+	return g.closeEntry(e)
 }
-func closeEntry(e *entry) error {
+func (g *Gateway) closeEntry(e *entry) error {
 	e.mu.Lock()
 	if e.closing {
 		done := e.closeDone
@@ -283,9 +292,12 @@ func closeEntry(e *entry) error {
 	t := e.active
 	e.mu.Unlock()
 	if t != nil {
-		t.cancel()
+		if t.cancel != nil {
+			t.cancel()
+		}
 		<-t.done
 	}
+	g.cancelEntryInteractions(e)
 	var err error
 	if e.session.Agent.Close != nil {
 		err = e.session.Agent.Close()
@@ -319,7 +331,7 @@ func (g *Gateway) Shutdown() error {
 	g.mu.Unlock()
 	var errs []error
 	for _, e := range list {
-		if err := closeEntry(e); err != nil {
+		if err := g.closeEntry(e); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -374,6 +386,9 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 		return nil, ErrClosed
 	}
 	snapshot := Snapshot{Session: e.session.Session, Messages: append([]agent.Message(nil), e.state...), Sequence: e.sequence}
+	for _, p := range e.pending {
+		snapshot.Interactions = append(snapshot.Interactions, p.public)
+	}
 	events := e.replay.all()
 	recovery := false
 	var replay []Event
@@ -424,7 +439,10 @@ func (e *entry) publish(turnID string, event agent.Event, capacity int) {
 		select {
 		case sub.ch <- wrapped:
 		default: // Subscriber fell behind: disconnect it; recover by snapshot/replay.
-			sub.closed=true; delete(e.subscribers,sub.id); close(sub.ch); close(sub.done)
+			sub.closed = true
+			delete(e.subscribers, sub.id)
+			close(sub.ch)
+			close(sub.done)
 		}
 	}
 }

@@ -102,6 +102,7 @@ type Manager struct {
 	budget        agent.BudgetGate
 	persist       func(PersistedEvent) error
 	parentPrompt  string
+	workerHandler func(*Worker)
 
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -228,6 +229,23 @@ func (m *Manager) Worker(id string) (*Worker, bool) {
 	defer m.mu.Unlock()
 	worker, ok := m.workers[id]
 	return worker, ok
+}
+
+func (m *Manager) SetWorkerHandler(handler func(*Worker)) {
+	m.mu.Lock()
+	m.workerHandler = handler
+	workers := make([]*Worker, 0, len(m.order))
+	for _, id := range m.order {
+		if w := m.workers[id]; w != nil {
+			workers = append(workers, w)
+		}
+	}
+	m.mu.Unlock()
+	if handler != nil {
+		for _, w := range workers {
+			handler(w)
+		}
+	}
 }
 
 func (m *Manager) Workers() []*Worker {
@@ -386,8 +404,12 @@ func (m *Manager) Delegate(profileName, task, suppliedContext string) (*Worker, 
 		return nil, errors.New("subagent manager is closed")
 	}
 	m.workers[id] = worker
+	handler := m.workerHandler
 	m.order = append(m.order, id)
 	m.mu.Unlock()
+	if handler != nil {
+		handler(worker)
+	}
 	m.emit(Event{Type: EventSpawned, AgentID: id, Profile: worker.Profile, Task: task})
 	worker.persist(PersistedEvent{AgentID: id, Type: "subagent_spawned", Content: fmt.Sprintf("profile: %s\ntask: %s", worker.Profile, task), Data: mustJSON(map[string]any{"profile": worker.Profile, "task": task})})
 	go worker.run()

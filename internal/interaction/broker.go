@@ -24,6 +24,7 @@ type Request struct {
 	answers   chan []string
 	done      chan struct{}
 	once      sync.Once
+	resolved  atomic.Bool
 }
 
 // Cancelled reports whether the requesting turn ended before an answer was
@@ -41,20 +42,31 @@ func (r *Request) Cancelled() bool {
 }
 
 // Respond delivers answers in question order.
-func (r *Request) Respond(answers []string) {
+func (r *Request) Respond(answers []string) { _ = r.TryRespond(answers) }
+func (r *Request) TryRespond(answers []string) bool {
+	if !r.resolved.CompareAndSwap(false, true) {
+		return false
+	}
 	r.once.Do(func() { r.answers <- answers })
+	return true
 }
 
 // Broker connects tools to an interactive client. A nil or unattached broker
 // fails requests instead of silently inventing answers.
 type Broker struct {
-	requests chan *Request
-	nextID   atomic.Uint64
+	requests  chan *Request
+	nextID    atomic.Uint64
+	onPending func(*Request)
 }
 
 func NewBroker() *Broker { return &Broker{requests: make(chan *Request, 4)} }
 
-func (b *Broker) Requests() <-chan *Request { return b.requests }
+func (b *Broker) Requests() <-chan *Request        { return b.requests }
+func (b *Broker) PendingRequests() <-chan *Request { return b.requests }
+
+// SetPendingHandler installs a synchronous gateway notification hook. The
+// handler runs after publication and should return promptly.
+func (b *Broker) SetPendingHandler(handler func(*Request)) { b.onPending = handler }
 
 // Ask blocks until the client answers or the context is cancelled.
 func (b *Broker) Ask(ctx context.Context, questions []Question) ([]string, error) {
@@ -70,6 +82,9 @@ func (b *Broker) Ask(ctx context.Context, questions []Question) ([]string, error
 	case b.requests <- request:
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+	if b.onPending != nil {
+		b.onPending(request)
 	}
 	select {
 	case answers := <-request.answers:
