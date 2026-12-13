@@ -160,6 +160,17 @@ func openSessionTodo(store *sessions.Store, workingDir, sessionID string) (*tool
 // and must call Runtime.Close exactly once when done. On construction errors,
 // dependencies acquired before the failure are closed before returning.
 func Build(workingDir, sessionID string, live, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter) (agent.Runtime, *skills.Manager, *interaction.Broker, *subagents.Manager, error) {
+	return build(workingDir, sessionID, live, interactive, store, tracker, counter, true)
+}
+
+// BuildCandidate prepares a separately owned runtime bundle without changing shared
+// tracker pricing or migrating session-owned sidecar state. The returned runtime
+// owns only resources created by the candidate; tracker and counter are borrowed.
+func BuildCandidate(workingDir, sessionID string, live, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter) (agent.Runtime, *skills.Manager, *interaction.Broker, *subagents.Manager, error) {
+	return build(workingDir, sessionID, live, interactive, store, tracker, counter, false)
+}
+
+func build(workingDir, sessionID string, live, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter, activateSidecars bool) (agent.Runtime, *skills.Manager, *interaction.Broker, *subagents.Manager, error) {
 	skillManager, err := skills.NewManager(workingDir)
 	if err != nil {
 		return agent.Runtime{}, nil, nil, nil, err
@@ -187,7 +198,9 @@ func Build(workingDir, sessionID string, live, interactive bool, store *sessions
 		if err != nil {
 			return agent.Runtime{}, nil, nil, nil, err
 		}
-		tracker.SetPricing(pricingFromConfig(cfg))
+		if activateSidecars {
+			tracker.SetPricing(pricingFromConfig(cfg))
+		}
 		runtime.Provider = &usage.Provider{Inner: runtime.Provider, Tracker: tracker, Counter: counter, Category: "main"}
 		if side, _, _, sideErr := roleClient(cfg, "main"); sideErr == nil {
 			runtime.SideProvider = &usage.Provider{Inner: side, Tracker: tracker, Counter: counter, Category: "btw"}
@@ -269,7 +282,12 @@ func Build(workingDir, sessionID string, live, interactive bool, store *sessions
 			}
 			return permissionsManager.Broker().Approve(ctx, permissions.ApprovalInfo{ToolName: "skill", Arguments: string(request.Arguments), Reason: "persistent skill changes always require explicit approval"})
 		}
-		todo, err := openSessionTodo(store, workingDir, sessionID)
+		var todo *tools.TodoTool
+		if activateSidecars {
+			todo, err = openSessionTodo(store, workingDir, sessionID)
+		} else {
+			todo, err = tools.NewTodoToolFor(workingDir, sessionID)
+		}
 		if err != nil {
 			return agent.Runtime{}, nil, nil, nil, err
 		}
