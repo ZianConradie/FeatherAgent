@@ -277,6 +277,9 @@ func changedConfigKeys(p config.ManagedPatch) []string {
 	if p.MaxPanes != nil {
 		x = append(x, "max_panes")
 	}
+	if len(p.ProviderChanges) > 0 {
+		x = append(x, "providers")
+	}
 	for field := range p.Fields {
 		group := strings.SplitN(field, ".", 2)[0]
 		found := false

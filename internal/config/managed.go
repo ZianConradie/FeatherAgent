@@ -152,6 +152,7 @@ func cloneProfiles(in map[string]Subagent) map[string]Subagent {
 // UpdateManaged writes only fields explicitly present in the patch. Existing
 // file format and unrelated YAML keys are preserved through existing helpers.
 type ManagedPatch struct {
+	ProviderChanges     map[string]*Provider   `json:"provider_changes,omitempty"`
 	Fields              map[string]any         `json:"fields,omitempty"`
 	Providers           map[string]Provider    `json:"providers,omitempty"`
 	Models              map[string]string      `json:"models,omitempty"`
@@ -219,11 +220,32 @@ func UpdateManaged(workDir string, scope Scope, p ManagedPatch) error {
 	if p.MaxPanes != nil {
 		candidate.MaxPanes = *p.MaxPanes
 	}
+	for name, provider := range p.ProviderChanges {
+		if provider == nil {
+			delete(candidate.Providers, name)
+		} else {
+			candidate.Providers[name] = *provider
+		}
+	}
 	if err := applyManagedFields(&candidate, p.Fields); err != nil {
 		return err
 	}
 	if err := candidate.Validate(); err != nil {
 		return err
+	}
+	if len(p.ProviderChanges) > 0 {
+		entries, ok := layer["providers"].(map[string]any)
+		if !ok {
+			entries = map[string]any{}
+			layer["providers"] = entries
+		}
+		for name, provider := range p.ProviderChanges {
+			if provider == nil {
+				delete(entries, name)
+			} else {
+				entries[name] = map[string]any{"base_url": provider.BaseURL, "api_key_env": provider.APIKeyEnv}
+			}
+		}
 	}
 	if p.Providers != nil {
 		entries := map[string]any{}

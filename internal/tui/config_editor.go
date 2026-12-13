@@ -220,9 +220,28 @@ func (m *Model) handleFormKey(msg tea.KeyMsg) tea.Cmd {
 // credential values are never read or displayed.
 func (m *Model) openProvidersOverlay() {
 	cfg, err := config.Load(m.workingDir())
+	if m.executionAPI != nil {
+		view, e := m.executionAPI.Config(context.Background(), m.executionSession, gateway.ConfigProject)
+		if e != nil {
+			err = e
+		} else {
+			cfg.Providers = view.Providers
+		}
+	}
 	if err != nil {
 		m.overlay = "Providers: " + err.Error()
 		return
+	}
+	healthText := ""
+	if m.executionAPI != nil {
+		report, e := m.executionAPI.ProviderHealth(context.Background(), m.executionSession)
+		if e == nil {
+			var lines []string
+			for _, h := range report.Providers {
+				lines = append(lines, fmt.Sprintf("%s: %s · credential %s", h.Provider, h.Connection, map[bool]string{true: "available", false: "missing"}[h.CredentialAvailable]))
+			}
+			healthText = strings.Join(lines, "\n")
+		}
 	}
 	names := make([]string, 0, len(cfg.Providers))
 	for name := range cfg.Providers {
@@ -261,11 +280,22 @@ func (m *Model) openProvidersOverlay() {
 		Help:   "Credentials are read from the named environment variable; secret values are never stored or displayed.",
 		Fields: fields,
 	})
+	if healthText != "" {
+		m.overlay = "Providers\n" + healthText + "\n\n" + m.overlay
+	}
 }
 
 // openProviderEditor edits one provider, or adds a new one when name is empty.
 func (m *Model) openProviderEditor(name string) {
 	cfg, err := config.Load(m.workingDir())
+	if m.executionAPI != nil {
+		view, e := m.executionAPI.Config(context.Background(), m.executionSession, gateway.ConfigProject)
+		if e != nil {
+			err = e
+		} else {
+			cfg.Providers = view.Providers
+		}
+	}
 	if err != nil {
 		if m.form != nil {
 			m.form.Status = err.Error()
@@ -292,6 +322,14 @@ func (m *Model) openProviderEditor(name string) {
 					return errors.New(blocked)
 				}
 				current, err := config.Load(m.workingDir())
+				if m.executionAPI != nil {
+					view, e := m.executionAPI.Config(context.Background(), m.executionSession, gateway.ConfigProject)
+					if e != nil {
+						err = e
+					} else {
+						current.Providers = view.Providers
+					}
+				}
 				if err != nil {
 					return err
 				}
@@ -300,7 +338,11 @@ func (m *Model) openProviderEditor(name string) {
 					providers[providerName] = provider
 				}
 				delete(providers, name)
-				if err := config.SaveProviders(m.workingDir(), providers); err != nil {
+				if m.executionAPI != nil {
+					if err := m.executionAPI.UpdateConfig(context.Background(), m.executionSession, client.ConfigUpdate{Scope: gateway.ConfigProject, Patch: config.ManagedPatch{ProviderChanges: map[string]*config.Provider{name: nil}}}); err != nil {
+						return err
+					}
+				} else if err := config.SaveProviders(m.workingDir(), providers); err != nil {
 					return err
 				}
 				m.closeForm()
@@ -323,6 +365,14 @@ func (m *Model) openProviderEditor(name string) {
 			return "", errors.New("provider name is required")
 		}
 		current, err := config.Load(m.workingDir())
+		if m.executionAPI != nil {
+			view, e := m.executionAPI.Config(context.Background(), m.executionSession, gateway.ConfigProject)
+			if e != nil {
+				err = e
+			} else {
+				current.Providers = view.Providers
+			}
+		}
 		if err != nil {
 			return "", err
 		}
@@ -337,7 +387,11 @@ func (m *Model) openProviderEditor(name string) {
 			delete(providers, name)
 		}
 		providers[newName] = config.Provider{BaseURL: baseURL, APIKeyEnv: apiKeyEnv}
-		if err := config.SaveProviders(m.workingDir(), providers); err != nil {
+		if m.executionAPI != nil {
+			if err := m.executionAPI.UpdateConfig(context.Background(), m.executionSession, client.ConfigUpdate{Scope: gateway.ConfigProject, Patch: config.ManagedPatch{ProviderChanges: providerChanges(name, newName, config.Provider{BaseURL: baseURL, APIKeyEnv: apiKeyEnv})}}); err != nil {
+				return "", err
+			}
+		} else if err := config.SaveProviders(m.workingDir(), providers); err != nil {
 			return "", err
 		}
 		return "provider " + newName + " saved · restart required", nil
@@ -359,6 +413,14 @@ func effectiveMaxPanes(value int) int {
 
 // openSettingsOverlay presents the editable application settings. Saving
 // validates every value first; only the permission mode is applied live.
+func providerChanges(oldName, newName string, p config.Provider) map[string]*config.Provider {
+	changes := map[string]*config.Provider{newName: &p}
+	if oldName != "" && oldName != newName {
+		changes[oldName] = nil
+	}
+	return changes
+}
+
 func (m *Model) openSettingsOverlay() {
 	scope := gateway.ConfigProject
 	cfg, err := config.Load(m.workingDir())

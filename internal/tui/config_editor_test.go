@@ -469,3 +469,71 @@ func TestClientSettingsLayerScopeInheritanceAndNotifications(t *testing.T) {
 	}
 }
 func boolPtr(v bool) *bool { return &v }
+
+func TestClientProvidersOverlayUsesClientAPIAndHealthPassively(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "home"))
+	t.Setenv("FEATHER_PROVIDER_TOKEN", "secret-value")
+	store := sessions.NewStore(filepath.Join(root, "sessions"))
+	g, err := gateway.New(gateway.Options{Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Shutdown()
+	dir := filepath.Join(root, "project")
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = config.UpdateManaged(dir, config.ScopeGlobal, config.ManagedPatch{Providers: map[string]config.Provider{"base": {BaseURL: "https://global.example/v1", APIKeyEnv: "FEATHER_PROVIDER_TOKEN"}}}); err != nil {
+		t.Fatal(err)
+	}
+	api := client.NewGatewayAdapter(g, store)
+	m, err := NewClientModel(api, runtime.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.CloseClient()
+	before, err := api.ProviderHealth(context.Background(), runtime.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.openProvidersOverlay()
+	if !strings.Contains(m.overlay, "unknown") && !strings.Contains(m.overlay, "credential available") {
+		t.Fatalf("passive provider status missing: %q", m.overlay)
+	}
+	if strings.Contains(m.overlay, "secret-value") {
+		t.Fatal("secret leaked")
+	}
+	// Add provider via client and confirm it does not replace inherited provider.
+	selectFormRow(m, len(m.form.Fields)-1)
+	pressForm(m, formEnterKey)
+	setFormValue(m, 0, "local")
+	setFormValue(m, 1, "https://local.example/v1")
+	setFormValue(m, 2, "LOCAL_ENV")
+	selectFormRow(m, len(m.form.Fields))
+	pressForm(m, formEnterKey)
+	if m.form != nil {
+		t.Fatalf("save: %s", m.form.Status)
+	}
+	view, err := api.Config(context.Background(), runtime.Session.ID, gateway.ConfigProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Providers["base"].BaseURL != "https://global.example/v1" || view.Providers["local"].BaseURL != "https://local.example/v1" {
+		t.Fatalf("provider inheritance lost: %+v", view.Providers)
+	}
+	after, err := api.ProviderHealth(context.Background(), runtime.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Providers) != len(before.Providers)+1 {
+		t.Fatalf("provider health report %d before %d", len(after.Providers), len(before.Providers))
+	}
+	if !strings.Contains(m.status, "restart") {
+		t.Fatalf("restart notice %q", m.status)
+	}
+}
