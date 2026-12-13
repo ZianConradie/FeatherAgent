@@ -14,6 +14,7 @@ import (
 	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/usage"
 )
 
 type fakeAPI struct {
@@ -270,5 +271,143 @@ func TestGatewayAdapterCompactRespectsContextAndExposesEvents(t *testing.T) {
 	cancel()
 	if _, err := a.Compact(canceled, s.Session.ID); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled compact=%v", err)
+	}
+}
+
+func TestClientAttachmentSwitchDetachAndReattachKeepsGatewayRuntime(t *testing.T) {
+	root := t.TempDir()
+	store := sessions.NewStore(root + "/sessions")
+	g, err := gateway.New(gateway.Options{Store: store, UsageStore: usage.NewStore(root + "/usage.jsonl")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Shutdown()
+	ctx := context.Background()
+	api := NewGatewayAdapter(g, store)
+	a, err := api.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := api.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeA, err := g.Get(a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientA, err := api.Subscribe(ctx, a.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientB, err := api.Subscribe(ctx, a.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clientA.Snapshot.Session.ID != a.ID || clientB.Snapshot.Session.ID != a.ID {
+		t.Fatal("initial attachment snapshot does not match session")
+	}
+	// Switching is detach followed by attach: it must not close/cancel session A.
+	clientA.Close()
+	clientA.Close()
+	select {
+	case <-clientA.Done():
+	case <-time.After(time.Second):
+		t.Fatal("detach did not complete")
+	}
+	if _, err = g.Get(a.ID); err != nil {
+		t.Fatalf("detach destroyed live runtime: %v", err)
+	}
+	switched, err := api.Subscribe(ctx, b.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switched.Close()
+	if _, err = g.Get(b.ID); err != nil {
+		t.Fatalf("detaching switched session destroyed runtime: %v", err)
+	}
+	// Client B remains independently attached while A reattaches from a snapshot.
+	reattached, err := api.Subscribe(ctx, a.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reattached.Snapshot.Session.ID != a.ID || reattached.Snapshot.Sequence != 0 {
+		t.Fatalf("reattach snapshot=%+v", reattached.Snapshot)
+	}
+	if got, err := g.Get(a.ID); err != nil || got != runtimeA {
+		t.Fatalf("reattach changed runtime: %p != %p err=%v", got, runtimeA, err)
+	}
+	reattached.Close()
+	clientB.Close()
+}
+
+func TestAttachingPersistedSessionResumesAndGatewayShutdownOwnsCleanup(t *testing.T) {
+	root := t.TempDir()
+	store := sessions.NewStore(root + "/sessions")
+	meta, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := gateway.New(gateway.Options{Store: store, UsageStore: usage.NewStore(root + "/usage.jsonl")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := NewGatewayAdapter(g, store)
+	ctx := context.Background()
+	session, err := api.Resume(ctx, meta.ID)
+	if err != nil || session.ID != meta.ID {
+		t.Fatalf("resume=%+v err=%v", session, err)
+	}
+	sub, err := api.Subscribe(ctx, meta.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub.Snapshot.Session.ID != meta.ID {
+		t.Fatalf("snapshot=%+v", sub.Snapshot.Session)
+	}
+	sub.Close()
+	if _, err = g.Get(meta.ID); err != nil {
+		t.Fatalf("detach removed resumed runtime: %v", err)
+	}
+	if err = g.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = g.Get(meta.ID); !errors.Is(err, gateway.ErrClosed) {
+		t.Fatalf("Get after gateway shutdown=%v", err)
+	}
+}
+
+func TestGatewayResumeReusesLiveRuntimeAndCloseIsExplicit(t *testing.T) {
+	root := t.TempDir()
+	store := sessions.NewStore(root + "/sessions")
+	g, err := gateway.New(gateway.Options{Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	first, err := g.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached, err := g.Resume(ctx, first.Session.ID)
+	if err != nil || attached != first {
+		t.Fatalf("live resume runtime=%p first=%p err=%v", attached, first, err)
+	}
+	sub, err := g.Subscribe(first.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.Close()
+	if got, err := g.Get(first.Session.ID); err != nil || got != first {
+		t.Fatalf("unsubscribe closed runtime: %p err=%v", got, err)
+	}
+	if err := g.CloseSession(first.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Get(first.Session.ID); !errors.Is(err, gateway.ErrNotFound) {
+		t.Fatalf("Get after explicit close=%v", err)
+	}
+	if err := g.Shutdown(); err != nil {
+		t.Fatal(err)
 	}
 }

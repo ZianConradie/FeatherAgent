@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
@@ -75,12 +76,23 @@ type Subscription struct {
 	RecoveryRequired bool
 	close            func()
 	done             <-chan struct{}
+	closeOnce        sync.Once
 }
 
+// Close detaches this subscriber without cancelling session work or releasing
+// the gateway-owned runtime. It is safe to call repeatedly.
 func (s *Subscription) Close() {
 	if s != nil && s.close != nil {
-		s.close()
+		s.closeOnce.Do(s.close)
 	}
+}
+
+// Done closes once the gateway has completed detaching this subscription.
+func (s *Subscription) Done() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.done
 }
 
 type Turn struct {
@@ -254,17 +266,24 @@ func (a *GatewayAdapter) Subscribe(c context.Context, id string, after uint64) (
 	if e != nil {
 		return nil, e
 	}
-	out := &Subscription{Snapshot: copySnapshot(s.Snapshot), RecoveryRequired: s.RecoveryRequired, close: s.Close, done: s.Done()}
+	streamCtx, stop := context.WithCancel(c)
+	done := make(chan struct{})
+	out := &Subscription{Snapshot: copySnapshot(s.Snapshot), RecoveryRequired: s.RecoveryRequired, done: done}
+	out.close = func() { stop(); s.Close() }
 	for _, x := range s.Replay {
 		out.Replay = append(out.Replay, Event{SessionID: x.SessionID, TurnID: x.TurnID, Sequence: x.Sequence, Event: x.Event, Queue: x.Queue})
 	}
-	out.Events = convertEvents(s.Events, c.Done())
+	out.Events = convertEvents(s.Events, streamCtx.Done())
 	go func() {
 		select {
 		case <-c.Done():
 			out.Close()
 		case <-s.Done():
+			stop()
 		}
+		<-streamCtx.Done()
+		<-s.Done()
+		close(done)
 	}()
 	return out, nil
 }
