@@ -13,11 +13,12 @@ import (
 
 // Event is a client-neutral update. Sequence is monotonic for one live gateway session.
 type Event struct {
-	SessionID string       `json:"session_id"`
-	TurnID    string       `json:"turn_id,omitempty"`
-	Sequence  uint64       `json:"sequence"`
-	Event     agent.Event  `json:"event,omitempty"`
-	Queue     *QueueUpdate `json:"queue,omitempty"`
+	SessionID    string              `json:"session_id"`
+	TurnID       string              `json:"turn_id,omitempty"`
+	Sequence     uint64              `json:"sequence"`
+	Event        agent.Event         `json:"event,omitempty"`
+	Queue        *QueueUpdate        `json:"queue,omitempty"`
+	SideQuestion *SideQuestionUpdate `json:"side_question,omitempty"`
 }
 
 type QueuedMessage struct {
@@ -28,6 +29,10 @@ type QueuedMessage struct {
 type QueueState struct {
 	Messages []QueuedMessage `json:"messages"`
 	Paused   bool            `json:"paused"`
+}
+type SideQuestionUpdate struct {
+	Action   string       `json:"action"`
+	Question SideQuestion `json:"question"`
 }
 type QueueUpdate struct {
 	Action    string     `json:"action"`
@@ -88,6 +93,15 @@ type Snapshot struct {
 	Messages       []agent.Message   `json:"messages"`
 	Sequence       uint64            `json:"sequence"`
 	Queue          QueueState        `json:"queue"`
+	SideQuestions  []SideQuestion    `json:"side_questions,omitempty"`
+}
+
+type SideQuestion struct {
+	ID        string `json:"id"`
+	Question  string `json:"question"`
+	Answer    string `json:"answer,omitempty"`
+	Error     string `json:"error,omitempty"`
+	Completed bool   `json:"completed"`
 }
 
 type Subscription struct {

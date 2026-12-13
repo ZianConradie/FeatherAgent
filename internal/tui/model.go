@@ -8,6 +8,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/bubbles/textarea"
@@ -44,8 +45,9 @@ type clientRefreshMsg struct {
 type eventClosedMsg struct{}
 type resultMsg struct{ result agent.Result }
 type btwMsg struct {
-	text string
-	err  error
+	text     string
+	err      error
+	question string
 }
 type compactMsg struct {
 	result agent.CompactionResult
@@ -73,6 +75,8 @@ type Model struct {
 	queued                   []string
 	clientQueue              []gateway.QueuedMessage
 	clientQueuePaused        bool
+	clientSideQuestions      []client.SideQuestion
+	clientSideQuestionsMu    sync.Mutex
 	steering                 chan string
 	turnCancel               context.CancelFunc
 	turnActive               bool
@@ -266,6 +270,9 @@ func (m *Model) attachClientSession() error {
 		return err
 	}
 	m.applyExecutionSnapshot(sub.Snapshot)
+	m.clientSideQuestionsMu.Lock()
+	m.clientSideQuestions = append([]client.SideQuestion(nil), sub.Snapshot.SideQuestions...)
+	m.clientSideQuestionsMu.Unlock()
 	if len(sub.Snapshot.Interactions) > 0 {
 		for _, item := range sub.Snapshot.Interactions {
 			m.showClientInteraction(item)
@@ -360,6 +367,9 @@ func (m *Model) consumeClientEvent(wrapped client.Event) {
 		m.clientQueue = append([]gateway.QueuedMessage(nil), wrapped.Queue.State.Messages...)
 		m.clientQueuePaused = wrapped.Queue.State.Paused
 	}
+	if wrapped.SideQuestion != nil {
+		m.applySideQuestionUpdate(*wrapped.SideQuestion)
+	}
 	if wrapped.Queue != nil && wrapped.Queue.Action == "paused" && m.clientTurnID != "" {
 		m.status = "cancelling"
 	}
@@ -452,6 +462,9 @@ func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
 	m.applyExecutionSnapshot(snapshot)
 	m.clientQueue = append([]gateway.QueuedMessage(nil), snapshot.Queue.Messages...)
 	m.clientQueuePaused = snapshot.Queue.Paused
+	m.clientSideQuestionsMu.Lock()
+	m.clientSideQuestions = append([]client.SideQuestion(nil), snapshot.SideQuestions...)
+	m.clientSideQuestionsMu.Unlock()
 	for _, item := range snapshot.Interactions {
 		m.showClientInteraction(item)
 	}
@@ -830,6 +843,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.overlay = "Side question failed: " + msg.err.Error()
 		} else {
 			m.overlay = "Side question (not added to main context)\n\n" + msg.text
+		}
+		if m.executionAPI != nil && msg.question != "" {
+			m.clientSideQuestionsMu.Lock()
+			for _, q := range m.clientSideQuestions {
+				if q.Question == msg.question && q.Completed {
+					if q.Error != "" {
+						m.overlay = "Side question failed: " + q.Error
+					} else {
+						m.overlay = "Side question (not added to main context)\n\n" + q.Answer
+					}
+					break
+				}
+			}
+			m.clientSideQuestionsMu.Unlock()
 		}
 		return m, nil
 	case compactMsg:
@@ -1454,7 +1481,34 @@ func (m *Model) clearPanes() int {
 	return len(removed)
 }
 
+func (m *Model) applySideQuestionUpdate(update gateway.SideQuestionUpdate) {
+	m.clientSideQuestionsMu.Lock()
+	defer m.clientSideQuestionsMu.Unlock()
+	for i := range m.clientSideQuestions {
+		if m.clientSideQuestions[i].ID == update.Question.ID {
+			m.clientSideQuestions[i] = update.Question
+			if update.Question.Completed && update.Question.Error == "" {
+				m.overlay = "Side question (not added to main context)\n\n" + update.Question.Answer
+			}
+			return
+		}
+	}
+	m.clientSideQuestions = append(m.clientSideQuestions, update.Question)
+	if update.Question.Completed && update.Question.Error == "" {
+		m.overlay = "Side question (not added to main context)\n\n" + update.Question.Answer
+	}
+}
+
 func (m *Model) askSideQuestion(question string) tea.Cmd {
+	if m.executionAPI != nil {
+		api, id := m.executionAPI, m.executionSession
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		return func() tea.Msg {
+			defer cancel()
+			answer, err := api.SideQuestion(ctx, id, question)
+			return btwMsg{text: answer, err: err, question: question}
+		}
+	}
 	if m.runtime == nil || m.runtime.Agent.Provider == nil {
 		m.status = "session provider is unavailable"
 		return nil

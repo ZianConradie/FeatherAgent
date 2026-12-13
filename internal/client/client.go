@@ -45,6 +45,7 @@ type Interaction struct {
 }
 type QueuedMessage = gateway.QueuedMessage
 type QueueState = gateway.QueueState
+type SideQuestion = gateway.SideQuestion
 type QueueUpdate = gateway.QueueUpdate
 
 type Snapshot struct {
@@ -53,6 +54,7 @@ type Snapshot struct {
 	MCP            []mcp.Status
 	ContextUsage   gateway.ContextUsage
 	Queue          QueueState
+	SideQuestions  []SideQuestion
 	Subagents      []Subagent
 	Session        Session
 	Messages       []Message
@@ -70,6 +72,7 @@ type Event struct {
 	Sequence          uint64
 	Event             agent.Event
 	Queue             *QueueUpdate
+	SideQuestion      *gateway.SideQuestionUpdate
 }
 type Subscription struct {
 	Snapshot         Snapshot
@@ -273,7 +276,7 @@ func (a *GatewayAdapter) Subscribe(c context.Context, id string, after uint64) (
 	out := &Subscription{Snapshot: copySnapshot(s.Snapshot), RecoveryRequired: s.RecoveryRequired, done: done}
 	out.close = func() { stop(); s.Close() }
 	for _, x := range s.Replay {
-		out.Replay = append(out.Replay, Event{SessionID: x.SessionID, TurnID: x.TurnID, Sequence: x.Sequence, Event: x.Event, Queue: x.Queue})
+		out.Replay = append(out.Replay, Event{SessionID: x.SessionID, TurnID: x.TurnID, Sequence: x.Sequence, Event: x.Event, Queue: x.Queue, SideQuestion: x.SideQuestion})
 	}
 	out.Events = convertEvents(s.Events, streamCtx.Done())
 	go func() {
@@ -302,7 +305,7 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 					return
 				}
 				select {
-				case out <- Event{SessionID: x.SessionID, TurnID: x.TurnID, Sequence: x.Sequence, Event: x.Event, Queue: x.Queue}:
+				case out <- Event{SessionID: x.SessionID, TurnID: x.TurnID, Sequence: x.Sequence, Event: x.Event, Queue: x.Queue, SideQuestion: x.SideQuestion}:
 				case <-done:
 					return
 				}
@@ -312,7 +315,7 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 	return out
 }
 func copySnapshot(s gateway.Snapshot) Snapshot {
-	o := Snapshot{ActiveTurnID: s.ActiveTurnID, ExecutionState: s.ExecutionState, MCP: append([]mcp.Status(nil), s.MCP...), Session: meta(s.Session), Sequence: s.Sequence, ContextUsage: s.ContextUsage, Subagents: append([]Subagent(nil), s.Subagents...), Queue: QueueState{Paused: s.Queue.Paused, Messages: append([]QueuedMessage(nil), s.Queue.Messages...)}}
+	o := Snapshot{ActiveTurnID: s.ActiveTurnID, ExecutionState: s.ExecutionState, MCP: append([]mcp.Status(nil), s.MCP...), Session: meta(s.Session), Sequence: s.Sequence, ContextUsage: s.ContextUsage, Subagents: append([]Subagent(nil), s.Subagents...), Queue: QueueState{Paused: s.Queue.Paused, Messages: append([]QueuedMessage(nil), s.Queue.Messages...)}, SideQuestions: append([]SideQuestion(nil), s.SideQuestions...)}
 	if s.Configuration != nil {
 		cfg := *s.Configuration
 		cfg.Providers = cloneProviderMap(cfg.Providers)

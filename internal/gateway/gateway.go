@@ -51,6 +51,8 @@ type entry struct {
 	active                     *turn
 	sideQuestions              int
 	sideDone                   chan struct{}
+	sideHistory                []SideQuestion
+	nextSideQuestion           atomic.Uint64
 	steering                   chan string
 	queue                      *pendingMessageQueue
 	queuePaused                bool
@@ -173,7 +175,20 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 		return nil, err
 	}
 	wrapped.Usage = tracker
-	wrapped.SideProvider = runtime.SideProvider
+	if runtime.SideProvider != nil {
+		if _, tracked := runtime.SideProvider.(*usage.Provider); tracked {
+			wrapped.SideProvider = runtime.SideProvider
+		} else {
+			wrapped.SideProvider = &usage.Provider{Inner: runtime.SideProvider, Tracker: tracker, Counter: counter, Category: "btw"}
+		}
+	} else {
+		inner := runtime.Provider
+		if tracked, ok := inner.(*usage.Provider); ok {
+			inner = tracked.Inner
+		}
+		wrapped.SideProvider = &usage.Provider{Inner: inner, Tracker: tracker, Counter: counter, Category: "btw"}
+	}
+
 	wrapped.Skills = skills
 	wrapped.Clarifications = clarifications
 	wrapped.Subagents = subs
@@ -393,10 +408,13 @@ func (g *Gateway) SideQuestion(ctx context.Context, id, question string) (string
 		return "", ErrClosed
 	}
 	runtime := e.session
-	if runtime.SideProvider == nil && runtime.Agent.SideProvider == nil {
+	if runtime.SideProvider == nil && runtime.Agent.SideProvider == nil && runtime.Agent.Provider == nil {
 		e.mu.Unlock()
 		return "", errors.New("side-question provider unavailable")
 	}
+	questionState := SideQuestion{ID: fmt.Sprintf("btw-%d", e.nextSideQuestion.Add(1)), Question: question}
+	e.sideHistory = append(e.sideHistory, questionState)
+	g.publishSideQuestionLocked(e, "started", questionState)
 	if e.sideQuestions == 0 {
 		e.sideDone = make(chan struct{})
 	}
@@ -413,10 +431,12 @@ func (g *Gateway) SideQuestion(ctx context.Context, id, question string) (string
 	}()
 	events, errs := runtime.AskSideQuestion(ctx, nil, question)
 	var answer string
+	var sideErr error
 	for events != nil || errs != nil {
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			sideErr = ctx.Err()
+			events, errs = nil, nil
 		case ev, ok := <-events:
 			if !ok {
 				events = nil
@@ -429,11 +449,50 @@ func (g *Gateway) SideQuestion(ctx context.Context, id, question string) (string
 				continue
 			}
 			if err != nil {
-				return "", err
+				sideErr = err
+				events, errs = nil, nil
 			}
 		}
 	}
-	return answer, nil
+	e.mu.Lock()
+	g.finishSideQuestionLocked(e, questionState.ID, answer, sideErr)
+	e.mu.Unlock()
+	return answer, sideErr
+}
+
+func (g *Gateway) finishSideQuestionLocked(e *entry, id, answer string, err error) {
+	for i := range e.sideHistory {
+		if e.sideHistory[i].ID == id {
+			e.sideHistory[i].Answer = answer
+			e.sideHistory[i].Completed = true
+			if err != nil {
+				e.sideHistory[i].Error = err.Error()
+			}
+			g.publishSideQuestionLocked(e, "completed", e.sideHistory[i])
+			return
+		}
+	}
+}
+
+func (g *Gateway) publishSideQuestionLocked(e *entry, action string, question SideQuestion) {
+	e.sequence++
+	question.Question = redactText(question.Question, e.redact)
+	question.Answer = redactText(question.Answer, e.redact)
+	event := Event{SessionID: e.session.Session.ID, Sequence: e.sequence, SideQuestion: &SideQuestionUpdate{Action: action, Question: question}}
+	e.replay.add(event, g.replayLimit)
+	for _, sub := range e.subscribers {
+		if sub.closed {
+			continue
+		}
+		select {
+		case sub.ch <- event:
+		default:
+			sub.closed = true
+			delete(e.subscribers, sub.id)
+			close(sub.ch)
+			close(sub.done)
+		}
+	}
 }
 
 func (g *Gateway) Cancel(id string) error {
@@ -795,7 +854,12 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 	for i := range queueState.Messages {
 		queueState.Messages[i].Text = redactText(queueState.Messages[i].Text, rd)
 	}
-	snapshot := Snapshot{Session: e.session.Session, Messages: redactMessages(e.state, rd), Sequence: e.sequence, Queue: queueState, ContextUsage: contextUsage(e.session, e.state), ExecutionState: ExecutionIdle}
+	sideHistory := append([]SideQuestion(nil), e.sideHistory...)
+	for i := range sideHistory {
+		sideHistory[i].Question = redactText(sideHistory[i].Question, rd)
+		sideHistory[i].Answer = redactText(sideHistory[i].Answer, rd)
+	}
+	snapshot := Snapshot{Session: e.session.Session, Messages: redactMessages(e.state, rd), Sequence: e.sequence, Queue: queueState, SideQuestions: sideHistory, ContextUsage: contextUsage(e.session, e.state), ExecutionState: ExecutionIdle}
 	if e.active != nil {
 		snapshot.ActiveTurnID = e.active.id
 		snapshot.ExecutionState = ExecutionRunning
