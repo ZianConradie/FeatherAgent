@@ -55,6 +55,7 @@ func (f fakeAPI) ReadSkill(context.Context, string, string, string) (SkillConten
 func (f fakeAPI) InvokeSkill(context.Context, string, string, string) (Turn, error) {
 	return Turn{}, nil
 }
+func (f fakeAPI) Compact(context.Context, string) (Compaction, error) { return Compaction{}, nil }
 
 func TestCopySnapshotPreservesMessagesAndInteractionQuestions(t *testing.T) {
 	s := gateway.Snapshot{Session: sessions.Metadata{ID: "s"}, Configuration: &gateway.ConfigView{Context: config.Context{WindowTokens: 42}}, Messages: []agent.Message{{Role: "assistant", Content: "hello", ToolCalls: []agent.ToolCall{{ID: "c", Name: "read", Arguments: json.RawMessage(`{"path":"x"}`)}}}}, Interactions: []gateway.Interaction{{ID: "i", Questions: []interaction.Question{{Question: "pick", Choices: []string{"a", "b"}}}}}}
@@ -227,5 +228,47 @@ func TestGatewayAdapterSkillOperations(t *testing.T) {
 	cancel()
 	if _, err := a.ListSkills(canceled, s.Session.ID); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled list error=%v", err)
+	}
+}
+
+type clientCompactor struct{}
+
+func (clientCompactor) Compact(context.Context, agent.CompactionRequest) (agent.CompactionResult, error) {
+	return agent.CompactionResult{}, nil
+}
+func TestGatewayAdapterCompactRespectsContextAndExposesEvents(t *testing.T) {
+	root := t.TempDir()
+	g, err := gateway.New(gateway.Options{Store: sessions.NewStore(root + "/sessions")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Shutdown()
+	s, err := g.Create(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := g.Get(s.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.Agent.Compactor = clientCompactor{}
+	a := NewGatewayAdapter(g, nil)
+	h, err := a.Compact(context.Background(), s.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotStarted, gotCompleted := false, false
+	for event := range h.Events {
+		gotStarted = gotStarted || event.Type == agent.EventStarted
+		gotCompleted = gotCompleted || event.Type == agent.EventCompleted
+	}
+	result := <-h.Result
+	if result.Err != nil || !gotStarted || !gotCompleted {
+		t.Fatalf("result=%+v started=%v completed=%v", result, gotStarted, gotCompleted)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := a.Compact(canceled, s.Session.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled compact=%v", err)
 	}
 }

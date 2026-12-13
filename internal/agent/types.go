@@ -113,7 +113,13 @@ const (
 	EventPermissionDone       EventType = "permission.resolved"
 )
 
+type ContextUsage struct {
+	UsedTokens   int `json:"used_tokens"`
+	WindowTokens int `json:"window_tokens"`
+}
+
 type Event struct {
+	ContextUsage      *ContextUsage `json:",omitempty"`
 	Type              EventType
 	Text              string
 	Duration          time.Duration

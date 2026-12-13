@@ -66,7 +66,9 @@ type SubagentView struct {
 	Result    string         `json:"result,omitempty"`
 	Usage     any            `json:"usage,omitempty"`
 }
+type ContextUsage = agent.ContextUsage
 type Snapshot struct {
+	ContextUsage  ContextUsage      `json:"context_usage"`
 	Subagents     []SubagentView    `json:"subagents,omitempty"`
 	Configuration *ConfigView       `json:"configuration,omitempty"`
 	Interactions  []Interaction     `json:"interactions,omitempty"`

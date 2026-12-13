@@ -61,6 +61,9 @@ type entry struct {
 	interactionHistory         map[string]Interaction
 	configVersion              uint64
 	permissionsRestartRequired bool
+	compacting                 bool
+	compactCancel              context.CancelFunc
+	compactDone                chan struct{}
 	subagentCancels            map[string]context.CancelFunc
 	providerMu                 sync.Mutex
 	providerHealth             map[string]ProviderHealth
@@ -220,6 +223,9 @@ func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan s
 	defer e.mu.Unlock()
 	if e.closing || e.closed {
 		return Handle{}, ErrClosed
+	}
+	if e.compacting {
+		return Handle{}, ErrBusy
 	}
 	if e.active != nil {
 		return Handle{}, ErrBusy
@@ -396,8 +402,7 @@ func (g *Gateway) SideQuestion(ctx context.Context, id, question string) (string
 		}
 		e.mu.Unlock()
 	}()
-	snapshot := append([]agent.Message(nil), runtime.Agent.History...)
-	events, errs := runtime.AskSideQuestion(ctx, snapshot, question)
+	events, errs := runtime.AskSideQuestion(ctx, nil, question)
 	var answer string
 	for events != nil || errs != nil {
 		select {
@@ -436,6 +441,7 @@ func (g *Gateway) Cancel(id string) error {
 	e.mu.Lock()
 	g.mu.Unlock()
 	t := e.active
+	compactCancel := e.compactCancel
 	if t != nil {
 		if !e.queuePaused {
 			e.queuePaused = true
@@ -446,6 +452,9 @@ func (g *Gateway) Cancel(id string) error {
 		}
 	}
 	e.mu.Unlock()
+	if compactCancel != nil {
+		compactCancel()
+	}
 	if t != nil {
 		g.cancelTurnInteractions(e, t)
 	}
@@ -483,12 +492,19 @@ func (g *Gateway) closeEntry(e *entry) error {
 	done := e.closeDone
 	t := e.active
 	sideDone := e.sideDone
+	compactCancel, compactDone := e.compactCancel, e.compactDone
 	e.mu.Unlock()
 	if manager, ok := e.session.Subagents.(*subagents.Manager); ok && manager != nil {
 		_ = manager.Close()
 	}
 	if sideDone != nil {
 		<-sideDone
+	}
+	if compactCancel != nil {
+		compactCancel()
+	}
+	if compactDone != nil {
+		<-compactDone
 	}
 	if t != nil {
 		if t.cancel != nil {
@@ -562,6 +578,9 @@ func (g *Gateway) Queue(id, input string) error {
 	if e.permissionsRestartRequired {
 		return ErrPermissionRestartRequired
 	}
+	if e.compacting {
+		return ErrBusy
+	}
 	msg := e.queue.Enqueue(input)
 	g.publishQueueLocked(e, "accepted", msg.ID, "")
 	if e.active != nil || e.queuePaused {
@@ -613,6 +632,9 @@ func (g *Gateway) ResumeQueue(id string) error {
 	}
 	if e.permissionsRestartRequired {
 		return ErrPermissionRestartRequired
+	}
+	if e.compacting {
+		return ErrBusy
 	}
 	wasPaused := e.queuePaused
 	e.queuePaused = false
@@ -762,7 +784,7 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 	for i := range queueState.Messages {
 		queueState.Messages[i].Text = redactText(queueState.Messages[i].Text, rd)
 	}
-	snapshot := Snapshot{Session: e.session.Session, Messages: redactMessages(e.state, rd), Sequence: e.sequence, Queue: queueState}
+	snapshot := Snapshot{Session: e.session.Session, Messages: redactMessages(e.state, rd), Sequence: e.sequence, Queue: queueState, ContextUsage: contextUsage(e.session, e.state)}
 	snapshot.Configuration, _ = snapshotConfigLocked(e)
 	if manager, ok := e.session.Subagents.(*subagents.Manager); ok && manager != nil {
 		for _, info := range g.persistedSubagents(e) {
@@ -882,4 +904,20 @@ func (g *Gateway) Usage(id string) ([]usage.Event, error) {
 		}
 	}
 	return out, nil
+}
+
+func contextUsage(runtime *sessions.Runtime, messages []agent.Message) ContextUsage {
+	if runtime == nil {
+		return ContextUsage{}
+	}
+	out := ContextUsage{WindowTokens: runtime.Agent.ContextWindow}
+	if runtime.Agent.Tokens != nil {
+		out.UsedTokens = runtime.Agent.Tokens.CountRequest(runtime.Agent.SystemPrompt, messages, func() []agent.ToolSpec {
+			if runtime.Agent.Registry != nil {
+				return runtime.Agent.Registry.Specs()
+			}
+			return nil
+		}())
+	}
+	return out
 }

@@ -60,6 +60,10 @@ func TestManualCompactionKeepsOriginalJSONLAndUsesReplacementContext(t *testing.
 	if len(session.Messages) != 2 || session.Messages[0].Content != "summary kept" || session.Messages[1].Content != "original follow-up" {
 		t.Fatalf("replayed context = %+v", session.Messages)
 	}
+	live := runtime.AgentHistorySnapshot()
+	if len(live) != len(session.Messages) || live[0].Content != "summary kept" {
+		t.Fatalf("live agent history did not compact: %+v", live)
+	}
 	if err := store.Append(metadata.ID, Record{Type: "user_message", Content: "after compaction"}); err != nil {
 		t.Fatal(err)
 	}
@@ -202,5 +206,174 @@ func TestSessionSearchScopesAroundAndCompactedHistory(t *testing.T) {
 	}
 	if _, err := store.Search(SearchOptions{Query: "needle", Scope: "project"}); err == nil {
 		t.Fatal("project scope without a directory was accepted")
+	}
+}
+
+type sideSnapshotProvider struct{ got chan []agent.Message }
+
+func (p sideSnapshotProvider) Stream(_ context.Context, req agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	p.got <- req.Messages
+	ev := make(chan agent.StreamEvent)
+	close(ev)
+	errc := make(chan error)
+	close(errc)
+	return ev, errc
+}
+func TestSideQuestionUsesSynchronizedCompactedHistory(t *testing.T) {
+	store := NewStore(t.TempDir())
+	meta, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []Record{{Type: "user_message", Content: "old context"}, {Type: "user_message", Content: "new context"}} {
+		if err := store.Append(meta.ID, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtime, err := Resume(store, meta.ID, agent.Runtime{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.Agent.Compactor = &sessionCompactor{result: agent.CompactionResult{Summary: "compressed", Context: []agent.Message{{Role: "system", Content: "compressed"}}, Removed: 1}}
+	if _, err = runtime.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	provider := sideSnapshotProvider{got: make(chan []agent.Message, 1)}
+	runtime.SideProvider = provider
+	events, errs := runtime.AskSideQuestion(context.Background(), nil, "q")
+	for range events {
+	}
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := <-provider.got
+	if len(got) != 2 || got[0].Content != "compressed" || got[1].Content != "q" {
+		t.Fatalf("side question history=%+v", got)
+	}
+}
+
+type blockingSessionCompactor struct {
+	started, release chan struct{}
+	result           agent.CompactionResult
+}
+
+func (c *blockingSessionCompactor) Compact(ctx context.Context, _ agent.CompactionRequest) (agent.CompactionResult, error) {
+	close(c.started)
+	select {
+	case <-c.release:
+		return c.result, nil
+	case <-ctx.Done():
+		return agent.CompactionResult{}, ctx.Err()
+	}
+}
+func TestAgentHistorySnapshotConcurrentWithCompactionUpdate(t *testing.T) {
+	store := NewStore(t.TempDir())
+	meta, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(meta.ID, Record{Type: "user_message", Content: "before"}); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := Resume(store, meta.ID, agent.Runtime{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compactor := &blockingSessionCompactor{started: make(chan struct{}), release: make(chan struct{}), result: agent.CompactionResult{Summary: "after", Context: []agent.Message{{Role: "system", Content: "after"}}, Removed: 1}}
+	runtime.Agent.Compactor = compactor
+	finished := make(chan error, 1)
+	go func() { _, err := runtime.Compact(context.Background()); finished <- err }()
+	<-compactor.started
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		for i := 0; i < 1000; i++ {
+			_ = runtime.AgentHistorySnapshot()
+		}
+	}()
+	close(compactor.release)
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	<-readerDone
+	got := runtime.AgentHistorySnapshot()
+	if len(got) != 1 || got[0].Content != "after" {
+		t.Fatalf("history=%+v", got)
+	}
+}
+
+type ignoresCancellationCompactor struct {
+	started chan struct{}
+	release chan struct{}
+	result  agent.CompactionResult
+}
+
+func (c *ignoresCancellationCompactor) Compact(context.Context, agent.CompactionRequest) (agent.CompactionResult, error) {
+	close(c.started)
+	<-c.release
+	return c.result, nil
+}
+func TestManualCompactionCancellationBeforePersistence(t *testing.T) {
+	store := NewStore(t.TempDir())
+	meta, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Append(meta.ID, Record{Type: "user_message", Content: "original"}); err != nil {
+		t.Fatal(err)
+	}
+	compactor := &ignoresCancellationCompactor{started: make(chan struct{}), release: make(chan struct{}), result: agent.CompactionResult{Summary: "late", Context: []agent.Message{{Role: "system", Content: "late"}}, Removed: 1}}
+	runtime, err := Resume(store, meta.ID, agent.Runtime{Compactor: compactor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, err := runtime.Compact(ctx); done <- err }()
+	<-compactor.started
+	cancel()
+	close(compactor.release)
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("compact error=%v", err)
+	}
+	stored, err := store.Load(meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Records) != 1 || stored.Messages[0].Content != "original" {
+		t.Fatalf("cancel persisted replacement: %+v", stored)
+	}
+}
+
+func TestSubsequentMainTurnUsesCompactedContext(t *testing.T) {
+	store := NewStore(t.TempDir())
+	meta, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []Record{{Type: "user_message", Content: "old question"}, {Type: "assistant_delta", Content: "old answer"}, {Type: "user_message", Content: "recent"}} {
+		if err := store.Append(meta.ID, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	provider := &historyProvider{requests: make(chan agent.Request, 1)}
+	runtime, err := Resume(store, meta.ID, agent.Runtime{Provider: provider, Model: "test", Compactor: &sessionCompactor{result: agent.CompactionResult{Summary: "summary context", Context: []agent.Message{{Role: "system", Content: "summary context"}, {Role: "user", Content: "recent"}}, Removed: 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = runtime.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	events, result := runtime.Run(context.Background(), "next")
+	for range events {
+	}
+	if got := <-result; got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	req := <-provider.requests
+	if len(req.Messages) < 2 || req.Messages[0].Content != "summary context" {
+		t.Fatalf("subsequent provider request used stale history: %+v", req.Messages)
 	}
 }

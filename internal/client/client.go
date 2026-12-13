@@ -46,6 +46,7 @@ type QueueState = gateway.QueueState
 type QueueUpdate = gateway.QueueUpdate
 
 type Snapshot struct {
+	ContextUsage  gateway.ContextUsage
 	Queue         QueueState
 	Subagents     []Subagent
 	Session       Session
@@ -84,6 +85,12 @@ type Turn struct {
 	Events <-chan agent.Event
 	Result <-chan agent.Result
 }
+type Compaction struct {
+	ID     string
+	Events <-chan agent.Event
+	Result <-chan agent.Result
+	Cancel func()
+}
 type Usage struct {
 	SessionID                 string
 	InputTokens, OutputTokens int64
@@ -118,6 +125,7 @@ type API interface {
 	ListSkills(context.Context, string) ([]Skill, error)
 	ReadSkill(context.Context, string, string, string) (SkillContent, error)
 	InvokeSkill(context.Context, string, string, string) (Turn, error)
+	Compact(context.Context, string) (Compaction, error)
 	Usage(context.Context, string) ([]Usage, error)
 	ListSubagents(context.Context, string) ([]Subagent, error)
 	GetSubagent(context.Context, string, string) (Subagent, error)
@@ -277,7 +285,7 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 	return out
 }
 func copySnapshot(s gateway.Snapshot) Snapshot {
-	o := Snapshot{Session: meta(s.Session), Sequence: s.Sequence, Subagents: append([]Subagent(nil), s.Subagents...), Queue: QueueState{Paused: s.Queue.Paused, Messages: append([]QueuedMessage(nil), s.Queue.Messages...)}}
+	o := Snapshot{Session: meta(s.Session), Sequence: s.Sequence, ContextUsage: s.ContextUsage, Subagents: append([]Subagent(nil), s.Subagents...), Queue: QueueState{Paused: s.Queue.Paused, Messages: append([]QueuedMessage(nil), s.Queue.Messages...)}}
 	if s.Configuration != nil {
 		cfg := *s.Configuration
 		cfg.Providers = cloneProviderMap(cfg.Providers)
@@ -504,4 +512,12 @@ func (a *GatewayAdapter) InvokeSkill(c context.Context, id, name, request string
 	}
 	h, err := a.Gateway.InvokeSkill(c, id, name, request)
 	return Turn{Events: h.Events, Result: h.Result}, err
+}
+
+func (a *GatewayAdapter) Compact(c context.Context, id string) (Compaction, error) {
+	if err := c.Err(); err != nil {
+		return Compaction{}, err
+	}
+	h, err := a.Gateway.Compact(c, id)
+	return Compaction{ID: h.ID, Events: h.Events, Result: h.Result, Cancel: h.Cancel}, err
 }

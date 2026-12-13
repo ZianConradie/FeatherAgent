@@ -25,6 +25,7 @@ type Runtime struct {
 	// of the orchestration package.
 	Subagents   any
 	persistence sync.Mutex
+	historyMu   sync.RWMutex
 }
 
 func Resume(store *Store, id string, runtime agent.Runtime) (*Runtime, error) {
@@ -80,10 +81,16 @@ func (r *Runtime) Compact(ctx context.Context) (agent.CompactionResult, error) {
 	if err != nil {
 		return agent.CompactionResult{}, err
 	}
+	// A provider may complete at the same instant cancellation is requested.
+	// Cancellation wins before any replacement context is persisted.
+	if err := ctx.Err(); err != nil {
+		return agent.CompactionResult{}, err
+	}
 	if result.Removed > 0 {
 		if err := r.appendRecord(Record{Type: "compaction", Content: result.Summary, Context: result.Context}); err != nil {
 			return agent.CompactionResult{}, err
 		}
+		r.updateAgentHistory(result.Context)
 		if r.Agent.InvalidateContext != nil {
 			r.Agent.InvalidateContext()
 		}
@@ -110,8 +117,9 @@ func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-
 			r.finish(out, results, "", fmt.Errorf("load session history: %w", err))
 			return
 		}
-		runtime := r.Agent
-		runtime.History = saved.Messages
+		r.updateAgentHistory(saved.Messages)
+		runtime := r.agentRuntimeSnapshot()
+		runtime.History = cloneMessages(saved.Messages)
 		if input != "" {
 			if err := r.appendRecord(Record{Type: "user_message", Content: input}); err != nil {
 				r.finish(out, results, "", fmt.Errorf("persist user message: %w", err))
@@ -193,7 +201,28 @@ func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-
 }
 
 // AskSideQuestion runs a tool-free request over a copied conversation snapshot.
+func (r *Runtime) AgentHistorySnapshot() []agent.Message {
+	r.historyMu.RLock()
+	defer r.historyMu.RUnlock()
+	return cloneMessages(r.Agent.History)
+}
+func (r *Runtime) updateAgentHistory(messages []agent.Message) {
+	r.historyMu.Lock()
+	r.Agent.History = cloneMessages(messages)
+	r.historyMu.Unlock()
+}
+func (r *Runtime) agentRuntimeSnapshot() agent.Runtime {
+	r.historyMu.RLock()
+	defer r.historyMu.RUnlock()
+	copy := r.Agent
+	copy.History = cloneMessages(r.Agent.History)
+	return copy
+}
+
 func (r *Runtime) AskSideQuestion(ctx context.Context, snapshot []agent.Message, question string) (<-chan agent.StreamEvent, <-chan error) {
+	if snapshot == nil {
+		snapshot = r.AgentHistorySnapshot()
+	}
 	messages := append([]agent.Message(nil), snapshot...)
 	messages = append(messages, agent.Message{Role: "user", Content: question})
 	provider := r.SideProvider
