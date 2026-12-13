@@ -41,7 +41,12 @@ type Interaction struct {
 	Questions                                              []Question
 	CreatedAt                                              time.Time
 }
+type QueuedMessage = gateway.QueuedMessage
+type QueueState = gateway.QueueState
+type QueueUpdate = gateway.QueueUpdate
+
 type Snapshot struct {
+	Queue         QueueState
 	Subagents     []Subagent
 	Session       Session
 	Messages      []Message
@@ -58,6 +63,7 @@ type Event struct {
 	SessionID, TurnID string
 	Sequence          uint64
 	Event             agent.Event
+	Queue             *QueueUpdate
 }
 type Subscription struct {
 	Snapshot         Snapshot
@@ -231,7 +237,7 @@ func (a *GatewayAdapter) Subscribe(c context.Context, id string, after uint64) (
 	}
 	out := &Subscription{Snapshot: copySnapshot(s.Snapshot), RecoveryRequired: s.RecoveryRequired, close: s.Close, done: s.Done()}
 	for _, x := range s.Replay {
-		out.Replay = append(out.Replay, Event{x.SessionID, x.TurnID, x.Sequence, x.Event})
+		out.Replay = append(out.Replay, Event{SessionID: x.SessionID, TurnID: x.TurnID, Sequence: x.Sequence, Event: x.Event, Queue: x.Queue})
 	}
 	out.Events = convertEvents(s.Events, c.Done())
 	go func() {
@@ -256,7 +262,7 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 					return
 				}
 				select {
-				case out <- Event{x.SessionID, x.TurnID, x.Sequence, x.Event}:
+				case out <- Event{SessionID: x.SessionID, TurnID: x.TurnID, Sequence: x.Sequence, Event: x.Event, Queue: x.Queue}:
 				case <-done:
 					return
 				}
@@ -266,7 +272,7 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 	return out
 }
 func copySnapshot(s gateway.Snapshot) Snapshot {
-	o := Snapshot{Session: meta(s.Session), Sequence: s.Sequence, Subagents: append([]Subagent(nil), s.Subagents...)}
+	o := Snapshot{Session: meta(s.Session), Sequence: s.Sequence, Subagents: append([]Subagent(nil), s.Subagents...), Queue: QueueState{Paused: s.Queue.Paused, Messages: append([]QueuedMessage(nil), s.Queue.Messages...)}}
 	if s.Configuration != nil {
 		cfg := *s.Configuration
 		cfg.Providers = cloneProviderMap(cfg.Providers)

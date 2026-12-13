@@ -5,7 +5,7 @@
 | Capability | Status and boundaries |
 |---|---|
 | Sessions | Create, resume, list, close/delete. Close stops runtime; persisted history remains. |
-| Turns | Start, cancel, queue follow-up user messages, and distinct next-round steering. |
+| Turns and queue management | Start, cancel, distinct next-round steering, and FIFO follow-up messages. Queue snapshots/events expose stable message IDs, acceptance order, pending entries and paused state. Pause/resume/clear are per-session; acceptance, scheduling (including the associated turn ID), clearing and pause transitions are sequenced in the same session event stream. Snapshot/replay recovery keeps queue view consistent across reconnects; slow subscribers are disconnected without blocking queue execution. Queued entries and pause state are in-memory and are not durable across process restart. |
 | Side question | Separate provider request against a copied session history. Does not start a turn or persist its response. Cancellation follows caller context. |
 | Events and snapshots | Bounded in-memory replay/live subscription; stale cursors receive a current recovery snapshot. Session messages and tool results are recovered from persisted history. |
 | History | Persisted message, tool-call and tool-result records, including output/error, call ID, agent and duration. |

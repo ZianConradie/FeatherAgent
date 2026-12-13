@@ -127,3 +127,22 @@ func TestGatewayAdapterQueueControlsRespectContext(t *testing.T) {
 		t.Fatalf("ClearQueue context error=%v", err)
 	}
 }
+
+func TestClientQueueSnapshotAndEventDTO(t *testing.T) {
+	source := gateway.Snapshot{Session: sessions.Metadata{ID: "session"}, Queue: gateway.QueueState{Paused: true, Messages: []gateway.QueuedMessage{{ID: "m1", Text: "hello", Order: 7}}}}
+	got := copySnapshot(source)
+	if !got.Queue.Paused || len(got.Queue.Messages) != 1 || got.Queue.Messages[0].Order != 7 || got.Queue.Messages[0].ID != "m1" {
+		t.Fatalf("queue snapshot=%+v", got.Queue)
+	}
+	ev := gateway.Event{SessionID: "session", Sequence: 3, Queue: &gateway.QueueUpdate{Action: "scheduled", MessageID: "m1", TurnID: "turn-1", State: source.Queue}}
+	converted := <-convertEvents(channelOf(ev), make(chan struct{}))
+	if converted.Queue == nil || converted.Queue.TurnID != "turn-1" || converted.Queue.MessageID != "m1" {
+		t.Fatalf("queue event=%+v", converted)
+	}
+}
+func channelOf(e gateway.Event) <-chan gateway.Event {
+	ch := make(chan gateway.Event, 1)
+	ch <- e
+	close(ch)
+	return ch
+}

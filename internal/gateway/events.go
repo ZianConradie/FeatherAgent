@@ -12,10 +12,27 @@ import (
 
 // Event is a client-neutral update. Sequence is monotonic for one live gateway session.
 type Event struct {
-	SessionID string      `json:"session_id"`
-	TurnID    string      `json:"turn_id,omitempty"`
-	Sequence  uint64      `json:"sequence"`
-	Event     agent.Event `json:"event"`
+	SessionID string       `json:"session_id"`
+	TurnID    string       `json:"turn_id,omitempty"`
+	Sequence  uint64       `json:"sequence"`
+	Event     agent.Event  `json:"event,omitempty"`
+	Queue     *QueueUpdate `json:"queue,omitempty"`
+}
+
+type QueuedMessage struct {
+	ID    string `json:"id"`
+	Text  string `json:"text"`
+	Order uint64 `json:"accepted_order"`
+}
+type QueueState struct {
+	Messages []QueuedMessage `json:"messages"`
+	Paused   bool            `json:"paused"`
+}
+type QueueUpdate struct {
+	Action    string     `json:"action"`
+	State     QueueState `json:"state"`
+	MessageID string     `json:"message_id,omitempty"`
+	TurnID    string     `json:"turn_id,omitempty"`
 }
 
 // Snapshot is a consistent session view paired with the sequence that follows it.
@@ -56,6 +73,7 @@ type Snapshot struct {
 	Session       sessions.Metadata `json:"session"`
 	Messages      []agent.Message   `json:"messages"`
 	Sequence      uint64            `json:"sequence"`
+	Queue         QueueState        `json:"queue"`
 }
 
 type Subscription struct {

@@ -287,7 +287,10 @@ func (g *Gateway) finishTurn(e *entry, t *turn, result agent.Result) {
 		return
 	}
 	if result.Err != nil || e.closing || e.closed {
-		e.queuePaused = true
+		if !e.queuePaused {
+			e.queuePaused = true
+			g.publishQueueLocked(e, "paused", "", "")
+		}
 		e.active = nil
 		return
 	}
@@ -305,12 +308,13 @@ func (g *Gateway) finishTurn(e *entry, t *turn, result agent.Result) {
 	// Runtime accepted the follow-up by returning channels. Consume only now.
 	got, ok := e.queue.Dequeue()
 	if !ok || got.ID != next.ID {
-		// entry.mu serializes all gateway queue operations; this is defensive.
 		if e.active != nil && e.active.cancel != nil {
 			e.active.cancel()
 		}
 		e.active = nil
+		return
 	}
+	g.publishQueueLocked(e, "scheduled", got.ID, e.active.id)
 }
 
 // Steer queues guidance for the next provider round of an active turn.
@@ -392,7 +396,10 @@ func (g *Gateway) Cancel(id string) error {
 	g.mu.Unlock()
 	t := e.active
 	if t != nil {
-		e.queuePaused = true
+		if !e.queuePaused {
+			e.queuePaused = true
+			g.publishQueueLocked(e, "paused", "", "")
+		}
 		if t.cancel != nil {
 			t.cancel()
 		}
@@ -508,6 +515,7 @@ func (g *Gateway) Queue(id, input string) error {
 		return ErrClosed
 	}
 	msg := e.queue.Enqueue(input)
+	g.publishQueueLocked(e, "accepted", msg.ID, "")
 	if e.active != nil || e.queuePaused {
 		return nil
 	}
@@ -524,6 +532,7 @@ func (g *Gateway) Queue(id, input string) error {
 	if !ok || got.ID != msg.ID {
 		return errors.New("pending queue ownership changed during admission")
 	}
+	g.publishQueueLocked(e, "scheduled", got.ID, e.active.id)
 	return nil
 }
 
@@ -537,7 +546,10 @@ func (g *Gateway) PauseQueue(id string) error {
 	if e.closing || e.closed {
 		return ErrClosed
 	}
-	e.queuePaused = true
+	if !e.queuePaused {
+		e.queuePaused = true
+		g.publishQueueLocked(e, "paused", "", "")
+	}
 	return nil
 }
 
@@ -551,7 +563,11 @@ func (g *Gateway) ResumeQueue(id string) error {
 	if e.closing || e.closed {
 		return ErrClosed
 	}
+	wasPaused := e.queuePaused
 	e.queuePaused = false
+	if wasPaused {
+		g.publishQueueLocked(e, "resumed", "", "")
+	}
 	if e.active != nil {
 		return nil
 	}
@@ -574,6 +590,7 @@ func (g *Gateway) ResumeQueue(id string) error {
 		e.queuePaused = true
 		return errors.New("pending queue ownership changed during resume")
 	}
+	g.publishQueueLocked(e, "scheduled", got.ID, e.active.id)
 	return nil
 }
 
@@ -587,7 +604,11 @@ func (g *Gateway) ClearQueue(id string) error {
 	if e.closing || e.closed {
 		return ErrClosed
 	}
+	hadPending := len(e.queue.Snapshot()) > 0
 	e.queue.Clear()
+	if hadPending {
+		g.publishQueueLocked(e, "cleared", "", "")
+	}
 	return nil
 }
 
@@ -607,6 +628,33 @@ func (g *Gateway) lockSession(id string) (*entry, error) {
 	e.mu.Lock()
 	g.mu.Unlock()
 	return e, nil
+}
+
+func (e *entry) queueStateLocked() QueueState {
+	items := e.queue.Snapshot()
+	state := QueueState{Paused: e.queuePaused, Messages: make([]QueuedMessage, 0, len(items))}
+	for _, m := range items {
+		state.Messages = append(state.Messages, QueuedMessage{ID: m.ID, Text: m.Text, Order: m.Accepted})
+	}
+	return state
+}
+func (g *Gateway) publishQueueLocked(e *entry, action, messageID, turnID string) {
+	e.sequence++
+	ev := Event{SessionID: e.session.Session.ID, TurnID: turnID, Sequence: e.sequence, Queue: &QueueUpdate{Action: action, State: e.queueStateLocked(), MessageID: messageID, TurnID: turnID}}
+	e.replay.add(ev, g.replayLimit)
+	for _, sub := range e.subscribers {
+		if sub.closed {
+			continue
+		}
+		select {
+		case sub.ch <- ev:
+		default:
+			sub.closed = true
+			delete(e.subscribers, sub.id)
+			close(sub.ch)
+			close(sub.done)
+		}
+	}
 }
 
 // PendingMessages returns a detached FIFO snapshot for inspection.
@@ -650,7 +698,7 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 	if e.closing {
 		return nil, ErrClosed
 	}
-	snapshot := Snapshot{Session: e.session.Session, Messages: append([]agent.Message(nil), e.state...), Sequence: e.sequence}
+	snapshot := Snapshot{Session: e.session.Session, Messages: append([]agent.Message(nil), e.state...), Sequence: e.sequence, Queue: e.queueStateLocked()}
 	snapshot.Configuration, _ = snapshotConfigLocked(e)
 	if manager, ok := e.session.Subagents.(*subagents.Manager); ok && manager != nil {
 		for _, info := range g.persistedSubagents(e) {

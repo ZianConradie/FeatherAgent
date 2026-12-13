@@ -1354,3 +1354,217 @@ func TestGatewayQueuePauseAndResumeSessionIsolation(t *testing.T) {
 		t.Fatal("resume did not execute session A")
 	}
 }
+
+func TestGatewayQueueEventsSnapshotsReplayAndSubscribers(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	a, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if err = g.PauseQueue(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = g.Queue(s.Session.ID, "queued"); err != nil {
+		t.Fatal(err)
+	}
+	readQueue := func(sub *Subscription, want string) Event {
+		t.Helper()
+		select {
+		case ev := <-sub.Events:
+			if ev.Queue == nil || ev.Queue.Action != want {
+				t.Fatalf("event=%+v want %s", ev, want)
+			}
+			return ev
+		case <-time.After(time.Second):
+			t.Fatalf("missing %s event", want)
+			return Event{}
+		}
+	}
+	pauseA := readQueue(a, "paused")
+	pauseB := readQueue(b, "paused")
+	if pauseA.Sequence != pauseB.Sequence {
+		t.Fatal("subscriber sequence mismatch")
+	}
+	acceptA := readQueue(a, "accepted")
+	acceptB := readQueue(b, "accepted")
+	if acceptA.Sequence != acceptB.Sequence || len(acceptA.Queue.State.Messages) != 1 {
+		t.Fatalf("accept A=%+v B=%+v", acceptA, acceptB)
+	}
+	msg := acceptA.Queue.State.Messages[0]
+	if msg.Order == 0 || msg.ID == "" || msg.Text != "queued" || !acceptA.Queue.State.Paused {
+		t.Fatalf("queue snapshot message=%+v", msg)
+	}
+	reconnect, err := g.Subscribe(s.Session.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reconnect.Close()
+	if len(reconnect.Replay) != 1 || reconnect.Replay[0].Queue == nil || reconnect.Replay[0].Queue.Action != "accepted" {
+		t.Fatalf("replay=%+v", reconnect.Replay)
+	}
+	if !reconnect.Snapshot.Queue.Paused || len(reconnect.Snapshot.Queue.Messages) != 1 {
+		t.Fatalf("snapshot queue=%+v", reconnect.Snapshot.Queue)
+	}
+}
+
+func TestGatewayQueueEventsAssociateAutomaticFollowupTurn(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	gate := make(chan struct{})
+	started := make(chan struct{}, 3)
+	seen := make(chan string, 3)
+	s.Agent.Provider = barrierProvider{started: started, release: gate, seen: seen}
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	h, err := g.Start(context.Background(), s.Session.ID, "active", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err = g.Queue(s.Session.ID, "follow-up"); err != nil {
+		t.Fatal(err)
+	}
+	var accepted Event
+	deadline := time.After(time.Second)
+	for accepted.Queue == nil || accepted.Queue.Action != "accepted" {
+		select {
+		case accepted = <-sub.Events:
+		case <-deadline:
+			t.Fatal("missing accepted event")
+		}
+	}
+	close(gate)
+	if r := await(t, h); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	var scheduled Event
+	for scheduled.Queue == nil || scheduled.Queue.Action != "scheduled" {
+		select {
+		case scheduled = <-sub.Events:
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing scheduled event")
+		}
+	}
+	if scheduled.Queue.MessageID != accepted.Queue.MessageID || scheduled.Queue.TurnID == "" || scheduled.TurnID != scheduled.Queue.TurnID {
+		t.Fatalf("association=%+v", scheduled)
+	}
+	select {
+	case got := <-seen:
+		if got != "active" {
+			t.Fatalf("first=%q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing first provider call")
+	}
+	select {
+	case got := <-seen:
+		if got != "follow-up" {
+			t.Fatalf("second=%q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing follow-up call")
+	}
+}
+
+func TestGatewayQueueConcurrentEventStateMatchesSnapshot(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	if err := g.PauseQueue(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	const n = 20
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if err := g.Queue(s.Session.ID, fmt.Sprintf("q-%02d", i)); err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	snapshot, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapshot.Close()
+	if len(snapshot.Snapshot.Queue.Messages) != n || !snapshot.Snapshot.Queue.Paused {
+		t.Fatalf("snapshot=%+v", snapshot.Snapshot.Queue)
+	}
+	last := uint64(0)
+	seen := 0
+	for seen < n {
+		select {
+		case ev := <-sub.Events:
+			if ev.Sequence <= last {
+				t.Fatalf("sequence regressed %d <= %d", ev.Sequence, last)
+			}
+			last = ev.Sequence
+			if ev.Queue != nil && ev.Queue.Action == "accepted" {
+				seen++
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing concurrent queue events")
+		}
+	}
+}
+
+func TestGatewayCancellationPublishesAutomaticPause(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	gate := make(chan struct{})
+	started := make(chan struct{}, 2)
+	s.Agent.Provider = barrierProvider{started: started, release: gate}
+	h, err := g.Start(context.Background(), s.Session.ID, "active", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err = g.Queue(s.Session.ID, "pending"); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := g.Subscribe(s.Session.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	if err = g.Cancel(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := await(t, h); !errors.Is(r.Err, context.Canceled) {
+		t.Fatalf("result=%v", r.Err)
+	}
+	snap, err := g.Subscribe(s.Session.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	if !snap.Snapshot.Queue.Paused || len(snap.Snapshot.Queue.Messages) != 1 {
+		t.Fatalf("queue=%+v", snap.Snapshot.Queue)
+	}
+	found := false
+	for _, ev := range snap.Replay {
+		if ev.Queue != nil && ev.Queue.Action == "paused" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("automatic pause missing from replay")
+	}
+}
