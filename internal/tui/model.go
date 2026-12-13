@@ -60,6 +60,7 @@ type Model struct {
 	clientTurnStarted        bool
 	pendingClientInteraction *client.Interaction
 	clientTurnID             string
+	clientPermissionMode     string
 	input                    textarea.Model
 	panes                    *PaneManager
 	focus                    layout.ID
@@ -350,6 +351,9 @@ func (m *Model) consumeClientEvent(wrapped client.Event) {
 		m.status = "cancelling"
 	}
 	ev := wrapped.Event
+	if ev.Type == agent.EventConfigChanged && m.executionAPI != nil {
+		m.refreshClientPermissionMode()
+	}
 	if ev.Type == agent.EventStarted {
 		m.turnActive = true
 		m.status = "working"
@@ -418,6 +422,9 @@ func (m *Model) applyExecutionSnapshot(snapshot client.Snapshot) {
 }
 
 func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
+	if snapshot.Configuration != nil {
+		m.clientPermissionMode = snapshot.Configuration.SessionPermission
+	}
 	m.lastSequence = snapshot.Sequence
 	var messages []agent.Message
 	for _, msg := range snapshot.Messages {

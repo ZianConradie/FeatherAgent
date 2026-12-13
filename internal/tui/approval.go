@@ -52,6 +52,10 @@ func approvalOption(label string, selected bool) string {
 
 // handlePermissions reports or changes the runtime permission mode.
 func (m *Model) handlePermissions(argument string) {
+	if m.executionAPI != nil && m.executionSession != "" {
+		m.handleClientPermissions(argument)
+		return
+	}
 	if m.permissions == nil {
 		m.status = "no permission manager is attached to this runtime"
 		return

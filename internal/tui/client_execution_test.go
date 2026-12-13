@@ -301,3 +301,73 @@ func TestClientModelSelectionUpdatesSessionAndAttachedClients(t *testing.T) {
 		t.Fatalf("status=%q", m.status)
 	}
 }
+
+func TestClientPermissionSelectionAndSynchronization(t *testing.T) {
+	m, api, g, id := clientModelFixture(t)
+	attached, err := NewClientModel(api, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer attached.CloseClient()
+	other, err := g.Create(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherModel, err := NewClientModel(api, other.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer otherModel.CloseClient()
+	m.handlePermissions("")
+	if !strings.Contains(m.overlay, "Permission mode: bypass") {
+		t.Fatalf("overlay missing effective mode: %q", m.overlay)
+	}
+	if len(m.overlayOptions) != 4 {
+		t.Fatalf("options=%v", m.overlayOptions)
+	}
+	m.overlayApply(2)
+	for _, idToCheck := range []string{id, other.Session.ID} {
+		cfg, err := api.Config(context.Background(), idToCheck, gateway.ConfigSession)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "bypass"
+		if idToCheck == id {
+			want = "auto"
+		}
+		if cfg.SessionPermission != want {
+			t.Fatalf("session %s permission=%q want %q", idToCheck, cfg.SessionPermission, want)
+		}
+	}
+	// A peer's session-scoped update emits config.changed; consume that event and
+	// verify the attached view reads the newly effective mode.
+	mode := "plan"
+	if err := api.UpdateConfig(context.Background(), id, client.ConfigUpdate{Scope: gateway.ConfigSession, SessionPermission: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-attached.attachment.Events:
+		attached.consumeClientEvent(ev)
+	case <-time.After(time.Second):
+		t.Fatal("config change event not delivered")
+	}
+	if attached.clientPermissionMode != "plan" {
+		t.Fatalf("peer mode not synchronized: %q", attached.clientPermissionMode)
+	}
+}
+
+func TestClientPermissionChangePreservesGatewayEnforcement(t *testing.T) {
+	_, api, g, id := clientModelFixture(t)
+	mode := "plan"
+	if err := api.UpdateConfig(context.Background(), id, client.ConfigUpdate{Scope: gateway.ConfigSession, SessionPermission: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := g.Resume(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision, err := runtime.Agent.Authorizer.Authorize(context.Background(), agent.PermissionRequest{ToolName: "terminal"})
+	if err != nil || decision.Allowed {
+		t.Fatalf("session permission manager failed to enforce plan mode: decision=%+v err=%v", decision, err)
+	}
+}
