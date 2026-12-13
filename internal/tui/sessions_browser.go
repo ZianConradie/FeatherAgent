@@ -361,7 +361,11 @@ func (m *Model) handleSessionsKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		id := filtered[browser.index].ID
 		m.closeSessionsBrowser()
+		previous := m.attachment
 		m.resumeSession(id)
+		if m.attachment != nil && m.attachment != previous {
+			return m.waitClientEvent()
+		}
 		return nil
 	case "up", "shift+tab":
 		browser.index--

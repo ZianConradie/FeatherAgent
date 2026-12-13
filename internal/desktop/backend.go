@@ -143,80 +143,124 @@ func connectionMessage(err error) string {
 	return "Could not connect to the gateway: " + err.Error() + ". Check that it is running and that the saved connection settings are current; use featheragent gateway status for details."
 }
 func mustSessions(a client.API) []client.Session { s, _ := a.List(context.Background()); return s }
+func (b *Backend) isCurrentSubscription(id string, sub *client.Subscription) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.active == id && b.sub == sub
+}
+
 func (b *Backend) pump(ctx context.Context, id string, s *client.Subscription) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case ev, ok := <-s.Events:
+			if ctx.Err() != nil || !b.isCurrentSubscription(id, s) {
+				return
+			}
 			if !ok {
-				if ctx.Err() == nil {
-					b.recover(id)
-				}
+				b.recover(ctx, id, s)
 				return
 			}
+
 			b.emit("desktop:event", ev)
-			if ev.Event.Type == "agent.completed" || ev.Event.Type == "agent.cancelled" || ev.Event.Type == "agent.failed" {
-				x, _ := b.api.PendingInteractions(context.Background(), id)
-				b.emit("desktop:interactions", x)
+
+			if ev.Event.Type == "agent.completed" ||
+				ev.Event.Type == "agent.cancelled" ||
+				ev.Event.Type == "agent.failed" {
+				x, err := b.api.PendingInteractions(ctx, id)
+				if err == nil && b.isCurrentSubscription(id, s) {
+					b.emit("desktop:interactions", x)
+				}
 			}
 		}
 	}
 }
-func (b *Backend) recover(id string) {
+
+func (b *Backend) recover(ctx context.Context, id string, previous *client.Subscription) {
+	if ctx.Err() != nil || !b.isCurrentSubscription(id, previous) {
+		return
+	}
+
 	b.emit("desktop:connection", map[string]any{"connected": false})
+
 	for i := 0; i < 30; i++ {
-		time.Sleep(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(500 * time.Millisecond):
+		}
+
+		if !b.isCurrentSubscription(id, previous) {
+			return
+		}
+
+		sub, err := b.api.Subscribe(ctx, id, 0)
+		if err != nil {
+			continue
+		}
+
+		session, err := b.api.Resume(ctx, id)
+		if err != nil {
+			sub.Close()
+			continue
+		}
+
+		history, err := b.api.History(ctx, id)
+		if err != nil {
+			sub.Close()
+			continue
+		}
+
+		interactions, err := b.api.PendingInteractions(ctx, id)
+		if err != nil {
+			sub.Close()
+			continue
+		}
+
+		sessions, err := b.api.List(ctx)
+		if err != nil {
+			sub.Close()
+			continue
+		}
+
 		b.mu.Lock()
-		active := b.active == id
+		if ctx.Err() != nil || b.active != id || b.sub != previous {
+			b.mu.Unlock()
+			sub.Close()
+			return
+		}
+		b.sub = sub
 		b.mu.Unlock()
-		if !active {
+
+		previous.Close()
+
+		state := ViewState{
+			Connected:    true,
+			Session:      session,
+			Snapshot:     sub.Snapshot,
+			History:      history,
+			Interactions: interactions,
+			Sessions:     sessions,
+		}
+
+		if ctx.Err() != nil || !b.isCurrentSubscription(id, sub) {
+			sub.Close()
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		sub, e := b.api.Subscribe(ctx, id, 0)
-		cancel()
-		if e == nil {
-			h, historyErr := b.api.History(context.Background(), id)
-			if historyErr != nil {
-				sub.Close()
-				continue
-			}
-			in, interactionErr := b.api.PendingInteractions(context.Background(), id)
-			if interactionErr != nil {
-				sub.Close()
-				continue
-			}
-			b.mu.Lock()
-			if b.active != id {
-				b.mu.Unlock()
-				sub.Close()
-				return
-			}
-			old := b.sub
-			b.sub = sub
-			b.mu.Unlock()
-			if old != nil {
-				old.Close()
-			}
-			session, sessionErr := b.api.Resume(context.Background(), id)
-			if sessionErr != nil {
-				sub.Close()
-				continue
-			}
-			state := ViewState{Connected: true, Session: session, Snapshot: sub.Snapshot, History: h, Interactions: in, Sessions: mustSessions(b.api)}
-			b.emit("desktop:state", state)
-			b.emit("desktop:connection", map[string]any{"connected": true})
-			ctx2, cancel2 := context.WithCancel(context.Background())
-			b.mu.Lock()
-			b.cancel = cancel2
-			b.mu.Unlock()
-			go b.pump(ctx2, id, sub)
-			return
-		}
+
+		b.emit("desktop:state", state)
+		b.emit("desktop:connection", map[string]any{"connected": true})
+
+		go b.pump(ctx, id, sub)
+		return
 	}
-	b.emit("desktop:error", "Gateway connection lost. Retry or restart the gateway.")
+
+	if ctx.Err() == nil && b.isCurrentSubscription(id, previous) {
+		b.emit("desktop:error", "Gateway connection lost. Retry or restart the gateway.")
+	}
 }
+
 func (b *Backend) Send(text string) error {
 	b.mu.Lock()
 	id := b.active

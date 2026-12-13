@@ -228,7 +228,7 @@ func (n *NetworkClient) dialOperation(id string, cursor uint64) (*websocket.Conn
 	u.RawQuery = q.Encode()
 	return websocket.DefaultDialer.Dial(u.String(), http.Header{"Authorization": []string{"Bearer " + n.Token}})
 }
-func (n *NetworkClient) dialEvents(id string, after uint64) (*websocket.Conn, *http.Response, error) {
+func (n *NetworkClient) dialEvents(ctx context.Context, id string, after uint64) (*websocket.Conn, *http.Response, error) {
 	u, e := url.Parse(n.BaseURL + "/v1/events")
 	if e != nil {
 		return nil, nil, e
@@ -240,111 +240,114 @@ func (n *NetworkClient) dialEvents(id string, after uint64) (*websocket.Conn, *h
 	q.Set("after", strconv.FormatUint(after, 10))
 	u.RawQuery = q.Encode()
 	h := http.Header{"Authorization": []string{"Bearer " + n.Token}}
-	return websocket.DefaultDialer.Dial(u.String(), h)
+	return websocket.DefaultDialer.DialContext(ctx, u.String(), h)
 }
+
 func (n *NetworkClient) Subscribe(ctx context.Context, id string, after uint64) (*client.Subscription, error) {
-	c, _, e := n.dialEvents(id, after)
+	streamCtx, cancel := context.WithCancel(ctx)
+	c, _, e := n.dialEvents(streamCtx, id, after)
 	if e != nil {
+		cancel()
 		return nil, e
 	}
+
+	closeStream := func() {
+		cancel()
+		_ = c.Close()
+	}
+
+	stopClose := context.AfterFunc(streamCtx, func() {
+		_ = c.Close()
+	})
+
+	success := false
+	defer func() {
+		if !success {
+			stopClose()
+			closeStream()
+		}
+	}()
+
+	if e = c.SetReadDeadline(time.Now().Add(10 * time.Second)); e != nil {
+		return nil, e
+	}
+
 	var init response
 	if e = c.ReadJSON(&init); e != nil {
-		c.Close()
 		return nil, e
 	}
 	if init.Version != Version {
-		c.Close()
 		return nil, ErrProtocolVersion
 	}
+
 	var p struct {
 		Snapshot client.Snapshot `json:"snapshot"`
 		Replay   []client.Event  `json:"replay"`
 		Recovery bool            `json:"recovery_required"`
 	}
-	b, _ := json.Marshal(init.Result)
-	if e = json.Unmarshal(b, &p); e != nil {
-		c.Close()
+
+	raw, _ := json.Marshal(init.Result)
+	if e = json.Unmarshal(raw, &p); e != nil {
 		return nil, e
 	}
+
+	if e = c.SetReadDeadline(time.Time{}); e != nil {
+		return nil, e
+	}
+	if e = streamCtx.Err(); e != nil {
+		return nil, e
+	}
+
 	ch := make(chan client.Event, 64)
 	done := make(chan struct{})
-	var once sync.Once
-	sub := client.NewRemoteSubscription(p.Snapshot, p.Replay, p.Recovery, ch, done, func() { once.Do(func() { _ = c.Close() }) })
+
+	sub := client.NewRemoteSubscription(
+		p.Snapshot, p.Replay, p.Recovery,
+		ch, done, closeStream,
+	)
+
+	success = true
+
 	go func() {
-		defer close(ch)
 		defer close(done)
+		defer close(ch)
+		defer stopClose()
+		defer closeStream()
+
 		cursor := after
-		current := c
-		for tries := 0; tries < 1000000; tries++ {
-			for {
-				var v response
-				if current.ReadJSON(&v) != nil {
-					break
-				}
-				if v.ID != "event" {
-					continue
-				}
-				var ev client.Event
-				raw, _ := json.Marshal(v.Result)
-				if json.Unmarshal(raw, &ev) != nil || ev.Sequence <= cursor {
-					continue
-				}
+		if p.Snapshot.Sequence > cursor {
+			cursor = p.Snapshot.Sequence
+		}
+		for _, ev := range p.Replay {
+			if ev.Sequence > cursor {
 				cursor = ev.Sequence
-				select {
-				case ch <- ev:
-				case <-ctx.Done():
-					_ = current.Close()
-					return
-				}
 			}
-			_ = current.Close()
-			if ctx.Err() != nil {
+		}
+
+		for {
+			var v response
+			if c.ReadJSON(&v) != nil {
 				return
 			}
-			time.Sleep(100 * time.Millisecond)
-			next, _, dialErr := n.dialEvents(id, cursor)
-			if dialErr != nil || next == nil {
+			if v.ID != "event" {
 				continue
 			}
-			current = next
-			var recovery response
-			if current.ReadJSON(&recovery) != nil {
-				_ = current.Close()
+
+			var ev client.Event
+			raw, _ := json.Marshal(v.Result)
+			if json.Unmarshal(raw, &ev) != nil || ev.Sequence <= cursor {
 				continue
 			}
-			if recovery.Version != Version {
-				_ = current.Close()
+
+			select {
+			case ch <- ev:
+				cursor = ev.Sequence
+			case <-streamCtx.Done():
 				return
-			}
-			var state struct {
-				Snapshot client.Snapshot `json:"snapshot"`
-				Replay   []client.Event  `json:"replay"`
-				Recovery bool            `json:"recovery_required"`
-			}
-			raw, _ := json.Marshal(recovery.Result)
-			if json.Unmarshal(raw, &state) == nil {
-				for _, ev := range state.Replay {
-					if ev.Sequence <= cursor {
-						continue
-					}
-					cursor = ev.Sequence
-					select {
-					case ch <- ev:
-					case <-ctx.Done():
-						_ = current.Close()
-						return
-					}
-				}
 			}
 		}
 	}()
-	go func() {
-		select {
-		case <-ctx.Done():
-			sub.Close()
-		case <-done:
-		}
-	}()
+
 	return sub, nil
 }
 func (n *NetworkClient) one(c context.Context, op, id string, a rpcArgs, out any) error {

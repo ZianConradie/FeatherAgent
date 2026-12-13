@@ -30,9 +30,18 @@ import (
 )
 
 type eventMsg struct{ event agent.Event }
-type clientEventMsg struct{ event client.Event }
+type clientEventMsg struct {
+	event        client.Event
+	subscription *client.Subscription
+}
+type clientReconnectMsg struct {
+	previous *client.Subscription
+	next     *client.Subscription
+}
 type clientInteractionMsg struct{ item client.Interaction }
-type clientStreamClosedMsg struct{}
+type clientStreamClosedMsg struct {
+	subscription *client.Subscription
+}
 type clientSteerMsg struct{ err error }
 type clientResultMsg struct {
 	session string
@@ -94,6 +103,9 @@ type Model struct {
 	executionSession           string
 	clientWorkingDir           string
 	attachment                 *client.Subscription
+	clientAttachmentCtx        context.Context
+	clientAttachmentCancel     context.CancelFunc
+	clientReconnecting         *client.Subscription
 	lastSequence               uint64
 	clientTurnStarted          bool
 	pendingClientInteraction   *client.Interaction
@@ -199,6 +211,12 @@ func NewClientModel(api client.API, sessionID string) (*Model, error) {
 
 // CloseClient detaches subscriptions without cancelling the gateway-owned turn.
 func (m *Model) CloseClient() {
+	if m.clientAttachmentCancel != nil {
+		m.clientAttachmentCancel()
+		m.clientAttachmentCancel = nil
+	}
+	m.clientAttachmentCtx = nil
+	m.clientReconnecting = nil
 	if m.attachment != nil {
 		m.attachment.Close()
 		m.attachment = nil
@@ -296,10 +314,14 @@ func (m *Model) attachClientSession() error {
 	if m.executionAPI == nil {
 		return nil
 	}
-	sub, err := m.executionAPI.Subscribe(context.Background(), m.executionSession, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	sub, err := m.executionAPI.Subscribe(ctx, m.executionSession, 0)
 	if err != nil {
+		cancel()
 		return err
 	}
+	m.clientAttachmentCtx = ctx
+	m.clientAttachmentCancel = cancel
 	m.attachment = sub
 	m.lastSequence = sub.Snapshot.Sequence
 	for _, replay := range sub.Replay {
@@ -331,8 +353,7 @@ func (m *Model) attachClientSession() error {
 	}
 	pending, err := m.executionAPI.PendingInteractions(context.Background(), m.executionSession)
 	if err != nil {
-		sub.Close()
-		m.attachment = nil
+		m.CloseClient()
 		return err
 	}
 	m.applyExecutionSnapshot(sub.Snapshot)
@@ -373,18 +394,18 @@ func (m *Model) activeFromGateway(_ uint64) bool { return false }
 
 func (m *Model) waitClientEvent() tea.Cmd {
 	sub := m.attachment
-	if sub == nil {
+	if sub == nil || m.clientReconnecting == sub {
 		return nil
 	}
 	return func() tea.Msg {
 		select {
 		case ev, ok := <-sub.Events:
 			if !ok {
-				return clientStreamClosedMsg{}
+				return clientStreamClosedMsg{subscription: sub}
 			}
-			return clientEventMsg{ev}
+			return clientEventMsg{event: ev, subscription: sub}
 		case <-sub.Done():
-			return clientStreamClosedMsg{}
+			return clientStreamClosedMsg{subscription: sub}
 		}
 	}
 }
@@ -428,8 +449,7 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 		return nil
 	}
 	if wrapped.Sequence != m.lastSequence+1 {
-		m.recoverClientSnapshot()
-		return nil
+		return m.reattachClient()
 	}
 	m.lastSequence = wrapped.Sequence
 	if wrapped.Queue != nil {
@@ -547,20 +567,6 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 	return nil
 }
 
-func (m *Model) recoverClientSnapshot() {
-	if m.attachment == nil {
-		return
-	}
-	old := m.attachment
-	sub, err := m.executionAPI.Subscribe(context.Background(), m.executionSession, m.lastSequence)
-	if err != nil {
-		m.status = "event recovery failed: " + err.Error()
-		return
-	}
-	m.attachment = sub
-	old.Close()
-	m.applyClientSnapshot(sub.Snapshot)
-}
 func (m *Model) applyExecutionSnapshot(snapshot client.Snapshot) {
 	m.clientTurnID = snapshot.ActiveTurnID
 	m.turnActive = snapshot.ExecutionState == gateway.ExecutionRunning || snapshot.ExecutionState == gateway.ExecutionCancelling
@@ -762,29 +768,46 @@ func (m *Model) refreshClientSnapshot() tea.Cmd {
 	}
 }
 func (m *Model) reattachClient() tea.Cmd {
-	if m.executionAPI == nil {
+	if m.executionAPI == nil ||
+		m.attachment == nil ||
+		m.clientAttachmentCtx == nil {
 		return nil
 	}
+
 	old := m.attachment
-	sub, err := m.executionAPI.Subscribe(context.Background(), m.executionSession, m.lastSequence)
-	if err != nil {
-		m.status = "event reconnect failed: " + err.Error()
+	if m.clientReconnecting == old {
 		return nil
 	}
-	m.attachment = sub
-	if old != nil {
-		old.Close()
-	}
-	if sub.RecoveryRequired {
-		m.applyClientSnapshot(sub.Snapshot)
-		return m.waitClientEvent()
-	}
-	for _, ev := range sub.Replay {
-		if cmd := m.consumeClientEvent(ev); cmd != nil {
-			return tea.Batch(cmd, m.waitClientEvent())
+
+	m.clientReconnecting = old
+	m.status = "reconnecting to gateway"
+
+	api := m.executionAPI
+	id := m.executionSession
+	ctx := m.clientAttachmentCtx
+
+	return func() tea.Msg {
+		for ctx.Err() == nil {
+			sub, err := api.Subscribe(ctx, id, 0)
+			if err == nil {
+				if ctx.Err() != nil {
+					sub.Close()
+					return nil
+				}
+				return clientReconnectMsg{
+					previous: old,
+					next:     sub,
+				}
+			}
+
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(500 * time.Millisecond):
+			}
 		}
+		return nil
 	}
-	return m.waitClientEvent()
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -933,6 +956,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.waitNestedClarification(msg.id)
 	case clientEventMsg:
+		if msg.subscription == nil || msg.subscription != m.attachment {
+			return m, nil
+		}
 		cmd := m.consumeClientEvent(msg.event)
 		return m, tea.Batch(cmd, m.waitClientEvent())
 	case clientInteractionMsg:
@@ -1057,7 +1083,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.applyClientSnapshot(msg.snapshot)
 		}
 		return m, nil
+	case clientReconnectMsg:
+		if msg.previous != m.attachment ||
+			msg.previous != m.clientReconnecting {
+			msg.next.Close()
+			return m, nil
+		}
+
+		m.attachment.Close()
+		m.attachment = msg.next
+		m.clientReconnecting = nil
+		m.applyClientSnapshot(msg.next.Snapshot)
+		return m, m.waitClientEvent()
+
 	case clientStreamClosedMsg:
+		if msg.subscription == nil || msg.subscription != m.attachment {
+			return m, nil
+		}
 		m.clientStreamEnded()
 		return m, m.reattachClient()
 	case eventMsg:
@@ -1481,7 +1523,11 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		m.overlay = "Commands: /new · /sessions · /model · /providers · /settings · /clear · /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /mcp · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
 	case text == "/new":
 		if m.executionAPI != nil {
+			previous := m.attachment
 			m.startNewClientSession()
+			if m.attachment != nil && m.attachment != previous {
+				return m.waitClientEvent()
+			}
 		} else {
 			m.startNewSession()
 		}

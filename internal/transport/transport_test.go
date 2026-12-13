@@ -8,6 +8,7 @@ import (
 	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/usage"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -145,30 +146,123 @@ func TestNetworkTurnStreamingMultipleClientsAndIsolation(t *testing.T) {
 	_ = g
 }
 func TestWebSocketSubscriptionRecoversAfterForcedDisconnect(t *testing.T) {
-	_, n, g, id, srv := fixture(t)
+	handler, original, g, id, _ := fixture(t)
+
+	type connKey struct{}
+	connections := make(chan net.Conn, 8)
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/events" {
+				connections <- r.Context().Value(connKey{}).(net.Conn)
+			}
+			handler.ServeHTTP(w, r)
+		},
+	))
+
+	server.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
+		return context.WithValue(ctx, connKey{}, conn)
+	}
+
+	server.Start()
+	defer server.Close()
+
+	n := NewNetworkClient(server.URL, original.Token)
+
+	waitClosed := func(sub *client.Subscription) {
+		t.Helper()
+		select {
+		case <-sub.Done():
+		case <-time.After(3 * time.Second):
+			t.Fatal("subscription did not terminate")
+		}
+	}
+
 	sub, err := n.Subscribe(context.Background(), id, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer sub.Close()
+
 	initial := sub.Snapshot.Sequence
-	// Close the isolated test server's existing WebSocket connections by taking the
-	// HTTP server offline, then bring the same handler/listener back on a new port.
-	srv.Close()
-	if _, err = g.Get(id); err != nil {
-		t.Fatalf("gateway runtime lost across client disconnect: %v", err)
+	conn := <-connections
+
+	// Interrupt the established connection, not the HTTP listener.
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
 	}
-	restarted := httptest.NewServer(srv.Config.Handler)
-	defer restarted.Close()
-	n.BaseURL = restarted.URL
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+
+	waitClosed(sub)
+
+	if _, err := g.Get(id); err != nil {
+		t.Fatalf("gateway runtime lost: %v", err)
+	}
+
+	// Modify gateway state while the client is disconnected.
+	if err := n.PauseQueue(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
 	recovered, err := n.Subscribe(ctx, id, initial)
 	if err != nil {
-		t.Fatalf("resubscribe: %v", err)
+		t.Fatal(err)
 	}
 	defer recovered.Close()
+
+	<-connections
+
 	if recovered.Snapshot.Session.ID != id {
-		t.Fatalf("recovery snapshot session %q", recovered.Snapshot.Session.ID)
+		t.Fatal("recovery attached to incorrect session")
+	}
+	if !recovered.Snapshot.Queue.Paused {
+		t.Fatal("recovery snapshot lost disconnected state changes")
+	}
+
+	if err := n.ResumeQueue(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.After(3 * time.Second)
+	received := false
+
+	for !received {
+		select {
+		case ev, ok := <-recovered.Events:
+			if !ok {
+				t.Fatal("recovered stream closed unexpectedly")
+			}
+			if ev.Sequence <= recovered.Snapshot.Sequence {
+				t.Fatal("duplicate or outdated live event")
+			}
+			if ev.Queue != nil && !ev.Queue.State.Paused {
+				received = true
+			}
+		case <-deadline:
+			t.Fatal("recovered subscription missed live state changes")
+		}
+	}
+
+	cancel()
+	waitClosed(recovered)
+
+	explicit, err := n.Subscribe(context.Background(), id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-connections
+
+	explicit.Close()
+	waitClosed(explicit)
+
+	// A detached subscription must never silently reconnect.
+	select {
+	case conn := <-connections:
+		conn.Close()
+		t.Fatal("closed subscription unexpectedly reconnected")
+	case <-time.After(250 * time.Millisecond):
 	}
 }
 
