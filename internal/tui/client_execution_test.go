@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -470,4 +471,69 @@ func TestClientSkillCommandsUseGatewayAdapter(t *testing.T) {
 	for range invoke.turn.Events {
 	}
 	<-invoke.turn.Result
+}
+
+func TestClientUsageLiveUpdatesPeersAndDeduplicates(t *testing.T) {
+	m, api, _, id := clientModelFixture(t)
+	peer, err := NewClientModel(api, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.CloseClient()
+	_ = m.handleInput("/usage")()
+	runtime, err := api.(*client.GatewayAdapter).Gateway.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 12
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := runtime.Usage.RecordCall(usage.Call{SessionID: id, Model: "parallel", Category: "btw", InputTokens: 10, OutputTokens: 2, Reported: true}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	records, err := api.Usage(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := m.lastSequence
+	wrapped := client.Event{SessionID: id, Sequence: seq + 1, Event: agent.Event{Type: agent.EventUsage}}
+	cmd := m.consumeClientEvent(wrapped)
+	if cmd == nil {
+		t.Fatal("usage event did not trigger query")
+	}
+	msg := cmd().(clientUsageRefreshMsg)
+	if msg.err != nil {
+		t.Fatal(msg.err)
+	}
+	_, _ = m.Update(msg)
+	// Replay of the exact event is ignored and cannot trigger duplicate accounting.
+	if m.consumeClientEvent(wrapped) != nil {
+		t.Fatal("duplicate usage event accepted")
+	}
+	got := 0
+	for _, r := range m.clientUsage {
+		if r.Category == "btw" {
+			got++
+		}
+	}
+	if got != len(records) {
+		t.Fatalf("records=%d received=%d", len(records), got)
+	}
+	// The other attachment receives the same authoritative records on its usage event.
+	pseq := peer.lastSequence
+	pcmd := peer.consumeClientEvent(client.Event{SessionID: id, Sequence: pseq + 1, Event: agent.Event{Type: agent.EventUsage}})
+	if pcmd == nil {
+		t.Fatal("peer did not refresh")
+	}
+	pmsg := pcmd().(clientUsageRefreshMsg)
+	_, _ = peer.Update(pmsg)
+	if len(peer.clientUsage) != len(records) {
+		t.Fatalf("peer records=%d want %d", len(peer.clientUsage), len(records))
+	}
 }

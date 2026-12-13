@@ -38,6 +38,10 @@ type clientQueueActionMsg struct {
 	action string
 	err    error
 }
+type clientUsageRefreshMsg struct {
+	records []client.Usage
+	err     error
+}
 type clientUsageMsg struct {
 	records []client.Usage
 	err     error
@@ -370,13 +374,13 @@ func (m *Model) startClientTurn(text string) tea.Cmd {
 	}
 }
 
-func (m *Model) consumeClientEvent(wrapped client.Event) {
+func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 	if wrapped.SessionID != m.executionSession || wrapped.Sequence <= m.lastSequence {
-		return
+		return nil
 	}
 	if wrapped.Sequence != m.lastSequence+1 {
 		m.recoverClientSnapshot()
-		return
+		return nil
 	}
 	m.lastSequence = wrapped.Sequence
 	if wrapped.Queue != nil {
@@ -390,6 +394,13 @@ func (m *Model) consumeClientEvent(wrapped client.Event) {
 		m.status = "cancelling"
 	}
 	ev := wrapped.Event
+	if ev.Type == agent.EventUsage && m.executionAPI != nil {
+		api, id := m.executionAPI, m.executionSession
+		return func() tea.Msg {
+			u, e := api.Usage(context.Background(), id)
+			return clientUsageRefreshMsg{records: u, err: e}
+		}
+	}
 	if ev.Type == "mcp.changed" && m.executionAPI != nil {
 		if statuses, err := m.executionAPI.MCPStatus(context.Background(), m.executionSession); err == nil {
 			m.overlay = mcpClientOverlay(statuses)
@@ -418,10 +429,10 @@ func (m *Model) consumeClientEvent(wrapped client.Event) {
 			}
 			m.showClientInteraction(item)
 		}
-		return
+		return nil
 	}
 	if ev.Type == agent.EventInteractionResolved {
-		return
+		return nil
 	}
 	m.handleEvent(ev)
 	if ev.Type == agent.EventCompleted || ev.Type == agent.EventCancelled || ev.Type == agent.EventFailed {
@@ -430,6 +441,7 @@ func (m *Model) consumeClientEvent(wrapped client.Event) {
 		m.clientTurnID = ""
 		m.turnCancel = nil
 	}
+	return nil
 }
 
 func (m *Model) recoverClientSnapshot() {
@@ -630,7 +642,9 @@ func (m *Model) reattachClient() tea.Cmd {
 		return m.waitClientEvent()
 	}
 	for _, ev := range sub.Replay {
-		m.consumeClientEvent(ev)
+		if cmd := m.consumeClientEvent(ev); cmd != nil {
+			return tea.Batch(cmd, m.waitClientEvent())
+		}
 	}
 	return m.waitClientEvent()
 }
@@ -781,10 +795,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.waitNestedClarification(msg.id)
 	case clientEventMsg:
-		m.consumeClientEvent(msg.event)
-		return m, m.waitClientEvent()
+		cmd := m.consumeClientEvent(msg.event)
+		return m, tea.Batch(cmd, m.waitClientEvent())
 	case clientInteractionMsg:
 		m.showClientInteraction(msg.item)
+		return m, nil
+	case clientUsageRefreshMsg:
+		if msg.err == nil {
+			m.clientUsage = msg.records
+			if m.usageLines != nil {
+				m.usageLines = strings.Split(clientUsageOverlay(msg.records, m.executionSession, m.clientContext), "\n")
+				m.renderUsageOverlay()
+			}
+		}
 		return m, nil
 	case clientUsageMsg:
 		if msg.err != nil {
