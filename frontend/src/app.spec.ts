@@ -46,6 +46,19 @@ describe('desktop conversation interactions',()=>{
   emit('desktop:event',{SessionID:'alpha',Event:{Type:'agent.message.delta',Text:'STALE'}});await tick();
   expect(screen.queryByText('STALE')).toBeNull();expect(screen.getByText('beta', {selector: '.session-title'})).toBeTruthy();
  });
+ it('renders disconnect, recovered snapshot and subsequent live events without duplication',async()=>{
+  const alpha=session('alpha');api.Sessions.mockResolvedValue([alpha]);api.OpenSession.mockResolvedValue({...state(alpha,[{Role:'assistant',Content:'before disconnect'}]),interactions:[{ID:'q',Kind:'clarification',Questions:[{Question:'Choose?',Options:['one']}]}]});
+  render(App);await screen.findByText('before disconnect');expect(screen.getByText('Choose?')).toBeTruthy();
+  emit('desktop:connection',{connected:false});await tick();expect(screen.getByText('Reconnecting…')).toBeTruthy();expect(screen.getByText('Connection recovering')).toBeTruthy();
+  emit('desktop:state',{...state(alpha,[{Role:'assistant',Content:'restored snapshot'}],'restored-turn'),interactions:[{ID:'q2',Kind:'clarification',Questions:[{Question:'Restored question?',Options:['yes']}]}]});await tick();expect(screen.getByText('Gateway connected')).toBeTruthy();expect(screen.getByText('Connected to local gateway')).toBeTruthy();expect(screen.getByText('restored snapshot')).toBeTruthy();expect(screen.getByText('Working')).toBeTruthy();expect(screen.getByText('Restored question?')).toBeTruthy();
+  emit('desktop:event',{SessionID:'alpha',Sequence:8,Event:{Type:'agent.message.delta',Text:' live'}});await tick();expect(screen.getByText('restored snapshot live')).toBeTruthy();emit('desktop:event',{SessionID:'alpha',Sequence:8,Event:{Type:'agent.message.delta',Text:' live'}});await tick();expect(screen.getAllByText('restored snapshot live')).toHaveLength(1);
+ });
+ it('switches sessions and restores active execution and pending interactions',async()=>{
+  const alpha=session('alpha'),beta=session('beta');api.Sessions.mockResolvedValue([alpha,beta]);api.OpenSession.mockImplementation(async(id:string)=>id==='alpha'?{...state(alpha,[{Role:'assistant',Content:'alpha restored'}],'turn-alpha'),sessions:[alpha,beta],interactions:[{ID:'alpha-question',Kind:'clarification',Questions:[{Question:'Alpha choice?',Options:['a']}]}]}:{...state(beta,[{Role:'assistant',Content:'beta restored'}]),sessions:[alpha,beta],interactions:[{ID:'beta-permission',Kind:'approval',Reason:'Allow beta action?'}]});
+  render(App);await screen.findByText('alpha restored');expect(screen.getByText('Working')).toBeTruthy();expect(screen.getByText('Alpha choice?')).toBeTruthy();
+  await fireEvent.click(screen.getByText('beta',{selector:'.session-title'}));await screen.findByText('beta restored');expect(screen.queryByText('alpha restored')).toBeNull();expect(screen.queryByText('Working')).toBeNull();expect(screen.getByText('Allow beta action?')).toBeTruthy();
+  await fireEvent.click(screen.getByText('alpha',{selector:'.session-title'}));await screen.findByText('alpha restored');expect(screen.getByText('Working')).toBeTruthy();expect(screen.getByText('Alpha choice?')).toBeTruthy();
+ });
  it('restores snapshots and ignores duplicate event sequence numbers',async()=>{
   api.Sessions.mockResolvedValue([session('alpha')]);api.OpenSession.mockResolvedValue(state(session('alpha'),[{Role:'assistant',Content:'restored'}]));
   render(App);expect(await screen.findByText('restored')).toBeTruthy();
