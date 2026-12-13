@@ -127,6 +127,13 @@ func (t *Tracker) replacePricingLocked(pricing map[string]Pricing) {
 	t.pricing = pricing
 }
 
+// RecordEvent imports a gateway-provided authoritative event without persistence.
+func (t *Tracker) RecordEvent(event Event) {
+	t.mu.Lock()
+	t.events = append(t.events, event)
+	t.mu.Unlock()
+}
+
 // RecordCall persists and aggregates one model call. Persistence failure does
 // not discard the in-memory record.
 func (t *Tracker) RecordCall(call Call) error {

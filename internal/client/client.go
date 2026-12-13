@@ -111,12 +111,15 @@ type Compaction struct {
 	Cancel func()
 }
 type Usage struct {
-	SessionID                                                string
-	Category                                                 string
-	InputTokens, OutputTokens, CachedTokens, ReasoningTokens int64
-	Model                                                    string
-	CostUSD                                                  *float64
-	At                                                       time.Time
+	SessionID                                                                 string
+	Category                                                                  string
+	InputTokens, OutputTokens, CachedTokens, ReasoningTokens                  int64
+	AgentID, Model, Type                                                      string
+	PromptTokens, ToolTokens, HistoryTokens, ToolResultTokens, OverheadTokens int64
+	CachedKnown, ReasoningKnown, Reported                                     bool
+	CostKnown                                                                 bool
+	CostUSD                                                                   *float64
+	At                                                                        time.Time
 }
 type Config = gateway.ConfigView
 type ConfigUpdate = gateway.ConfigUpdate
@@ -480,7 +483,7 @@ func (a *GatewayAdapter) Usage(c context.Context, id string) ([]Usage, error) {
 	}
 	out := make([]Usage, 0, len(es))
 	for _, x := range es {
-		out = append(out, Usage{SessionID: x.SessionID, Category: x.Category, InputTokens: int64(x.InputTokens), OutputTokens: int64(x.OutputTokens), CachedTokens: int64(x.CachedTokens), ReasoningTokens: int64(x.ReasoningTokens), Model: x.Model, CostUSD: x.CostUSD, At: x.At})
+		out = append(out, Usage{SessionID: x.SessionID, Category: x.Category, AgentID: x.AgentID, Type: x.Type, InputTokens: int64(x.InputTokens), OutputTokens: int64(x.OutputTokens), CachedTokens: int64(x.CachedTokens), ReasoningTokens: int64(x.ReasoningTokens), PromptTokens: int64(x.PromptTokens), ToolTokens: int64(x.ToolTokens), HistoryTokens: int64(x.HistoryTokens), ToolResultTokens: int64(x.ToolResultTokens), OverheadTokens: int64(x.OverheadTokens), CachedKnown: x.CachedKnown, ReasoningKnown: x.ReasoningKnown, Reported: x.Reported, CostKnown: x.CostUSD != nil, Model: x.Model, CostUSD: x.CostUSD, At: x.At})
 	}
 	return out, nil
 }

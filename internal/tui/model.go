@@ -38,6 +38,10 @@ type clientQueueActionMsg struct {
 	action string
 	err    error
 }
+type clientUsageMsg struct {
+	records []client.Usage
+	err     error
+}
 type clientRefreshMsg struct {
 	snapshot client.Snapshot
 	err      error
@@ -97,6 +101,8 @@ type Model struct {
 	// refreshes do not re-tokenize the whole conversation.
 	contextTokens      int
 	contextTokensValid bool
+	clientContext      gateway.ContextUsage
+	clientUsage        []client.Usage
 
 	status         string
 	overlay        string
@@ -461,6 +467,7 @@ func (m *Model) applyExecutionSnapshot(snapshot client.Snapshot) {
 
 func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
 	m.overlay = mcpClientOverlay(snapshot.MCP)
+	m.clientContext = snapshot.ContextUsage
 	if snapshot.Configuration != nil {
 		m.clientPermissionMode = snapshot.Configuration.SessionPermission
 	}
@@ -778,6 +785,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.waitClientEvent()
 	case clientInteractionMsg:
 		m.showClientInteraction(msg.item)
+		return m, nil
+	case clientUsageMsg:
+		if msg.err != nil {
+			m.status = "usage query failed: " + msg.err.Error()
+		} else {
+			m.clientUsage = msg.records
+			m.usageLines = strings.Split(clientUsageOverlay(msg.records, m.executionSession, m.clientContext), "\n")
+			m.renderUsageOverlay()
+		}
 		return m, nil
 	case clientMCPMsg:
 		if msg.err != nil {
@@ -1318,7 +1334,8 @@ func (m *Model) handleInput(text string) tea.Cmd {
 	case text == "/usage":
 		m.usageScroll = 0
 		if m.executionAPI != nil {
-			m.usageLines = []string{"Client-backed usage is available through the client API."}
+			api, id := m.executionAPI, m.executionSession
+			return func() tea.Msg { u, e := api.Usage(context.Background(), id); return clientUsageMsg{records: u, err: e} }
 		} else {
 			m.usageLines = strings.Split(usageOverlay(m.runtimeUsage(), m.sessionID(), m.contextTokenCount(), m.contextWindow()), "\n")
 		}

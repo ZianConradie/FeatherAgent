@@ -374,6 +374,35 @@ func TestClientPermissionChangePreservesGatewayEnforcement(t *testing.T) {
 	}
 }
 
+func TestClientUsageOverlayUsesGatewayAccountingAndContext(t *testing.T) {
+	m, api, _, id := clientModelFixture(t)
+	usageAPI := api.(*client.GatewayAdapter)
+	// Gateway usage is the sole source; category attribution survives the API projection.
+	runtime, err := usageAPI.Gateway.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.Usage.RecordCall(usage.Call{SessionID: id, Model: "test-model", Category: "btw", InputTokens: 120, OutputTokens: 30, CachedTokens: 12, ReasoningTokens: 5, Reported: true, CachedKnown: true, ReasoningKnown: true}); err != nil {
+		t.Fatal(err)
+	}
+	m.clientContext = gateway.ContextUsage{UsedTokens: 400, WindowTokens: 1000}
+	cmd := m.handleInput("/usage")
+	if cmd == nil {
+		t.Fatal("missing client usage query")
+	}
+	msg := cmd().(clientUsageMsg)
+	if msg.err != nil {
+		t.Fatal(msg.err)
+	}
+	_, _ = m.Update(msg)
+	body := strings.Join(m.usageLines, "\n")
+	for _, want := range []string{"context: 400 / 1.0k (40.0%)", "input 120", "output 30", "cached 12", "reasoning 5", "btw"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("usage missing %q: %s", want, body)
+		}
+	}
+}
+
 func TestClientMCPManagementUsesGatewayAndSnapshots(t *testing.T) {
 	m, api, _, id := clientModelFixture(t)
 	err := api.SetMCPEnabled(context.Background(), id, "missing", false)
