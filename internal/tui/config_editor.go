@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,7 +10,9 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/featheragent/featheragent/internal/client"
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/subagents"
 )
@@ -28,6 +31,8 @@ type formField struct {
 // overlay plumbing. Nothing is persisted until Save runs, so Esc discards all
 // edits. Values are validated by the save callback before any write.
 type overlayForm struct {
+	Scope     gateway.ConfigScope
+	Baseline  []string
 	Title     string
 	Help      string
 	Fields    []formField
@@ -355,7 +360,15 @@ func effectiveMaxPanes(value int) int {
 // openSettingsOverlay presents the editable application settings. Saving
 // validates every value first; only the permission mode is applied live.
 func (m *Model) openSettingsOverlay() {
+	scope := gateway.ConfigProject
 	cfg, err := config.Load(m.workingDir())
+	var view client.Config
+	if m.executionAPI != nil {
+		view, err = m.executionAPI.Config(context.Background(), m.executionSession, scope)
+		if err == nil {
+			cfg = settingsLayerConfig(view.Layer)
+		}
+	}
 	if err != nil {
 		m.overlay = "Settings: " + err.Error()
 		return
@@ -382,14 +395,47 @@ func (m *Model) openSettingsOverlay() {
 		{Label: "Subagent concurrency", Value: strconv.Itoa(cfg.SubagentConcurrency), Editable: true, Note: noteRestart},
 		{Label: "Maximum Panes", Value: strconv.Itoa(effectiveMaxPanes(cfg.MaxPanes)), Editable: true, Note: noteRestart},
 	}
+	scopeIndex := -1
+	if m.executionAPI != nil {
+		scopeIndex = len(fields)
+		fields = append(fields, formField{Label: "Scope: project", Value: "switch to global", Note: "Enter to reload selected layer", Run: func(f *overlayForm) error {
+			next := gateway.ConfigGlobal
+			if f.Scope == gateway.ConfigGlobal {
+				next = gateway.ConfigProject
+			}
+			v, e := m.executionAPI.Config(context.Background(), m.executionSession, next)
+			if e != nil {
+				return e
+			}
+			f.Scope = next
+			settingsLayerFields(f, v.Layer)
+			f.Baseline = settingsFieldValues(f)
+			f.Fields[scopeIndex].Label = "Scope: " + string(next)
+			f.Fields[scopeIndex].Value = "switch to " + map[gateway.ConfigScope]string{gateway.ConfigGlobal: "project", gateway.ConfigProject: "global"}[next]
+			f.Status = "unsaved edits discarded; loaded " + string(next) + " configuration"
+			return nil
+		}})
+	}
 	form := &overlayForm{
+		Scope:     scope,
 		Title:     "Settings",
 		Help:      "Changes marked immediate apply now; changes marked restart take effect after restarting FeatherAgent.",
 		Fields:    fields,
 		SaveLabel: "Save settings",
 	}
+	if m.executionAPI != nil {
+		settingsLayerFields(form, view.Layer)
+		form.Baseline = settingsFieldValues(form)
+	}
 	form.Save = func(form *overlayForm) (string, error) {
 		base, err := config.Load(m.workingDir())
+		if m.executionAPI != nil {
+			v, e := m.executionAPI.Config(context.Background(), m.executionSession, form.Scope)
+			if e != nil {
+				return "", e
+			}
+			base = settingsLayerConfig(v.Layer)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -449,7 +495,15 @@ func (m *Model) openSettingsOverlay() {
 		if err := updated.Validate(); err != nil {
 			return "", err
 		}
-		if err := config.SaveSettings(m.workingDir(), updated); err != nil {
+		if m.executionAPI != nil {
+			patch := settingsPatch(form, updated)
+			if emptySettingsPatch(patch) {
+				return "", errors.New("no settings changed")
+			}
+			if err := m.executionAPI.UpdateConfig(context.Background(), m.executionSession, client.ConfigUpdate{Scope: form.Scope, Patch: patch}); err != nil {
+				return "", err
+			}
+		} else if err := config.SaveSettings(m.workingDir(), updated); err != nil {
 			return "", err
 		}
 		m.panes.SetMax(maxPanes)
@@ -462,9 +516,98 @@ func (m *Model) openSettingsOverlay() {
 				return "", fmt.Errorf("settings saved; permission mode not applied: %w", err)
 			}
 		}
+		if m.executionAPI != nil {
+			if form.Fields[10].Value != form.Baseline[10] {
+				return "settings saved · permission mode updated immediately; restart required for other changed settings", nil
+			}
+			return "settings saved · restart required for changed settings", nil
+		}
 		return "settings saved · permission mode applies now; other changes after restart", nil
 	}
+	if m.executionAPI != nil {
+		form.Baseline = settingsFieldValues(form)
+	}
 	m.openForm(form)
+}
+
+func settingsLayerConfig(l gateway.ConfigLayerView) config.Config {
+	return config.Config{Context: l.Context, Budget: l.Budget, Web: l.Web, RTK: l.RTK, Permissions: l.Permissions, SubagentConcurrency: l.SubagentConcurrency, MaxPanes: l.MaxPanes}
+}
+func settingsFieldValues(f *overlayForm) []string {
+	v := make([]string, 13)
+	for i := range v {
+		v[i] = f.Fields[i].Value
+	}
+	return v
+}
+func settingsLayerFields(f *overlayForm, l gateway.ConfigLayerView) {
+	c := settingsLayerConfig(l)
+	values := []string{strconv.Itoa(c.Context.WindowTokens), strconv.FormatInt(c.Budget.MaxTokens, 10), strconv.FormatFloat(c.Budget.MaxCostUSD, 'g', -1, 64), c.Web.Provider, c.Web.Python, strconv.Itoa(c.Web.TimeoutSeconds), strconv.Itoa(c.Web.CacheSeconds), "auto", c.RTK.Path, strconv.Itoa(c.RTK.TimeoutSeconds), c.Permissions.Mode, strconv.Itoa(c.SubagentConcurrency), strconv.Itoa(effectiveMaxPanes(c.MaxPanes))}
+	if c.RTK.Enabled != nil {
+		if *c.RTK.Enabled {
+			values[7] = "on"
+		} else {
+			values[7] = "off"
+		}
+	}
+	for i, v := range values {
+		f.Fields[i].Value = v
+		if !l.Presence[settingsGroup(i)] {
+			f.Fields[i].Note = noteRestart + ", inherited"
+		} else {
+			f.Fields[i].Note = noteRestart + ", explicit"
+		}
+	}
+}
+func settingsGroup(i int) string {
+	switch i {
+	case 0:
+		return "context"
+	case 1, 2:
+		return "budget"
+	case 3, 4, 5, 6:
+		return "web"
+	case 7, 8, 9:
+		return "rtk"
+	case 10:
+		return "permissions"
+	case 11:
+		return "subagent_concurrency"
+	default:
+		return "max_panes"
+	}
+}
+func settingsPatch(f *overlayForm, c config.Config) config.ManagedPatch {
+	var p config.ManagedPatch
+	b := f.Baseline
+	if len(b) != 13 {
+		return p
+	}
+	if f.Fields[0].Value != b[0] {
+		p.Context = &c.Context
+	}
+	if f.Fields[1].Value != b[1] || f.Fields[2].Value != b[2] {
+		p.Budget = &c.Budget
+	}
+	if f.Fields[3].Value != b[3] || f.Fields[4].Value != b[4] || f.Fields[5].Value != b[5] || f.Fields[6].Value != b[6] {
+		p.Web = &c.Web
+	}
+	if f.Fields[7].Value != b[7] || f.Fields[8].Value != b[8] || f.Fields[9].Value != b[9] {
+		p.RTK = &c.RTK
+	}
+	if f.Fields[10].Value != b[10] {
+		p.Permissions = &c.Permissions
+	}
+	if f.Fields[11].Value != b[11] {
+		p.SubagentConcurrency = &c.SubagentConcurrency
+	}
+	if f.Fields[12].Value != b[12] {
+		p.MaxPanes = &c.MaxPanes
+	}
+	return p
+}
+func emptySettingsPatch(p config.ManagedPatch) bool {
+	return p.Context == nil && p.Budget == nil && p.Web == nil && p.RTK == nil && p.Permissions == nil && p.SubagentConcurrency == nil && p.MaxPanes == nil
 }
 
 func formInt(form *overlayForm, index int, name string) (int, error) {

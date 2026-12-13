@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,7 +10,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/client"
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/subagents"
@@ -360,3 +363,91 @@ context:
 		t.Fatal("active-turn removal deleted the provider")
 	}
 }
+
+func TestClientSettingsLayerScopeInheritanceAndNotifications(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "home"))
+	store := sessions.NewStore(filepath.Join(root, "sessions"))
+	g, err := gateway.New(gateway.Options{Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Shutdown()
+	workDir := filepath.Join(root, "project")
+	if err := os.MkdirAll(workDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := g.Create(context.Background(), workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := client.NewGatewayAdapter(g, store)
+	m, err := NewClientModel(api, runtime.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.CloseClient()
+	globalWindow := 10000
+	projectWindow := 20000
+	globalCost := float64(1.5)
+	if err = config.UpdateManaged(runtime.Session.WorkingDir, config.ScopeGlobal, config.ManagedPatch{Context: &config.Context{WindowTokens: globalWindow}, Budget: &config.Budget{MaxCostUSD: globalCost}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = config.UpdateManaged(runtime.Session.WorkingDir, config.ScopeProject, config.ManagedPatch{Context: &config.Context{WindowTokens: projectWindow}, RTK: &config.RTK{Enabled: boolPtr(false)}}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := NewClientModel(api, runtime.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.CloseClient()
+	m.openSettingsOverlay()
+	if m.form == nil || m.form.Fields[0].Value != "20000" || !strings.Contains(m.form.Fields[1].Note, "inherited") {
+		t.Fatalf("project form values=%+v", m.form)
+	}
+	selectFormRow(m, 13)
+	pressForm(m, formEnterKey)
+	if m.form.Scope != gateway.ConfigGlobal || m.form.Fields[0].Value != "10000" || m.form.Fields[7].Value != "auto" {
+		t.Fatalf("global layer not loaded: %+v", m.form)
+	}
+	setFormValue(m, 0, "12000")
+	selectFormRow(m, 13)
+	pressForm(m, formEnterKey) // switching discards pending global edit
+	setFormValue(m, 0, "22000")
+	selectFormRow(m, len(m.form.Fields))
+	pressForm(m, formEnterKey)
+	if m.form != nil {
+		t.Fatalf("save failed: %s", m.form.Status)
+	}
+	gv, err := api.Config(context.Background(), runtime.Session.ID, gateway.ConfigGlobal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pv, err := api.Config(context.Background(), runtime.Session.ID, gateway.ConfigProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gv.Layer.Context.WindowTokens != globalWindow || gv.Layer.Budget.MaxCostUSD != globalCost || pv.Layer.Context.WindowTokens != 22000 || pv.Layer.RTK.Enabled == nil || *pv.Layer.RTK.Enabled {
+		t.Fatalf("layer persistence global=%+v project=%+v", gv.Layer, pv.Layer)
+	}
+	if pv.Context.WindowTokens != 22000 {
+		t.Fatalf("effective project precedence not applied: %+v", pv.Context)
+	}
+	found := false
+	for i := 0; i < 8; i++ {
+		select {
+		case ev := <-other.attachment.Events:
+			if ev.Event.Type == "config.changed" {
+				found = true
+			}
+		default:
+		}
+	}
+	if !found {
+		t.Fatal("attached client missed configuration notification")
+	}
+	if !strings.Contains(m.status, "restart") {
+		t.Fatalf("restart notification=%q", m.status)
+	}
+}
+func boolPtr(v bool) *bool { return &v }
