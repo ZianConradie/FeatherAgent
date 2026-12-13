@@ -173,8 +173,8 @@ func (n *NetworkClient) newOp(id string) *remoteOp {
 	return r
 }
 func (n *NetworkClient) watchOperation(id string, r *remoteOp) {
-	defer r.once.Do(func() { close(r.events); close(r.result); n.mu.Lock(); delete(n.ops, id); n.mu.Unlock() })
 	cursor := uint64(0)
+	defer r.once.Do(func() { close(r.events); close(r.result); n.mu.Lock(); delete(n.ops, id); n.mu.Unlock() })
 	for tries := 0; tries < 1000000; tries++ {
 		conn, _, e := n.dialOperation(id, cursor)
 		if e != nil {
@@ -204,7 +204,9 @@ func (n *NetworkClient) watchOperation(id string, r *remoteOp) {
 				}
 			} else if v.ID == "operation_result" {
 				b, _ := json.Marshal(v.Result)
-				_ = json.Unmarshal(b, &r.result)
+				var result agent.Result
+				_ = json.Unmarshal(b, &result)
+				r.result <- result
 				_ = conn.Close()
 				return
 			}

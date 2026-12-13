@@ -4,15 +4,20 @@ import (
 	"bytes"
 	"context"
 	"os"
+
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/demo"
+	"github.com/featheragent/featheragent/internal/deployment"
 	"github.com/featheragent/featheragent/internal/runtimebuild"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/subagents"
+	"github.com/featheragent/featheragent/internal/transport"
 )
 
 type immediateProvider struct{}
@@ -204,12 +209,29 @@ func TestVersionCommand(t *testing.T) {
 	}
 }
 
-func TestServeLocalRejectsRemoteBind(t *testing.T) {
+func TestGatewayCommandUsage(t *testing.T) {
+	var out, errbuf bytes.Buffer
+	if err := run([]string{"gateway"}, &out, &errbuf); err == nil {
+		t.Fatal("expected usage error")
+	}
+}
+
+func TestLiveTUIRoutesNetworkClient(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("FEATHERAGENT_HOME", root)
-	t.Setenv("FEATHERAGENT_CONFIG_HOME", root+"/config")
-	var stdout bytes.Buffer
-	if err := run([]string{"--serve-local", "--listen", "0.0.0.0:0"}, &stdout, &stdout); err == nil || !strings.Contains(err.Error(), "loopback") {
-		t.Fatalf("expected loopback restriction, got %v", err)
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "config"))
+	built := filepath.Join(root, "featheragent-test")
+	cmd := exec.Command("go", "build", "-o", built, "./cmd/featheragent")
+	cmd.Dir = filepath.Join("..", "..")
+	if b, e := cmd.CombinedOutput(); e != nil {
+		t.Fatalf("build: %v %s", e, b)
+	}
+	m := &deployment.Manager{Dir: filepath.Join(root, "gateway"), Executable: built, StartTimeout: 10 * time.Second}
+	defer m.Stop(context.Background())
+	api, e := connectLocalGateway(m)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, ok := api.(*transport.NetworkClient); !ok {
+		t.Fatalf("api type %T", api)
 	}
 }

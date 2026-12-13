@@ -1,0 +1,388 @@
+// Package deployment manages an authenticated per-user local gateway process.
+package deployment
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/featheragent/featheragent/internal/config"
+)
+
+type Info struct {
+	PID      int       `json:"pid"`
+	URL      string    `json:"url"`
+	Token    string    `json:"token"`
+	Started  time.Time `json:"started"`
+	Protocol string    `json:"protocol"`
+}
+type Status struct {
+	Running bool
+	URL     string
+	Started time.Time
+	PID     int
+}
+type Manager struct {
+	Dir          string
+	Executable   string
+	StartTimeout time.Duration
+	HTTPClient   *http.Client
+	lock         sync.Mutex
+}
+
+func New() (*Manager, error) {
+	d, e := config.UserConfigDir()
+	if e != nil {
+		return nil, e
+	}
+	dir := filepath.Join(d, "featheragent", "gateway")
+	return &Manager{Dir: dir, StartTimeout: 15 * time.Second}, nil
+}
+func (m *Manager) paths() (string, string, string) {
+	return filepath.Join(m.Dir, "connection.json"), filepath.Join(m.Dir, "gateway.lock"), filepath.Join(m.Dir, "gateway.log")
+}
+func (m *Manager) ensure() error { return os.MkdirAll(m.Dir, 0700) }
+func (m *Manager) load() (Info, error) {
+	p, _, _ := m.paths()
+	st, se := os.Stat(p)
+	if se == nil {
+		if st.Mode().Perm()&0077 != 0 {
+			return Info{}, errors.New("gateway credential file permissions are too broad")
+		}
+		if runtime.GOOS != "windows" {
+			u, ue := user.Current()
+			if ue == nil {
+				if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != atoi(u.Uid) {
+					return Info{}, errors.New("gateway credentials belong to another user")
+				}
+			}
+		}
+	}
+	b, e := os.ReadFile(p)
+	if e != nil {
+		return Info{}, e
+	}
+	var i Info
+	if e = json.Unmarshal(b, &i); e != nil {
+		return Info{}, errors.New("gateway connection metadata invalid")
+	}
+	if i.PID < 1 || i.Token == "" || i.Protocol != "v1" || !loopbackURL(i.URL) {
+		return Info{}, errors.New("gateway connection metadata invalid")
+	}
+	return i, nil
+}
+func loopbackURL(v string) bool {
+	u, e := url.Parse(v)
+	return e == nil && u.Scheme == "http" && u.Hostname() != "" && net.ParseIP(u.Hostname()) != nil && net.ParseIP(u.Hostname()).IsLoopback()
+}
+func (m *Manager) httpClient() *http.Client {
+	if m.HTTPClient != nil {
+		return m.HTTPClient
+	}
+	return &http.Client{Timeout: 1200 * time.Millisecond}
+}
+func (m *Manager) probe(i Info) error {
+	req, e := http.NewRequest(http.MethodGet, i.URL+"/v1/events?version=v1&session=invalid", nil)
+	if e != nil {
+		return e
+	}
+	req.Header.Set("Authorization", "Bearer "+i.Token)
+	resp, e := m.httpClient().Do(req)
+	if e != nil {
+		return e
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return errors.New("gateway authentication rejected; use gateway restart")
+	}
+	if resp.StatusCode == http.StatusUpgradeRequired {
+		return errors.New("gateway protocol incompatible")
+	}
+	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusSwitchingProtocols {
+		return fmt.Errorf("gateway probe returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+func (m *Manager) Status() (Status, error) {
+	i, e := m.load()
+	if e != nil {
+		if errors.Is(e, os.ErrNotExist) {
+			return Status{}, nil
+		}
+		return Status{}, e
+	}
+	if !processMatches(i) {
+		p, _, _ := m.paths()
+		_ = os.Remove(p)
+		return Status{}, nil
+	}
+	if e = m.probe(i); e != nil {
+		return Status{}, nil
+	}
+	return Status{Running: true, URL: i.URL, Started: i.Started, PID: i.PID}, nil
+}
+func (m *Manager) Start(ctx context.Context) (Info, error) {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	if e := m.ensure(); e != nil {
+		return Info{}, e
+	}
+	if _, e := os.Stat(filepath.Join(os.TempDir(), "featheragent-gateway-"+strconv.Itoa(os.Getpid())+".identity")); e == nil {
+		return Info{}, errors.New("this process is already registered as a gateway")
+	}
+	unlock, err := m.acquireLock(ctx)
+	if err != nil {
+		return Info{}, err
+	}
+	defer unlock()
+	if i, e := m.load(); e == nil {
+		if m.probe(i) == nil {
+			return i, nil
+		}
+		_ = m.cleanStale(i)
+	}
+	exe := m.Executable
+	if exe == "" {
+		var e error
+		exe, e = os.Executable()
+		if e != nil {
+			return Info{}, e
+		}
+	}
+	tokenBytes := make([]byte, 32)
+	if _, e := rand.Read(tokenBytes); e != nil {
+		return Info{}, e
+	}
+	token := hex.EncodeToString(tokenBytes)
+	ln, e := net.Listen("tcp", "127.0.0.1:0")
+	if e != nil {
+		return Info{}, e
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	_, _, logPath := m.paths()
+	if st, err := os.Stat(logPath); err == nil && st.Size() > 2<<20 {
+		_ = os.Rename(logPath, logPath+".1")
+	}
+	lf, e := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if e != nil {
+		return Info{}, e
+	}
+	cmd := exec.Command(exe, "--gateway-internal", "--listen", addr, "--token", token)
+	cmd.Stdout = lf
+	cmd.Stderr = lf
+	cmd.SysProcAttr = detachedSysProcAttr()
+	if e = cmd.Start(); e != nil {
+		lf.Close()
+		return Info{}, e
+	}
+	_ = lf.Close()
+	identity := filepath.Join(os.TempDir(), "featheragent-gateway-"+strconv.Itoa(cmd.Process.Pid)+".identity")
+	if e = os.WriteFile(identity, []byte(token), 0600); e != nil {
+		_ = killProcess(cmd.Process.Pid)
+		return Info{}, e
+	}
+	go func() { _ = cmd.Wait(); _ = os.Remove(identity) }()
+	info := Info{PID: cmd.Process.Pid, URL: "http://" + addr, Token: token, Started: time.Now().UTC(), Protocol: "v1"}
+	deadline := time.Now().Add(m.StartTimeout)
+	for time.Now().Before(deadline) {
+		if e = m.write(info); e == nil && m.probe(info) == nil {
+			return info, nil
+		}
+		if !processMatches(info) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			if processMatches(info) {
+				_ = killProcess(info.PID)
+			}
+			return Info{}, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if processMatches(info) {
+		_ = killProcess(info.PID)
+	}
+	return Info{}, errors.New("local gateway did not become ready; inspect the private gateway log")
+}
+func (m *Manager) write(i Info) error {
+	if err := m.ensure(); err != nil {
+		return err
+	}
+	p, _, _ := m.paths()
+	b, e := json.Marshal(i)
+	if e != nil {
+		return e
+	}
+	tmp := p + ".tmp"
+	if e = os.WriteFile(tmp, b, 0600); e != nil {
+		return e
+	}
+	return os.Rename(tmp, p)
+}
+func (m *Manager) cleanStale(i Info) error {
+	if processMatches(i) {
+		_ = killProcess(i.PID)
+	}
+	p, _, _ := m.paths()
+	_ = os.Remove(p)
+	return nil
+}
+func (m *Manager) Stop(ctx context.Context) error {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	unlock, le := m.acquireLock(ctx)
+	if le != nil {
+		return le
+	}
+	defer unlock()
+	i, e := m.load()
+	if e != nil {
+		if errors.Is(e, os.ErrNotExist) {
+			return nil
+		}
+		return e
+	}
+	if !processMatches(i) {
+		p, _, _ := m.paths()
+		return os.Remove(p)
+	}
+	_ = killProcess(i.PID)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && processMatches(i) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if processMatches(i) {
+		return errors.New("gateway process did not stop")
+	}
+	p, _, _ := m.paths()
+	return os.Remove(p)
+}
+func (m *Manager) Restart(ctx context.Context) (Info, error) {
+	if e := m.Stop(ctx); e != nil {
+		return Info{}, e
+	}
+	return m.Start(ctx)
+}
+func (m *Manager) Connection() (Info, error) {
+	i, e := m.load()
+	if e != nil {
+		return Info{}, errors.New("gateway is not configured; start the local gateway")
+	}
+	if e = m.probe(i); e != nil {
+		return Info{}, errors.New("gateway connection is stale; restart the local gateway")
+	}
+	return i, nil
+}
+func processAlive(pid int) bool {
+	if pid < 1 {
+		return false
+	}
+	p, e := os.FindProcess(pid)
+	if e != nil {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return p.Signal(syscall.Signal(0)) == nil
+}
+func killProcess(pid int) error {
+	p, e := os.FindProcess(pid)
+	if e != nil {
+		return e
+	}
+	if runtime.GOOS == "windows" {
+		return p.Kill()
+	}
+	e = p.Signal(syscall.SIGTERM)
+	if e != nil {
+		return e
+	}
+	return nil
+}
+func detachedSysProcAttr() *syscall.SysProcAttr {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return &syscall.SysProcAttr{Setsid: true}
+}
+func GenerateInternalToken() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+func ServeInternal(args []string) error {
+	fs := flag.NewFlagSet("gateway-internal", flag.ContinueOnError)
+	addr := fs.String("listen", "127.0.0.1:8765", "")
+	token := fs.String("token", "", "")
+	if e := fs.Parse(args); e != nil {
+		return e
+	}
+	return runInternal(*addr, *token)
+}
+func runInternal(addr, token string) error { return serveRuntime(addr, token) }
+
+func urlParse(v string) (*url.URL, error) { return url.Parse(v) }
+
+func processMatches(i Info) bool {
+	if !processAlive(i.PID) {
+		return false
+	}
+	b, e := os.ReadFile(filepath.Join(os.TempDir(), "featheragent-gateway-"+strconv.Itoa(i.PID)+".identity"))
+	return e == nil && strings.TrimSpace(string(b)) == i.Token
+}
+
+func (m *Manager) acquireLock(ctx context.Context) (func(), error) {
+	_, path, _ := m.paths()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e == nil {
+			_, _ = fmt.Fprintf(f, "%d", os.Getpid())
+			_ = f.Close()
+			return func() { _ = os.Remove(path) }, nil
+		}
+		if !errors.Is(e, os.ErrExist) {
+			return nil, e
+		}
+		b, _ := os.ReadFile(path)
+		pid, _ := strconv.Atoi(string(b))
+		if pid > 0 && !processAlive(pid) {
+			_ = os.Remove(path)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("gateway lifecycle operation is already in progress")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+}
+
+func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
