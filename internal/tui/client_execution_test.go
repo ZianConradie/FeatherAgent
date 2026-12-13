@@ -374,10 +374,31 @@ func TestClientPermissionChangePreservesGatewayEnforcement(t *testing.T) {
 	}
 }
 
+func TestClientMCPManagementUsesGatewayAndSnapshots(t *testing.T) {
+	m, api, _, id := clientModelFixture(t)
+	err := api.SetMCPEnabled(context.Background(), id, "missing", false)
+	if err == nil {
+		t.Fatal("unknown integration unexpectedly accepted")
+	}
+	// The configured empty state is authoritative on initial attach and slash inspection.
+
+	cmd := m.handleInput("/mcp")
+	if cmd == nil {
+		t.Fatal("client MCP status did not use API")
+	}
+	msg := cmd()
+	status, ok := msg.(clientMCPMsg)
+	if !ok || status.err != nil {
+		t.Fatalf("status result %#v", msg)
+	}
+	_, _ = m.Update(msg)
+	if m.overlay != "No MCP integrations configured." {
+		t.Fatalf("overlay %q", m.overlay)
+	}
+}
+
 func TestClientSkillCommandsUseGatewayAdapter(t *testing.T) {
 	m, api, _, id := clientModelFixture(t)
-	dir := m.executionSession
-	_ = dir
 	runtime, err := api.(*client.GatewayAdapter).Gateway.Get(id)
 	if err != nil {
 		t.Fatal(err)

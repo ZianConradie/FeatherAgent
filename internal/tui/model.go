@@ -384,6 +384,11 @@ func (m *Model) consumeClientEvent(wrapped client.Event) {
 		m.status = "cancelling"
 	}
 	ev := wrapped.Event
+	if ev.Type == "mcp.changed" && m.executionAPI != nil {
+		if statuses, err := m.executionAPI.MCPStatus(context.Background(), m.executionSession); err == nil {
+			m.overlay = mcpClientOverlay(statuses)
+		}
+	}
 	if ev.Type == agent.EventConfigChanged && m.executionAPI != nil {
 		m.refreshClientPermissionMode()
 	}
@@ -455,6 +460,7 @@ func (m *Model) applyExecutionSnapshot(snapshot client.Snapshot) {
 }
 
 func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
+	m.overlay = mcpClientOverlay(snapshot.MCP)
 	if snapshot.Configuration != nil {
 		m.clientPermissionMode = snapshot.Configuration.SessionPermission
 	}
@@ -773,6 +779,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case clientInteractionMsg:
 		m.showClientInteraction(msg.item)
 		return m, nil
+	case clientMCPMsg:
+		if msg.err != nil {
+			m.status = msg.err.Error()
+		} else {
+			m.overlay = mcpClientOverlay(msg.statuses)
+		}
+		return m, nil
+	case clientMCPSetMsg:
+		if msg.err != nil {
+			m.status = msg.err.Error()
+			return m, nil
+		}
+		return m, m.clientMCPStatus()
 	case clientSkillMsg:
 		if msg.err != nil {
 			m.status = msg.err.Error()
@@ -1305,9 +1324,15 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		}
 		m.renderUsageOverlay()
 	case text == "/mcp":
+		if m.executionAPI != nil {
+			return m.clientMCPStatus()
+		}
 		m.overlay = mcpOverlay(m.runtime)
 	case strings.HasPrefix(text, "/mcp enable "):
 		name := strings.TrimSpace(strings.TrimPrefix(text, "/mcp enable "))
+		if m.executionAPI != nil {
+			return m.clientMCPSet(name, true)
+		}
 		if err := setMCPIntegration(m.runtime, name, true); err != nil {
 			m.status = err.Error()
 		} else {
@@ -1316,6 +1341,9 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		}
 	case strings.HasPrefix(text, "/mcp disable "):
 		name := strings.TrimSpace(strings.TrimPrefix(text, "/mcp disable "))
+		if m.executionAPI != nil {
+			return m.clientMCPSet(name, false)
+		}
 		if err := setMCPIntegration(m.runtime, name, false); err != nil {
 			m.status = err.Error()
 		} else {
