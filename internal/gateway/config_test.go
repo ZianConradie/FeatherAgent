@@ -19,6 +19,16 @@ func TestConfigSessionOverridesAndIsolation(t *testing.T) {
 	model := "session-model"
 	effort := "high"
 	mode := "plan"
+	sub, err := g.Subscribe(a.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	other, err := g.Subscribe(b.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
 	if e := g.UpdateConfig(context.Background(), a.Session.ID, ConfigUpdate{Scope: ConfigSession, SessionModel: &model, SessionEffort: &effort, SessionPermission: &mode}); e != nil {
 		t.Fatal(e)
 	}
@@ -32,6 +42,19 @@ func TestConfigSessionOverridesAndIsolation(t *testing.T) {
 	}
 	if av.SessionModel != model || av.SessionEffort != effort || av.SessionPermission != mode {
 		t.Fatalf("override not applied: %+v", av)
+	}
+	select {
+	case ev := <-sub.Events:
+		if ev.Event.Type != "config.changed" {
+			t.Fatalf("event type=%s", ev.Event.Type)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("session override update was not broadcast")
+	}
+	select {
+	case ev := <-other.Events:
+		t.Fatalf("session override leaked to other client: %+v", ev)
+	default:
 	}
 	if bv.SessionModel == model || bv.SessionPermission == mode {
 		t.Fatalf("session leaked: %+v", bv)
