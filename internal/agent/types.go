@@ -134,7 +134,18 @@ type Event struct {
 	Data              json.RawMessage
 	Messages          []Message
 	Usage             *Usage
+	UsageRecord       *UsageRecord
 	Err               error
+}
+
+type UsageRecord struct {
+	Category        string   `json:"category"`
+	Model           string   `json:"model,omitempty"`
+	InputTokens     int      `json:"input_tokens"`
+	OutputTokens    int      `json:"output_tokens"`
+	CachedTokens    int      `json:"cached_tokens"`
+	ReasoningTokens int      `json:"reasoning_tokens"`
+	CostUSD         *float64 `json:"cost_usd,omitempty"`
 }
 
 // PermissionRequest is the operation a tool is about to perform.

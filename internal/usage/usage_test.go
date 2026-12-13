@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -218,5 +219,41 @@ func TestBudgetTreatsUnknownCostAsApprovalNotZero(t *testing.T) {
 	}}
 	if err := budget.Check(context.Background()); err == nil || !asked {
 		t.Fatalf("unknown cost was treated as zero: err=%v asked=%v", err, asked)
+	}
+}
+
+func TestConcurrentBtwAccountingPersistsExactlyOnceAndAggregates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.jsonl")
+	tr, err := NewTracker(NewStore(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.SetSession("s")
+	tr.SetPricing(map[string]Pricing{"m": {InputPerMillion: 1, OutputPerMillion: 2, CachedPerMillion: .5, Known: true, HasCachedPrice: true}})
+	const n = 20
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = drain(t, &Provider{Inner: &reportProvider{steps: [][]agent.StreamEvent{{{Usage: &agent.Usage{InputTokens: 10, OutputTokens: 5, CachedTokens: 4, ReasoningTokens: 2, CachedKnown: true, ReasoningKnown: true}}, {Finish: true}}}}, Tracker: tr, Category: "btw"}, request())
+		}()
+	}
+	wg.Wait()
+	snap := tr.Snapshot(time.Now()).Session
+	if snap.Calls != n || snap.InputTokens != n*10 || snap.OutputTokens != n*5 || snap.CachedTokens != n*4 || snap.ReasoningTokens != n*2 {
+		t.Fatalf("aggregate=%+v", snap)
+	}
+	want := float64(n) * (6 + 4*.5 + 5*2) / 1e6
+	if !snap.CostKnown || snap.CostUSD != want {
+		t.Fatalf("cost=%v known=%v want=%v", snap.CostUSD, snap.CostKnown, want)
+	}
+	loaded, err := NewTracker(NewStore(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded.SetSession("s")
+	if got := loaded.Snapshot(time.Now()).Session; got.Calls != n {
+		t.Fatalf("reload=%+v", got)
 	}
 }

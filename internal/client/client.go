@@ -94,10 +94,12 @@ type Compaction struct {
 	Cancel func()
 }
 type Usage struct {
-	SessionID                 string
-	InputTokens, OutputTokens int64
-	Model                     string
-	At                        time.Time
+	SessionID                                                string
+	Category                                                 string
+	InputTokens, OutputTokens, CachedTokens, ReasoningTokens int64
+	Model                                                    string
+	CostUSD                                                  *float64
+	At                                                       time.Time
 }
 type Config = gateway.ConfigView
 type ConfigUpdate = gateway.ConfigUpdate
@@ -454,7 +456,7 @@ func (a *GatewayAdapter) Usage(c context.Context, id string) ([]Usage, error) {
 	}
 	out := make([]Usage, 0, len(es))
 	for _, x := range es {
-		out = append(out, Usage{SessionID: x.SessionID, InputTokens: int64(x.InputTokens), OutputTokens: int64(x.OutputTokens), Model: x.Model, At: x.At})
+		out = append(out, Usage{SessionID: x.SessionID, Category: x.Category, InputTokens: int64(x.InputTokens), OutputTokens: int64(x.OutputTokens), CachedTokens: int64(x.CachedTokens), ReasoningTokens: int64(x.ReasoningTokens), Model: x.Model, CostUSD: x.CostUSD, At: x.At})
 	}
 	return out, nil
 }

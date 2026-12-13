@@ -188,6 +188,12 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 	e := &entry{session: wrapped, steering: make(chan string, 32), queue: newPendingMessageQueue(), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...), pending: make(map[string]*pendingInteraction), interactionHistory: make(map[string]Interaction), subagentCancels: make(map[string]context.CancelFunc), providerHealth: make(map[string]ProviderHealth)}
 	e.redact = redactorForRuntimeConfig(meta.WorkingDir)
 	g.sessions[meta.ID] = e
+	tracker.SetOnRecord(func(record usage.Event) {
+		if record.SessionID != meta.ID {
+			return
+		}
+		e.publish("", agent.Event{Type: agent.EventUsage, UsageRecord: &agent.UsageRecord{Category: record.Category, Model: record.Model, InputTokens: record.InputTokens, OutputTokens: record.OutputTokens, CachedTokens: record.CachedTokens, ReasoningTokens: record.ReasoningTokens, CostUSD: record.CostUSD}}, g.replayLimit)
+	})
 	if subs != nil {
 		g.attachSubagents(e, subs)
 	}

@@ -72,11 +72,12 @@ type Snapshot struct {
 
 // Tracker owns in-memory usage plus the local append-only log.
 type Tracker struct {
-	mu      sync.Mutex
-	store   *Store
-	session string
-	events  []Event
-	pricing map[string]Pricing
+	mu       sync.Mutex
+	store    *Store
+	session  string
+	events   []Event
+	pricing  map[string]Pricing
+	onRecord func(Event)
 }
 
 // NewTracker loads previous usage from store. A nil store keeps memory only.
@@ -88,6 +89,12 @@ func NewTracker(store *Store) (*Tracker, error) {
 	}
 	tracker.events = events
 	return tracker, nil
+}
+
+func (t *Tracker) SetOnRecord(callback func(Event)) {
+	t.mu.Lock()
+	t.onRecord = callback
+	t.mu.Unlock()
 }
 
 func (t *Tracker) SetSession(id string) {
@@ -152,11 +159,23 @@ func (t *Tracker) RecordCall(call Call) error {
 			event.CostUSD = &cost
 		}
 	}
-	t.events = append(t.events, event)
 	store := t.store
-	t.mu.Unlock()
 	if store != nil {
-		return store.Append(event)
+		if err := store.Append(event); err != nil {
+			t.events = append(t.events, event)
+			callback := t.onRecord
+			t.mu.Unlock()
+			if callback != nil {
+				callback(event)
+			}
+			return err
+		}
+	}
+	t.events = append(t.events, event)
+	callback := t.onRecord
+	t.mu.Unlock()
+	if callback != nil {
+		callback(event)
 	}
 	return nil
 }

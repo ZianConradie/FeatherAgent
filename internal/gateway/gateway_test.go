@@ -260,7 +260,7 @@ func TestMultipleSubscribersReceiveSameOrderedEvents(t *testing.T) {
 		t.Fatalf("subscriber event counts %d and %d", len(aa), len(bb))
 	}
 	for i := range aa {
-		if aa[i].Sequence != bb[i].Sequence || aa[i].Sequence != uint64(i+1) || aa[i].SessionID != s.Session.ID || aa[i].TurnID == "" {
+		if aa[i].Sequence != bb[i].Sequence || aa[i].Sequence != uint64(i+1) || aa[i].SessionID != s.Session.ID || (aa[i].TurnID == "" && aa[i].Event.Type != agent.EventUsage) {
 			t.Fatalf("event mismatch at %d: %#v %#v", i, aa[i], bb[i])
 		}
 	}
@@ -2102,5 +2102,47 @@ func TestMCPStatusCredentialRedaction(t *testing.T) {
 	}
 	if strings.Contains(statuses[0].Description, secret) || strings.Contains(statuses[0].LastError, secret) {
 		t.Fatalf("credential leaked in status: %+v", statuses[0])
+	}
+}
+
+func TestTrackerUsageUpdatesReachOnlyOwningSession(t *testing.T) {
+	g, dir := testGateway(t)
+	a, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sa, err := g.Subscribe(a.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sa.Close()
+	sb, err := g.Subscribe(b.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sb.Close()
+	if err := a.Usage.RecordCall(usage.Call{SessionID: a.Session.ID, Category: "btw", Model: "m", InputTokens: 11, OutputTokens: 7, CachedTokens: 3, ReasoningTokens: 2, Reported: true}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-sa.Events:
+		if got.Event.Type != agent.EventUsage || got.Event.UsageRecord == nil || got.Event.UsageRecord.Category != "btw" || got.Event.UsageRecord.InputTokens != 11 || got.Event.UsageRecord.CachedTokens != 3 || got.Sequence != 1 {
+			t.Fatalf("usage event: %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("usage event not published")
+	}
+	select {
+	case got := <-sb.Events:
+		t.Fatalf("usage leaked to other session: %+v", got)
+	default:
+	}
+	records, err := g.Usage(a.Session.ID)
+	if err != nil || len(records) != 1 || records[0].Category != "btw" {
+		t.Fatalf("usage records=%+v err=%v", records, err)
 	}
 }
