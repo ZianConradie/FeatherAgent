@@ -144,6 +144,34 @@ func TestNetworkTurnStreamingMultipleClientsAndIsolation(t *testing.T) {
 	}
 	_ = g
 }
+func TestWebSocketSubscriptionRecoversAfterForcedDisconnect(t *testing.T) {
+	_, n, g, id, srv := fixture(t)
+	sub, err := n.Subscribe(context.Background(), id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := sub.Snapshot.Sequence
+	// Close the isolated test server's existing WebSocket connections by taking the
+	// HTTP server offline, then bring the same handler/listener back on a new port.
+	srv.Close()
+	if _, err = g.Get(id); err != nil {
+		t.Fatalf("gateway runtime lost across client disconnect: %v", err)
+	}
+	restarted := httptest.NewServer(srv.Config.Handler)
+	defer restarted.Close()
+	n.BaseURL = restarted.URL
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	recovered, err := n.Subscribe(ctx, id, initial)
+	if err != nil {
+		t.Fatalf("resubscribe: %v", err)
+	}
+	defer recovered.Close()
+	if recovered.Snapshot.Session.ID != id {
+		t.Fatalf("recovery snapshot session %q", recovered.Snapshot.Session.ID)
+	}
+}
+
 func TestNetworkReconnectSnapshotReplayAndCleanup(t *testing.T) {
 	_, n, g, id, _ := fixture(t)
 	first, e := n.Subscribe(context.Background(), id, 0)

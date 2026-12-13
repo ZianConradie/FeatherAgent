@@ -129,11 +129,18 @@ func (b *Backend) OpenSession(id string) (ViewState, error) {
 	return state, nil
 }
 func (b *Backend) markDisconnected(err error) {
-	b.mu.Lock()
-	b.active = ""
-	b.mu.Unlock()
 	b.emit("desktop:connection", map[string]any{"connected": false})
-	b.emit("desktop:error", err.Error())
+	b.emit("desktop:error", connectionMessage(err))
+}
+
+func connectionMessage(err error) string {
+	if err == nil {
+		return "Gateway connection failed."
+	}
+	if errors.Is(err, transport.ErrProtocolVersion) {
+		return "Gateway protocol is incompatible. Update FeatherAgent or reconnect to a v1 gateway."
+	}
+	return "Could not connect to the gateway: " + err.Error() + ". Check that it is running and that the saved connection settings are current; use featheragent gateway status for details."
 }
 func mustSessions(a client.API) []client.Session { s, _ := a.List(context.Background()); return s }
 func (b *Backend) pump(ctx context.Context, id string, s *client.Subscription) {
@@ -170,6 +177,16 @@ func (b *Backend) recover(id string) {
 		sub, e := b.api.Subscribe(ctx, id, 0)
 		cancel()
 		if e == nil {
+			h, historyErr := b.api.History(context.Background(), id)
+			if historyErr != nil {
+				sub.Close()
+				continue
+			}
+			in, interactionErr := b.api.PendingInteractions(context.Background(), id)
+			if interactionErr != nil {
+				sub.Close()
+				continue
+			}
 			b.mu.Lock()
 			if b.active != id {
 				b.mu.Unlock()
@@ -182,9 +199,12 @@ func (b *Backend) recover(id string) {
 			if old != nil {
 				old.Close()
 			}
-			h, _ := b.api.History(context.Background(), id)
-			in, _ := b.api.PendingInteractions(context.Background(), id)
-			state := ViewState{Connected: true, Session: client.Session{ID: id}, Snapshot: sub.Snapshot, History: h, Interactions: in, Sessions: mustSessions(b.api)}
+			session, sessionErr := b.api.Resume(context.Background(), id)
+			if sessionErr != nil {
+				sub.Close()
+				continue
+			}
+			state := ViewState{Connected: true, Session: session, Snapshot: sub.Snapshot, History: h, Interactions: in, Sessions: mustSessions(b.api)}
 			b.emit("desktop:state", state)
 			b.emit("desktop:connection", map[string]any{"connected": true})
 			ctx2, cancel2 := context.WithCancel(context.Background())
