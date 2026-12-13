@@ -406,6 +406,10 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 		m.status = "cancelling"
 	}
 	ev := wrapped.Event
+	if ev.Type == agent.EventSubagent && m.executionAPI != nil {
+		m.handleClientSubagentEvent(wrapped)
+		return nil
+	}
 	if strings.Contains(wrapped.TurnID, "compact-") && (ev.Type == agent.EventStarted || ev.Type == agent.EventCompleted || ev.Type == agent.EventCancelled || ev.Type == agent.EventFailed) {
 		if ev.Type == agent.EventStarted {
 			m.turnActive = true
@@ -528,6 +532,7 @@ func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
 	if snapshot.Todo != nil {
 		m.renderTodo(*snapshot.Todo)
 	}
+	m.renderClientSubagents(snapshot.Subagents)
 	if snapshot.Configuration != nil {
 		m.clientPermissionMode = snapshot.Configuration.SessionPermission
 	}
@@ -847,6 +852,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmd, m.waitClientEvent())
 	case clientInteractionMsg:
 		m.showClientInteraction(msg.item)
+		return m, nil
+	case clientSubagentsMsg:
+		if msg.err != nil {
+			m.status = msg.err.Error()
+		} else {
+			m.renderClientSubagents(msg.items)
+		}
+		return m, nil
+	case clientSubagentActionMsg:
+		if msg.err != nil {
+			m.status = msg.err.Error()
+		} else {
+			return m, m.refreshClientSubagents()
+		}
 		return m, nil
 	case clientUsageRefreshMsg:
 		if msg.err == nil {
@@ -1405,6 +1424,23 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		m.handlePermissions(strings.TrimSpace(strings.TrimPrefix(text, "/permissions")))
 	case text == "/quit":
 		return tea.Quit
+	case strings.HasPrefix(text, "/subagent message ") && m.executionAPI != nil:
+		parts := strings.SplitN(strings.TrimPrefix(text, "/subagent message "), " ", 2)
+		if len(parts) < 2 {
+			m.status = "usage: /subagent message <id> <text>"
+		} else {
+			return m.clientSubagentAction(parts[0], "message", parts[1])
+		}
+	case strings.HasPrefix(text, "/subagent steer ") && m.executionAPI != nil:
+		parts := strings.SplitN(strings.TrimPrefix(text, "/subagent steer "), " ", 2)
+		if len(parts) < 2 {
+			m.status = "usage: /subagent steer <id> <text>"
+		} else {
+			return m.clientSubagentAction(parts[0], "steer", parts[1])
+		}
+	case strings.HasPrefix(text, "/subagent cancel ") && m.executionAPI != nil:
+		id := strings.TrimSpace(strings.TrimPrefix(text, "/subagent cancel "))
+		return m.clientSubagentAction(id, "cancel", "")
 	case text == "/cancel":
 		if m.executionAPI != nil {
 			m.status = "cancelling"

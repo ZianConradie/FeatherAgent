@@ -887,7 +887,7 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 				}
 			}
 			if !found {
-				snapshot.Subagents = append(snapshot.Subagents, SubagentView{ID: info.ID, SessionID: info.SessionID, Profile: info.Profile, Task: info.Task, Status: info.Status, History: info.History, Reasoning: info.Reasoning, Result: info.Result})
+				snapshot.Subagents = append(snapshot.Subagents, SubagentView{ID: info.ID, SessionID: info.SessionID, Profile: info.Profile, Task: info.Task, Status: info.Status, History: info.History, Reasoning: info.Reasoning, Result: info.Result, Usage: info.Usage})
 			}
 		}
 	}
@@ -901,7 +901,7 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 	}
 	if manager, ok := e.session.Subagents.(*subagents.Manager); !ok || manager == nil {
 		for _, info := range g.persistedSubagents(e) {
-			snapshot.Subagents = append(snapshot.Subagents, SubagentView{ID: info.ID, SessionID: info.SessionID, Profile: info.Profile, Task: info.Task, Status: info.Status, History: info.History, Reasoning: info.Reasoning, Result: info.Result})
+			snapshot.Subagents = append(snapshot.Subagents, SubagentView{ID: info.ID, SessionID: info.SessionID, Profile: info.Profile, Task: info.Task, Status: info.Status, History: info.History, Reasoning: info.Reasoning, Result: info.Result, Usage: info.Usage})
 		}
 	}
 	for _, p := range e.pending {

@@ -9,6 +9,7 @@ import (
 	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tools"
+	"github.com/featheragent/featheragent/internal/usage"
 	"time"
 )
 
@@ -71,7 +72,7 @@ type SubagentView struct {
 	History   []agent.Event  `json:"history,omitempty"`
 	Reasoning []agent.Event  `json:"reasoning,omitempty"`
 	Result    string         `json:"result,omitempty"`
-	Usage     any            `json:"usage,omitempty"`
+	Usage     *usage.Totals  `json:"usage,omitempty"`
 }
 type ContextUsage = agent.ContextUsage
 type ExecutionState string

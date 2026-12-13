@@ -90,7 +90,10 @@ func (m *Model) handleSubagentEvent(event subagents.Event) tea.Cmd {
 }
 
 func (m *Model) attachSubagent(id, profileName, task string) tea.Cmd {
-	if m.subagents == nil || id == "" {
+	if m.executionAPI != nil {
+		return m.attachClientSubagent(id)
+	}
+	if id == "" {
 		return nil
 	}
 	if _, exists := m.nested[id]; exists {
@@ -129,6 +132,9 @@ func (m *Model) attachSubagent(id, profileName, task string) tea.Cmd {
 // syncSubagents attaches workers whose spawn event was missed and finalizes
 // panes whose completion event was dropped by a full event channel.
 func (m *Model) syncSubagents() []tea.Cmd {
+	if m.executionAPI != nil {
+		return nil
+	}
 	if m.subagents == nil || m.attached != nil {
 		return nil
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tools"
+	"github.com/featheragent/featheragent/internal/tui/layout"
 	"github.com/featheragent/featheragent/internal/usage"
 )
 
@@ -638,5 +639,35 @@ func TestClientTodoSnapshotAndReplaySynchronizeWithoutDuplicates(t *testing.T) {
 	defer peer.CloseClient()
 	if peer.panes.Panes[todoPaneID] == nil {
 		t.Fatal("attachment failed to restore todo panel")
+	}
+}
+
+func TestClientSubagentPanelsRestoreAndControlsUseAPI(t *testing.T) {
+	m, api, _, id := clientModelFixture(t)
+	items, err := api.ListSubagents(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("unexpected workers %v", items)
+	}
+	state := client.Subagent{ID: "worker-1", SessionID: id, Profile: "review", Task: "inspect implementation", Status: gateway.SubagentStatus("running"), History: []agent.Event{{Type: agent.EventTextDelta, Text: "halfway"}}}
+	m.renderClientSubagents([]client.Subagent{state})
+	pane := m.panes.Panes[layout.ID("subagent-worker-1")]
+	if pane == nil || !strings.Contains(pane.Content, "inspect implementation") || !strings.Contains(pane.Content, "halfway") {
+		t.Fatalf("panel %+v", pane)
+	}
+	m.renderClientSubagents([]client.Subagent{state})
+	count := 0
+	for id := range m.panes.Panes {
+		if strings.Contains(string(id), "worker-1") {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("duplicate panels %d", count)
+	}
+	if cmd := m.clientSubagentAction("worker-1", "cancel", ""); cmd == nil {
+		t.Fatal("client cancellation not routed")
 	}
 }
