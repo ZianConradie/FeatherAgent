@@ -88,3 +88,36 @@ func TestManagerDuplicateLoadIsRejected(t *testing.T) {
 	}
 	m.EndTurn()
 }
+
+func TestManagerLiveEnabledStateControlsLoading(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		initial, changed bool
+		wantErr          bool
+	}{
+		{"disable enabled", true, false, true}, {"enable disabled", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session, done := newMockClientSession(t)
+			defer done()
+			reg, _ := agent.NewRegistry()
+			def := config.Integration{Description: "mock", Transport: "http", URL: "https://mock.invalid", Enabled: &tc.initial}
+			calls := 0
+			m := NewManager(map[string]config.Integration{"mock": def}, reg, ManagerOptions{Registry: reg, Connect: func(context.Context, config.Integration) (*sdk.ClientSession, error) { calls++; return session, nil }})
+			if err := m.SetEnabled("mock", tc.changed); err != nil {
+				t.Fatal(err)
+			}
+			_, err := m.Load(context.Background(), "mock")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Load error=%v wantErr=%v", err, tc.wantErr)
+			}
+			if tc.wantErr && calls != 0 {
+				t.Fatalf("disabled integration connected %d times", calls)
+			}
+			if !tc.wantErr && !reg.HasDynamic("mcp__mock__echo") {
+				t.Fatal("enabled integration did not register tool")
+			}
+			m.EndTurn()
+		})
+	}
+}

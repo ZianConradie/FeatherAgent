@@ -1906,3 +1906,26 @@ func TestProviderHealthRedactsObservedError(t *testing.T) {
 		t.Fatalf("unsafe provider error: %q", health.LastError)
 	}
 }
+
+func TestMCPControlRejectsBusySession(t *testing.T) {
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := g.lockSession(s.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.active = &turn{id: "busy", done: make(chan struct{})}
+	e.mu.Unlock()
+	if err := g.SetMCPEnabled(s.Session.ID, "missing", false); !errors.Is(err, ErrBusy) {
+		t.Fatalf("SetMCPEnabled error=%v want ErrBusy", err)
+	}
+	e, err = g.lockSession(s.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.active = nil
+	e.mu.Unlock()
+}
