@@ -8,6 +8,7 @@ import (
 	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/transport"
 	"github.com/featheragent/featheragent/internal/tui"
 	"github.com/featheragent/featheragent/internal/usage"
@@ -165,6 +166,204 @@ func TestDesktopAndTUIAttachToSameGatewaySession(t *testing.T) {
 			t.Fatal("attached TUI network client missed gateway event")
 		}
 	}
+}
+
+type clarificationProvider struct{}
+
+func (clarificationProvider) Stream(_ context.Context, r agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	out := make(chan agent.StreamEvent, 2)
+	errs := make(chan error)
+	sawAnswer := false
+	for _, m := range r.Messages {
+		if m.Role == "tool" && strings.Contains(m.Content, "answers:") {
+			sawAnswer = true
+		}
+	}
+	if sawAnswer {
+		out <- agent.StreamEvent{TextDelta: "clarification complete"}
+		out <- agent.StreamEvent{Finish: true}
+	} else {
+		call := agent.ToolCall{ID: "ask1", Name: "ask_user", Arguments: json.RawMessage(`{"questions":[{"question":"Choose","choices":["yes","no"]}]}`)}
+		out <- agent.StreamEvent{ToolCall: &call}
+		out <- agent.StreamEvent{Finish: true}
+	}
+	close(out)
+	close(errs)
+	return out, errs
+}
+
+type desktopApprovalTool struct{}
+
+func (desktopApprovalTool) Spec() agent.ToolSpec {
+	return agent.ToolSpec{Name: "desktop_approve", Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+func (desktopApprovalTool) Execute(context.Context, json.RawMessage) (string, error) {
+	return "approval complete", nil
+}
+
+type approvalProvider struct{}
+
+func (approvalProvider) Stream(_ context.Context, r agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	out := make(chan agent.StreamEvent, 2)
+	errs := make(chan error)
+	done := false
+	for _, m := range r.Messages {
+		if m.Role == "tool" {
+			done = true
+		}
+	}
+	if done {
+		out <- agent.StreamEvent{TextDelta: "approval complete"}
+		out <- agent.StreamEvent{Finish: true}
+	} else {
+		call := agent.ToolCall{ID: "approve1", Name: "desktop_approve", Arguments: json.RawMessage(`{}`)}
+		out <- agent.StreamEvent{ToolCall: &call}
+		out <- agent.StreamEvent{Finish: true}
+	}
+	close(out)
+	close(errs)
+	return out, errs
+}
+
+func waitPending(t *testing.T, b *Backend, id string) []client.Interaction {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		xs, e := b.api.PendingInteractions(ctx, id)
+		if e == nil && len(xs) > 0 {
+			return xs
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("pending interaction not published")
+		case <-tick.C:
+		}
+	}
+}
+func waitHistoryText(t *testing.T, b *Backend, id, want string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		h, e := b.api.History(ctx, id)
+		if e == nil {
+			for _, x := range h {
+				if strings.Contains(x.Content, want) {
+					return
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("result %q not persisted", want)
+		case <-tick.C:
+		}
+	}
+}
+func waitPendingGone(t *testing.T, b *Backend, id, interactionID string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		xs, e := b.api.PendingInteractions(ctx, id)
+		found := false
+		if e == nil {
+			for _, x := range xs {
+				if x.ID == interactionID {
+					found = true
+				}
+			}
+		}
+		if e == nil && !found {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("interaction remained pending")
+		case <-tick.C:
+		}
+	}
+}
+func TestNetworkClarificationAndPermissionContinueThroughDesktop(t *testing.T) {
+	b, gw, done := setupBackend(t)
+	defer done()
+	clar, err := b.NewSession(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, _ := gw.Get(clar.ID)
+	rt.Agent.Provider = clarificationProvider{}
+	rt.Agent.Registry, err = agent.NewRegistry(&tools.AskUserTool{Broker: rt.Clarifications})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Send("ask"); err != nil {
+		t.Fatal(err)
+	}
+	pending := waitPending(t, b, clar.ID)
+	if string(pending[0].Kind) != string(gateway.InteractionClarification) {
+		t.Fatalf("kind %s", pending[0].Kind)
+	}
+	other, err := b.api.Create(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.OpenSession(other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Respond(pending[0].ID, []string{"yes"}); err == nil {
+		t.Fatal("stale interaction was accepted in different session")
+	}
+	if _, err = b.OpenSession(clar.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Respond(pending[0].ID, []string{"yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Respond(pending[0].ID, []string{"yes"}); err == nil {
+		t.Fatal("duplicate response accepted")
+	}
+	waitHistoryText(t, b, clar.ID, "clarification complete")
+	perm, err := b.api.Create(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.OpenSession(perm.ID); err != nil {
+		t.Fatal(err)
+	}
+	prt, _ := gw.Get(perm.ID)
+	provider := &approvalProvider{}
+	prt.Agent.Provider = provider
+	pm := permissions.New(permissions.ModeManual)
+	pm.SetPrompter(pm.Broker())
+	pm.Broker().SetPendingHandler(func(a *permissions.Approval) { _ = a })
+	prt.Agent.Authorizer = pm
+	prt.Agent.Registry, err = agent.NewRegistry(desktopApprovalTool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Send("approve"); err != nil {
+		t.Fatal(err)
+	}
+	approval := waitPending(t, b, perm.ID)
+	if string(approval[0].Kind) != string(gateway.InteractionApproval) {
+		t.Fatalf("kind %s", approval[0].Kind)
+	}
+	if err = b.Respond(approval[0].ID, []string{"true"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Respond(approval[0].ID, []string{"true"}); err == nil {
+		t.Fatal("duplicate approval response accepted")
+	}
+	waitHistoryText(t, b, perm.ID, "approval complete")
+	waitPendingGone(t, b, perm.ID, approval[0].ID)
 }
 
 func TestBackendDetachesWithoutCancellingTurn(t *testing.T) {
