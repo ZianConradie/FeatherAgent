@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/usage"
 )
 
@@ -582,4 +584,59 @@ type testClientCompactor struct{ result agent.CompactionResult }
 
 func (c *testClientCompactor) Compact(context.Context, agent.CompactionRequest) (agent.CompactionResult, error) {
 	return c.result, nil
+}
+
+func TestClientTodoSnapshotAndReplaySynchronizeWithoutDuplicates(t *testing.T) {
+	m, api, g, id := clientModelFixture(t)
+	rt, err := g.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	todo, err := tools.NewTodoToolFor(rt.Session.WorkingDir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := agent.NewRegistry(todo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Agent.Registry = reg
+	state := tools.TodoState{Revision: 2, Items: []tools.TodoItem{{ID: "a", Content: "done task", Status: tools.TodoCompleted}, {ID: "b", Content: "active task", Status: tools.TodoInProgress}, {ID: "c", Content: "pending task", Status: tools.TodoPending}}}
+	payload, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Persist and publish via the existing todo tool event mechanism.
+	if _, err := todo.Execute(context.Background(), json.RawMessage(`{"todos":[{"id":"a","content":"done task","status":"completed"},{"id":"b","content":"active task","status":"in_progress"},{"id":"c","content":"pending task","status":"pending"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	_ = payload
+	sub, err := api.Subscribe(context.Background(), id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	if sub.Snapshot.Todo == nil || len(sub.Snapshot.Todo.Items) != 3 {
+		t.Fatalf("todo snapshot %+v", sub.Snapshot.Todo)
+	}
+	m.applyClientSnapshot(sub.Snapshot)
+	pane := m.panes.Panes[todoPaneID]
+	if pane == nil || !strings.Contains(pane.Content, "done task") || !strings.Contains(pane.Content, "active task") || !strings.Contains(pane.Content, "pending task") {
+		t.Fatalf("todo panel %+v", pane)
+	}
+	event := client.Event{SessionID: id, Sequence: m.lastSequence + 1, Event: agent.Event{Type: agent.EventTodoUpdated, Data: payload}}
+	m.consumeClientEvent(event)
+	before := m.panes.Panes[todoPaneID].Content
+	m.consumeClientEvent(event)
+	if m.panes.Panes[todoPaneID].Content != before {
+		t.Fatal("duplicate replay altered todo panel")
+	}
+	peer, err := NewClientModel(api, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.CloseClient()
+	if peer.panes.Panes[todoPaneID] == nil {
+		t.Fatal("attachment failed to restore todo panel")
+	}
 }

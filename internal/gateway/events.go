@@ -8,6 +8,7 @@ import (
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/tools"
 	"time"
 )
 
@@ -94,6 +95,7 @@ type Snapshot struct {
 	Sequence       uint64            `json:"sequence"`
 	Queue          QueueState        `json:"queue"`
 	SideQuestions  []SideQuestion    `json:"side_questions,omitempty"`
+	Todo           *tools.TodoState  `json:"todo,omitempty"`
 }
 
 type SideQuestion struct {

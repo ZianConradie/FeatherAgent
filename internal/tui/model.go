@@ -24,6 +24,7 @@ import (
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/skills"
 	"github.com/featheragent/featheragent/internal/subagents"
+	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/tui/layout"
 	"github.com/featheragent/featheragent/internal/usage"
 )
@@ -298,6 +299,9 @@ func (m *Model) attachClientSession() error {
 		return err
 	}
 	m.applyExecutionSnapshot(sub.Snapshot)
+	if sub.Snapshot.Todo != nil {
+		m.renderTodo(*sub.Snapshot.Todo)
+	}
 	m.clientSideQuestionsMu.Lock()
 	m.clientSideQuestions = append([]client.SideQuestion(nil), sub.Snapshot.SideQuestions...)
 	m.clientSideQuestionsMu.Unlock()
@@ -428,6 +432,13 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 		m.contextTokensValid = false
 		m.overlay = "Context compacted\n\n" + ev.Text
 	}
+	if ev.Type == agent.EventTodoUpdated && m.executionAPI != nil {
+		var state tools.TodoState
+		if json.Unmarshal(ev.Data, &state) == nil {
+			m.renderTodo(state)
+		}
+		return nil
+	}
 	if ev.Type == agent.EventUsage && m.executionAPI != nil {
 		api, id := m.executionAPI, m.executionSession
 		return func() tea.Msg {
@@ -514,6 +525,9 @@ func (m *Model) applyExecutionSnapshot(snapshot client.Snapshot) {
 func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
 	m.overlay = mcpClientOverlay(snapshot.MCP)
 	m.clientContext = snapshot.ContextUsage
+	if snapshot.Todo != nil {
+		m.renderTodo(*snapshot.Todo)
+	}
 	if snapshot.Configuration != nil {
 		m.clientPermissionMode = snapshot.Configuration.SessionPermission
 	}

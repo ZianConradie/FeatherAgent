@@ -868,6 +868,12 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 		}
 	}
 	snapshot.Configuration, _ = snapshotConfigLocked(e)
+	if tool, ok := e.session.Agent.Registry.Get("todo"); ok {
+		if todo, ok := tool.(*tools.TodoTool); ok {
+			state := todo.Snapshot()
+			snapshot.Todo = &state
+		}
+	}
 	if manager, ok := e.session.Agent.MCP.(*mcp.Manager); ok {
 		snapshot.MCP = redactMCPStatus(manager.List(), e.redact)
 	}
