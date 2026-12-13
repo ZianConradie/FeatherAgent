@@ -775,6 +775,7 @@ type barrierProvider struct {
 	started chan<- struct{}
 	release <-chan struct{}
 	seen    chan<- string
+	failure error
 }
 
 func (p barrierProvider) Stream(ctx context.Context, r agent.Request) (<-chan agent.StreamEvent, <-chan error) {
@@ -809,6 +810,10 @@ func (p barrierProvider) Stream(ctx context.Context, r agent.Request) (<-chan ag
 				er <- ctx.Err()
 				return
 			}
+		}
+		if p.failure != nil {
+			er <- p.failure
+			return
 		}
 		ev <- agent.StreamEvent{TextDelta: "ok"}
 		ev <- agent.StreamEvent{Finish: true}
@@ -1142,6 +1147,155 @@ func TestGatewayQueueClientlessScheduling(t *testing.T) {
 	}
 }
 
+func TestGatewayQueuePauseResumeAndClear(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	gate := make(chan struct{})
+	started := make(chan struct{}, 5)
+	seen := make(chan string, 5)
+	s.Agent.Provider = barrierProvider{started: started, release: gate, seen: seen}
+	h, err := g.Start(context.Background(), s.Session.ID, "active", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err = g.PauseQueue(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = g.Queue(s.Session.ID, "discard-me"); err != nil {
+		t.Fatal(err)
+	}
+	if err = g.ClearQueue(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = g.Queue(s.Session.ID, "one"); err != nil {
+		t.Fatal(err)
+	}
+	if err = g.Queue(s.Session.ID, "two"); err != nil {
+		t.Fatal(err)
+	}
+	close(gate)
+	if r := await(t, h); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	// Pause prevents automatic follow-up; both accepted messages remain ordered.
+	pending, err := g.PendingMessages(s.Session.ID)
+	if err != nil || len(pending) != 2 || pending[0].Text != "one" || pending[1].Text != "two" {
+		t.Fatalf("paused pending=%+v err=%v", pending, err)
+	}
+	if err = g.ResumeQueue(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"active", "one", "two"} {
+		select {
+		case got := <-seen:
+			if got != want {
+				t.Fatalf("request=%q want %q", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("missing request %q", want)
+		}
+	}
+}
+
+func TestGatewayQueueResumeIdleSchedulesPending(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	seen := make(chan string, 3)
+	s.Agent.Provider = barrierProvider{seen: seen}
+	if err := g.PauseQueue(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Queue(s.Session.ID, "idle-pending"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ResumeQueue(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-seen:
+		if got != "idle-pending" {
+			t.Fatalf("prompt=%q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("resume did not schedule idle queue")
+	}
+}
+
+func TestGatewayQueueResumeWhileActiveDoesNotCompete(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	gate := make(chan struct{})
+	started := make(chan struct{}, 4)
+	seen := make(chan string, 4)
+	s.Agent.Provider = barrierProvider{started: started, release: gate, seen: seen}
+	if err := g.PauseQueue(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	h, err := g.Start(context.Background(), s.Session.ID, "active", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err = g.Queue(s.Session.ID, "pending"); err != nil {
+		t.Fatal(err)
+	}
+	if err = g.ResumeQueue(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = g.Start(context.Background(), s.Session.ID, "competing", nil); !errors.Is(err, ErrBusy) {
+		t.Fatalf("competing start=%v", err)
+	}
+	close(gate)
+	if r := await(t, h); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	for _, want := range []string{"active", "pending"} {
+		select {
+		case got := <-seen:
+			if got != want {
+				t.Fatalf("request=%q want %q", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("missing %q", want)
+		}
+	}
+}
+
+func TestGatewayQueueFailurePausesPending(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	gate := make(chan struct{})
+	started := make(chan struct{}, 2)
+	seen := make(chan string, 2)
+	s.Agent.Provider = barrierProvider{started: started, release: gate, seen: seen, failure: errors.New("provider failed")}
+	h, err := g.Start(context.Background(), s.Session.ID, "active", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err = g.Queue(s.Session.ID, "must-wait"); err != nil {
+		t.Fatal(err)
+	}
+	close(gate)
+	if r := await(t, h); r.Err == nil {
+		t.Fatal("expected provider failure")
+	}
+	pending, err := g.PendingMessages(s.Session.ID)
+	if err != nil || len(pending) != 1 || pending[0].Text != "must-wait" {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+	if err = g.ResumeQueue(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Provider intentionally fails again; pending item is admitted once but not retried.
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("resume did not start failed head")
+	}
+}
+
 func TestGatewayQueueRejectsSessionClosure(t *testing.T) {
 	g, dir := testGateway(t)
 	sess, err := g.Create(context.Background(), dir)
@@ -1156,5 +1310,47 @@ func TestGatewayQueueRejectsSessionClosure(t *testing.T) {
 	}
 	if _, err := g.PendingMessages(sess.Session.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("snapshot after close error=%v, want ErrNotFound", err)
+	}
+}
+
+func TestGatewayQueuePauseAndResumeSessionIsolation(t *testing.T) {
+	g, dir := testGateway(t)
+	a, _ := g.Create(context.Background(), dir)
+	b, _ := g.Create(context.Background(), dir)
+	seenA, seenB := make(chan string, 2), make(chan string, 2)
+	a.Agent.Provider = barrierProvider{seen: seenA}
+	b.Agent.Provider = barrierProvider{seen: seenB}
+	if err := g.PauseQueue(a.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Queue(a.Session.ID, "held"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Queue(b.Session.ID, "independent"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-seenB:
+		if got != "independent" {
+			t.Fatalf("session B prompt=%q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("session B was blocked by A pause")
+	}
+	select {
+	case got := <-seenA:
+		t.Fatalf("paused session executed %q", got)
+	default:
+	}
+	if err := g.ResumeQueue(a.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-seenA:
+		if got != "held" {
+			t.Fatalf("session A prompt=%q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("resume did not execute session A")
 	}
 }

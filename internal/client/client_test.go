@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -26,6 +27,9 @@ func (f fakeAPI) Close(context.Context, string) error                 { return n
 func (f fakeAPI) Start(context.Context, string, string) (Turn, error) { return Turn{}, nil }
 func (f fakeAPI) Cancel(context.Context, string) error                { return nil }
 func (f fakeAPI) Queue(context.Context, string, string) error         { return nil }
+func (f fakeAPI) PauseQueue(context.Context, string) error            { return nil }
+func (f fakeAPI) ResumeQueue(context.Context, string) error           { return nil }
+func (f fakeAPI) ClearQueue(context.Context, string) error            { return nil }
 func (f fakeAPI) Steer(context.Context, string, string) error         { return nil }
 func (f fakeAPI) Subscribe(c context.Context, s string, n uint64) (*Subscription, error) {
 	return f.subscribe(c, s, n)
@@ -90,5 +94,36 @@ func TestGatewayAdapterHistoryPreservesCalls(t *testing.T) {
 	}
 	if len(h) != 2 || len(h[0].Calls) != 1 || h[0].Calls[0].Arguments != `{"x":1}` || len(h[0].ToolResults) != 1 || h[0].ToolResults[0].Output != "done" {
 		t.Fatalf("history calls lost: %+v", h)
+	}
+}
+
+func TestGatewayAdapterQueueControlsRespectContext(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	g, err := gateway.New(gateway.Options{Store: sessions.NewStore(root + "/sessions")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Shutdown()
+	s, err := g.Create(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewGatewayAdapter(g, sessions.NewStore(root+"/sessions"))
+	for _, op := range []func(context.Context, string) error{a.PauseQueue, a.ResumeQueue, a.ClearQueue} {
+		if err := op(ctx, s.Session.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := a.PauseQueue(canceled, s.Session.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PauseQueue context error=%v", err)
+	}
+	if err := a.ResumeQueue(canceled, s.Session.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ResumeQueue context error=%v", err)
+	}
+	if err := a.ClearQueue(canceled, s.Session.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ClearQueue context error=%v", err)
 	}
 }

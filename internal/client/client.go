@@ -95,6 +95,9 @@ type API interface {
 	Start(context.Context, string, string) (Turn, error)
 	Cancel(context.Context, string) error
 	Queue(context.Context, string, string) error
+	PauseQueue(context.Context, string) error
+	ResumeQueue(context.Context, string) error
+	ClearQueue(context.Context, string) error
 	Steer(context.Context, string, string) error
 	SideQuestion(context.Context, string, string) (string, error)
 	ProviderHealth(context.Context, string) (gateway.ProviderHealthReport, error)
@@ -181,6 +184,24 @@ func (a *GatewayAdapter) Queue(c context.Context, id, input string) error {
 		return e
 	}
 	return a.Gateway.Queue(id, input)
+}
+func (a *GatewayAdapter) PauseQueue(c context.Context, id string) error {
+	if err := c.Err(); err != nil {
+		return err
+	}
+	return a.Gateway.PauseQueue(id)
+}
+func (a *GatewayAdapter) ResumeQueue(c context.Context, id string) error {
+	if err := c.Err(); err != nil {
+		return err
+	}
+	return a.Gateway.ResumeQueue(id)
+}
+func (a *GatewayAdapter) ClearQueue(c context.Context, id string) error {
+	if err := c.Err(); err != nil {
+		return err
+	}
+	return a.Gateway.ClearQueue(id)
 }
 func (a *GatewayAdapter) Steer(c context.Context, id, input string) error {
 	if err := c.Err(); err != nil {

@@ -49,6 +49,7 @@ type entry struct {
 	active             *turn
 	steering           chan string
 	queue              *pendingMessageQueue
+	queuePaused        bool
 	sequence           uint64
 	replay             eventRing
 	subscribers        map[uint64]*subscriber
@@ -286,11 +287,12 @@ func (g *Gateway) finishTurn(e *entry, t *turn, result agent.Result) {
 		return
 	}
 	if result.Err != nil || e.closing || e.closed {
+		e.queuePaused = true
 		e.active = nil
 		return
 	}
 	snapshot := e.queue.Snapshot()
-	if len(snapshot) == 0 {
+	if len(snapshot) == 0 || e.queuePaused {
 		e.active = nil
 		return
 	}
@@ -377,19 +379,23 @@ func (g *Gateway) SideQuestion(ctx context.Context, id, question string) (string
 
 func (g *Gateway) Cancel(id string) error {
 	g.mu.Lock()
-	e := g.sessions[id]
-	closed := g.closed
-	g.mu.Unlock()
-	if closed {
+	if g.closed {
+		g.mu.Unlock()
 		return ErrClosed
 	}
+	e := g.sessions[id]
 	if e == nil {
+		g.mu.Unlock()
 		return ErrNotFound
 	}
 	e.mu.Lock()
+	g.mu.Unlock()
 	t := e.active
-	if t != nil && t.cancel != nil {
-		t.cancel()
+	if t != nil {
+		e.queuePaused = true
+		if t.cancel != nil {
+			t.cancel()
+		}
 	}
 	e.mu.Unlock()
 	if t != nil {
@@ -397,6 +403,7 @@ func (g *Gateway) Cancel(id string) error {
 	}
 	return nil
 }
+
 func (g *Gateway) CloseSession(id string) error {
 	g.mu.Lock()
 	e := g.sessions[id]
@@ -423,6 +430,7 @@ func (g *Gateway) closeEntry(e *entry) error {
 		return err
 	}
 	e.closing = true
+	e.queuePaused = true
 	e.closeDone = make(chan struct{})
 	done := e.closeDone
 	t := e.active
@@ -500,7 +508,7 @@ func (g *Gateway) Queue(id, input string) error {
 		return ErrClosed
 	}
 	msg := e.queue.Enqueue(input)
-	if e.active != nil {
+	if e.active != nil || e.queuePaused {
 		return nil
 	}
 	nexts := e.queue.Snapshot()
@@ -517,6 +525,88 @@ func (g *Gateway) Queue(id, input string) error {
 		return errors.New("pending queue ownership changed during admission")
 	}
 	return nil
+}
+
+// PauseQueue prevents queued follow-ups from starting but does not cancel the active turn.
+func (g *Gateway) PauseQueue(id string) error {
+	e, err := g.lockSession(id)
+	if err != nil {
+		return err
+	}
+	defer e.mu.Unlock()
+	if e.closing || e.closed {
+		return ErrClosed
+	}
+	e.queuePaused = true
+	return nil
+}
+
+// ResumeQueue unpauses the queue and starts its first pending message if the session is idle.
+func (g *Gateway) ResumeQueue(id string) error {
+	e, err := g.lockSession(id)
+	if err != nil {
+		return err
+	}
+	defer e.mu.Unlock()
+	if e.closing || e.closed {
+		return ErrClosed
+	}
+	e.queuePaused = false
+	if e.active != nil {
+		return nil
+	}
+	items := e.queue.Snapshot()
+	if len(items) == 0 {
+		return nil
+	}
+	m := items[0]
+	_, _, err = g.startTurnLocked(e, m.Text, nil, nil)
+	if err != nil {
+		e.queuePaused = true
+		return err
+	}
+	got, ok := e.queue.Dequeue()
+	if !ok || got.ID != m.ID {
+		if e.active != nil && e.active.cancel != nil {
+			e.active.cancel()
+		}
+		e.active = nil
+		e.queuePaused = true
+		return errors.New("pending queue ownership changed during resume")
+	}
+	return nil
+}
+
+// ClearQueue removes pending messages without affecting the active turn or pause state.
+func (g *Gateway) ClearQueue(id string) error {
+	e, err := g.lockSession(id)
+	if err != nil {
+		return err
+	}
+	defer e.mu.Unlock()
+	if e.closing || e.closed {
+		return ErrClosed
+	}
+	e.queue.Clear()
+	return nil
+}
+
+// lockSession acquires gateway then session locks, releasing gateway.mu after the
+// session has been pinned, matching Queue/Start admission and close ordering.
+func (g *Gateway) lockSession(id string) (*entry, error) {
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return nil, ErrClosed
+	}
+	e := g.sessions[id]
+	if e == nil {
+		g.mu.Unlock()
+		return nil, ErrNotFound
+	}
+	e.mu.Lock()
+	g.mu.Unlock()
+	return e, nil
 }
 
 // PendingMessages returns a detached FIFO snapshot for inspection.
