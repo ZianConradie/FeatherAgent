@@ -71,6 +71,14 @@ type compactMsg struct {
 	result agent.CompactionResult
 	err    error
 }
+type clientCompactionStartedMsg struct {
+	handle client.Compaction
+	err    error
+}
+type clientCompactionDoneMsg struct {
+	result agent.CompactionResult
+	err    error
+}
 type approvalRequestMsg struct{ approval *permissions.Approval }
 type approvalClosedMsg struct{}
 type tickMsg time.Time
@@ -394,6 +402,32 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 		m.status = "cancelling"
 	}
 	ev := wrapped.Event
+	if strings.Contains(wrapped.TurnID, "compact-") && (ev.Type == agent.EventStarted || ev.Type == agent.EventCompleted || ev.Type == agent.EventCancelled || ev.Type == agent.EventFailed) {
+		if ev.Type == agent.EventStarted {
+			m.turnActive = true
+			m.status = "compacting context"
+			m.overlay = "Compacting context…"
+		} else {
+			m.turnActive = false
+			if ev.Type == agent.EventCompleted {
+				m.overlay = "Context compacted"
+			} else {
+				m.overlay = "Compaction failed; context was preserved"
+				if ev.Err != nil {
+					m.overlay += ": " + ev.Err.Error()
+				}
+			}
+		}
+	}
+	if ev.Type == agent.EventContextCompacted {
+		if ev.ContextUsage != nil {
+			m.clientContext = *ev.ContextUsage
+		}
+		m.setSnapshot(ev.Messages)
+		m.restoreClientChat(ev.Messages)
+		m.contextTokensValid = false
+		m.overlay = "Context compacted\n\n" + ev.Text
+	}
 	if ev.Type == agent.EventUsage && m.executionAPI != nil {
 		api, id := m.executionAPI, m.executionSession
 		return func() tea.Msg {
@@ -970,6 +1004,32 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.clientSideQuestionsMu.Unlock()
 		}
 		return m, nil
+	case clientCompactionStartedMsg:
+		if msg.err != nil {
+			m.overlay = "Compaction failed; context was preserved: " + msg.err.Error()
+			return m, nil
+		}
+		m.status = "compacting context"
+		m.overlay = "Compacting context…"
+		m.turnActive = true
+		return m, func() tea.Msg {
+			for range msg.handle.Events {
+			}
+			if msg.handle.Result == nil {
+				return clientCompactionDoneMsg{}
+			}
+			r := <-msg.handle.Result
+			return clientCompactionDoneMsg{err: r.Err}
+		}
+	case clientCompactionDoneMsg:
+		m.turnActive = false
+		m.clientTurnStarted = false
+		if msg.err != nil {
+			m.overlay = "Compaction failed; context was preserved: " + msg.err.Error()
+		} else {
+			m.overlay = "Context compacted\n\n" + msg.result.Summary
+		}
+		return m, m.refreshClientSnapshot()
 	case compactMsg:
 		if msg.err != nil {
 			m.overlay = "Compaction failed; context was preserved: " + msg.err.Error()
@@ -1347,7 +1407,17 @@ func (m *Model) handleInput(text string) tea.Cmd {
 			}
 		}
 	case text == "/compact":
-		if m.turnActive {
+		if m.executionAPI != nil {
+			if m.turnActive {
+				m.status = "wait for the active turn before compacting"
+			} else {
+				api, id := m.executionAPI, m.executionSession
+				return func() tea.Msg {
+					c, e := api.Compact(context.Background(), id)
+					return clientCompactionStartedMsg{handle: c, err: e}
+				}
+			}
+		} else if m.turnActive {
 			m.status = "wait for the active turn before compacting"
 		} else if m.runtime == nil || m.runtime.Agent.Compactor == nil {
 			m.status = "compaction is not configured for this runtime"
@@ -1936,6 +2006,11 @@ func (m *Model) chatMaxScroll() int {
 func (m *Model) handleEvent(event agent.Event) {
 	switch event.Type {
 	case agent.EventStarted:
+		if strings.Contains(event.Text, "compaction") {
+			m.status = "compacting context"
+			m.overlay = "Compacting context…"
+			return
+		}
 		m.agentState = "THINKING"
 	case agent.EventProviderActivity:
 		m.agentState = event.Activity
@@ -1968,6 +2043,7 @@ func (m *Model) handleEvent(event agent.Event) {
 		m.addChatMessage("notice", "\n[agent message] "+event.Text+"\n")
 	case agent.EventContextCompacted:
 		m.setSnapshot(event.Messages)
+		m.contextTokensValid = false
 		m.addChatMessage("notice", "\n[context compacted]\n")
 	case agent.EventRetry:
 		m.agentState = "WAITING"
@@ -2072,17 +2148,36 @@ func (m *Model) handleEvent(event agent.Event) {
 			m.panes.Complete(m.callPanes[event.Call.ID], detail, event.Type == agent.EventToolFailed, nil)
 		}
 	case agent.EventCompleted:
+		if strings.Contains(event.Text, "compaction") {
+			m.turnActive = false
+			m.status = "compaction complete"
+			m.overlay = "Context compacted"
+			return
+		}
 		m.finishReasoning()
 		m.agentState = "COMPLETED"
 		m.status = "turn complete"
 		m.clearClarification()
 	case agent.EventCancelled:
+		if strings.Contains(event.Text, "compaction") {
+			m.turnActive = false
+			m.overlay = "Compaction cancelled; context was preserved"
+			return
+		}
 		m.finishReasoning()
 		m.agentState = "CANCELLED"
 		m.status = "turn cancelled"
 		m.panes.FailRunning("tool interrupted: turn cancelled")
 		m.clearClarification()
 	case agent.EventFailed:
+		if strings.Contains(event.Text, "compaction") {
+			m.turnActive = false
+			m.overlay = "Compaction failed; context was preserved"
+			if event.Err != nil {
+				m.overlay += ": " + event.Err.Error()
+			}
+			return
+		}
 		m.finishReasoning()
 		m.agentState = "FAILED"
 		if event.Err != nil {

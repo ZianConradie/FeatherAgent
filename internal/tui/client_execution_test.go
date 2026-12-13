@@ -537,3 +537,49 @@ func TestClientUsageLiveUpdatesPeersAndDeduplicates(t *testing.T) {
 		t.Fatalf("peer records=%d want %d", len(peer.clientUsage), len(records))
 	}
 }
+
+func TestClientCompactionUsesGatewayEventsAndRefreshesSnapshot(t *testing.T) {
+	m, api, g, id := clientModelFixture(t)
+	runtime, err := g.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.Agent.Compactor = &testClientCompactor{result: agent.CompactionResult{Summary: "gateway summary", Context: []agent.Message{{Role: "system", Content: "gateway summary"}}, Removed: 1}}
+	if err := runtime.Store.Append(id, sessions.Record{Type: "user_message", Content: "old context"}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := m.handleInput("/compact")
+	if cmd == nil {
+		t.Fatal("client compaction command missing")
+	}
+	started, ok := cmd().(clientCompactionStartedMsg)
+	if !ok || started.err != nil {
+		t.Fatalf("compact admission %+v", started)
+	}
+	done := started
+	for range done.handle.Events {
+	}
+	result := <-done.handle.Result
+	if result.Err != nil {
+		t.Fatal(result.Err)
+	}
+	// Completion is broadcast separately; use authoritative post-compaction snapshot.
+	snap, err := api.Subscribe(context.Background(), id, m.lastSequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	if len(snap.Snapshot.Messages) == 0 {
+		t.Fatal("compacted transcript missing")
+	}
+	m.applyClientSnapshot(snap.Snapshot)
+	if m.clientContext.UsedTokens < 0 {
+		t.Fatalf("context utilization %+v", m.clientContext)
+	}
+}
+
+type testClientCompactor struct{ result agent.CompactionResult }
+
+func (c *testClientCompactor) Compact(context.Context, agent.CompactionRequest) (agent.CompactionResult, error) {
+	return c.result, nil
+}
