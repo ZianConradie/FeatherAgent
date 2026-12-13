@@ -758,6 +758,91 @@ func TestProviderHealthIsPassive(t *testing.T) {
 		t.Fatalf("unexpected providers: %+v", report.Providers)
 	}
 }
+func TestSideQuestionLeasesDrainBeforeSessionClose(t *testing.T) {
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}, 2), make(chan struct{})
+	s.SideProvider = barrierProvider{started: started, release: release}
+	results := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() { _, err := g.SideQuestion(context.Background(), s.Session.ID, "question"); results <- err }()
+	}
+	<-started
+	<-started
+	g.mu.Lock()
+	e := g.sessions[s.Session.ID]
+	g.mu.Unlock()
+	e.mu.Lock()
+	if e.sideQuestions != 2 {
+		t.Fatalf("leases=%d", e.sideQuestions)
+	}
+	e.mu.Unlock()
+	closed := make(chan error, 1)
+	go func() { closed <- g.CloseSession(s.Session.ID) }()
+	deadline := time.After(time.Second)
+	for {
+		e.mu.Lock()
+		closing := e.closing
+		e.mu.Unlock()
+		if closing {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("close did not begin")
+		default:
+			runtime.Gosched()
+		}
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("runtime closed while side question active: %v", err)
+	default:
+	}
+	close(release)
+	for i := 0; i < 2; i++ {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSideQuestionCancellationAndProviderErrorReleaseLeases(t *testing.T) {
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	s.SideProvider = barrierProvider{started: started, release: release}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, err := g.SideQuestion(ctx, s.Session.ID, "cancel"); done <- err }()
+	<-started
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel error=%v", err)
+	}
+	s.SideProvider = barrierProvider{failure: errors.New("provider failed")}
+	if _, err := g.SideQuestion(context.Background(), s.Session.ID, "fail"); err == nil || err.Error() != "provider failed" {
+		t.Fatalf("provider error=%v", err)
+	}
+	g.mu.Lock()
+	e := g.sessions[s.Session.ID]
+	g.mu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.sideQuestions != 0 {
+		t.Fatalf("leaked leases: %d", e.sideQuestions)
+	}
+}
+
 func TestSideQuestionCancellation(t *testing.T) {
 	g, dir := testGateway(t)
 	s, err := g.Create(context.Background(), dir)

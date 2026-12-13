@@ -47,6 +47,8 @@ type entry struct {
 	mu                 sync.Mutex
 	session            *sessions.Runtime
 	active             *turn
+	sideQuestions      int
+	sideDone           chan struct{}
 	steering           chan string
 	queue              *pendingMessageQueue
 	queuePaused        bool
@@ -348,13 +350,41 @@ func (g *Gateway) SideQuestion(ctx context.Context, id, question string) (string
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	runtime, err := g.Get(id)
-	if err != nil {
-		return "", err
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return "", ErrClosed
 	}
+	e := g.sessions[id]
+	if e == nil {
+		g.mu.Unlock()
+		return "", ErrNotFound
+	}
+	e.mu.Lock()
+	g.mu.Unlock()
+	if e.closing || e.closed {
+		e.mu.Unlock()
+		return "", ErrClosed
+	}
+	runtime := e.session
 	if runtime.SideProvider == nil && runtime.Agent.SideProvider == nil {
+		e.mu.Unlock()
 		return "", errors.New("side-question provider unavailable")
 	}
+	if e.sideQuestions == 0 {
+		e.sideDone = make(chan struct{})
+	}
+	e.sideQuestions++
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.sideQuestions--
+		if e.sideQuestions == 0 && e.sideDone != nil {
+			close(e.sideDone)
+			e.sideDone = nil
+		}
+		e.mu.Unlock()
+	}()
 	snapshot := append([]agent.Message(nil), runtime.Agent.History...)
 	events, errs := runtime.AskSideQuestion(ctx, snapshot, question)
 	var answer string
@@ -441,9 +471,13 @@ func (g *Gateway) closeEntry(e *entry) error {
 	e.closeDone = make(chan struct{})
 	done := e.closeDone
 	t := e.active
+	sideDone := e.sideDone
 	e.mu.Unlock()
 	if manager, ok := e.session.Subagents.(*subagents.Manager); ok && manager != nil {
 		_ = manager.Close()
+	}
+	if sideDone != nil {
+		<-sideDone
 	}
 	if t != nil {
 		if t.cancel != nil {
