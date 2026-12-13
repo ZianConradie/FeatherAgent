@@ -4,11 +4,13 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/runtimebuild"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/subagents"
@@ -786,6 +788,9 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 	}
 	snapshot := Snapshot{Session: e.session.Session, Messages: redactMessages(e.state, rd), Sequence: e.sequence, Queue: queueState, ContextUsage: contextUsage(e.session, e.state)}
 	snapshot.Configuration, _ = snapshotConfigLocked(e)
+	if manager, ok := e.session.Agent.MCP.(*mcp.Manager); ok {
+		snapshot.MCP = manager.List()
+	}
 	if manager, ok := e.session.Subagents.(*subagents.Manager); ok && manager != nil {
 		for _, info := range g.persistedSubagents(e) {
 			found := false
@@ -920,4 +925,50 @@ func contextUsage(runtime *sessions.Runtime, messages []agent.Message) ContextUs
 		}())
 	}
 	return out
+}
+
+// MCPStatus reports the live per-session MCP integration state.
+func (g *Gateway) MCPStatus(id string) ([]mcp.Status, error) {
+	e, err := g.lockSession(id)
+	if err != nil {
+		return nil, err
+	}
+	defer e.mu.Unlock()
+	manager, ok := e.session.Agent.MCP.(*mcp.Manager)
+	if !ok {
+		return []mcp.Status{}, nil
+	}
+	return manager.List(), nil
+}
+
+// SetMCPEnabled changes only this session runtime's live integration state.
+func (g *Gateway) SetMCPEnabled(id, name string, enabled bool) error {
+	e, err := g.lockSession(id)
+	if err != nil {
+		return err
+	}
+	defer e.mu.Unlock()
+	if e.active != nil || e.compacting || e.sideQuestions > 0 {
+		return ErrBusy
+	}
+	manager, ok := e.session.Agent.MCP.(*mcp.Manager)
+	if !ok {
+		return fmt.Errorf("MCP manager is unavailable")
+	}
+	if err := manager.SetEnabled(name, enabled); err != nil {
+		return err
+	}
+	e.sequence++
+	ev := Event{SessionID: id, Sequence: e.sequence, Event: agent.Event{Type: "mcp.changed", Data: mustJSON(manager.List())}}
+	e.replay.add(ev, g.replayLimit)
+	for _, sub := range e.subscribers {
+		select {
+		case sub.ch <- ev:
+		default:
+			close(sub.done)
+			close(sub.ch)
+			delete(e.subscribers, sub.id)
+		}
+	}
+	return nil
 }

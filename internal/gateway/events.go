@@ -6,6 +6,7 @@ import (
 
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/interaction"
+	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"time"
 )
@@ -68,6 +69,7 @@ type SubagentView struct {
 }
 type ContextUsage = agent.ContextUsage
 type Snapshot struct {
+	MCP           []mcp.Status      `json:"mcp,omitempty"`
 	ContextUsage  ContextUsage      `json:"context_usage"`
 	Subagents     []SubagentView    `json:"subagents,omitempty"`
 	Configuration *ConfigView       `json:"configuration,omitempty"`

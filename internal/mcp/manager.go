@@ -289,7 +289,7 @@ func (m *Manager) Load(ctx context.Context, name string) (LoadResult, error) {
 		m.mu.Unlock()
 		return LoadResult{}, fmt.Errorf("unknown integration %q", name)
 	}
-	if !def.IsEnabled() {
+	if !m.enabled[name] {
 		m.mu.Unlock()
 		return LoadResult{}, fmt.Errorf("integration %q is disabled", name)
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/gateway"
+	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/sessions"
 )
 
@@ -46,6 +47,7 @@ type QueueState = gateway.QueueState
 type QueueUpdate = gateway.QueueUpdate
 
 type Snapshot struct {
+	MCP           []mcp.Status
 	ContextUsage  gateway.ContextUsage
 	Queue         QueueState
 	Subagents     []Subagent
@@ -127,6 +129,8 @@ type API interface {
 	InvokeSkill(context.Context, string, string, string) (Turn, error)
 	Compact(context.Context, string) (Compaction, error)
 	Usage(context.Context, string) ([]Usage, error)
+	MCPStatus(context.Context, string) ([]mcp.Status, error)
+	SetMCPEnabled(context.Context, string, string, bool) error
 	ListSubagents(context.Context, string) ([]Subagent, error)
 	GetSubagent(context.Context, string, string) (Subagent, error)
 	MessageSubagent(context.Context, string, string, string) error
@@ -285,7 +289,7 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 	return out
 }
 func copySnapshot(s gateway.Snapshot) Snapshot {
-	o := Snapshot{Session: meta(s.Session), Sequence: s.Sequence, ContextUsage: s.ContextUsage, Subagents: append([]Subagent(nil), s.Subagents...), Queue: QueueState{Paused: s.Queue.Paused, Messages: append([]QueuedMessage(nil), s.Queue.Messages...)}}
+	o := Snapshot{MCP: append([]mcp.Status(nil), s.MCP...), Session: meta(s.Session), Sequence: s.Sequence, ContextUsage: s.ContextUsage, Subagents: append([]Subagent(nil), s.Subagents...), Queue: QueueState{Paused: s.Queue.Paused, Messages: append([]QueuedMessage(nil), s.Queue.Messages...)}}
 	if s.Configuration != nil {
 		cfg := *s.Configuration
 		cfg.Providers = cloneProviderMap(cfg.Providers)
@@ -520,4 +524,17 @@ func (a *GatewayAdapter) Compact(c context.Context, id string) (Compaction, erro
 	}
 	h, err := a.Gateway.Compact(c, id)
 	return Compaction{ID: h.ID, Events: h.Events, Result: h.Result, Cancel: h.Cancel}, err
+}
+
+func (a *GatewayAdapter) MCPStatus(c context.Context, id string) ([]mcp.Status, error) {
+	if err := c.Err(); err != nil {
+		return nil, err
+	}
+	return a.Gateway.MCPStatus(id)
+}
+func (a *GatewayAdapter) SetMCPEnabled(c context.Context, id, name string, enabled bool) error {
+	if err := c.Err(); err != nil {
+		return err
+	}
+	return a.Gateway.SetMCPEnabled(id, name, enabled)
 }
