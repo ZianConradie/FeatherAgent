@@ -155,6 +155,10 @@ func (m *Model) resumeSession(id string) {
 // openModelOverlay lists configured model roles with their profile model
 // and reasoning effort; selecting one applies it to the runtime agent.
 func (m *Model) openModelOverlay() {
+	if m.executionAPI != nil && m.executionSession != "" {
+		m.openClientModelOverlay()
+		return
+	}
 	cfg, err := config.Load(m.workingDir())
 	if err != nil {
 		m.overlay = "Model selection: " + err.Error()

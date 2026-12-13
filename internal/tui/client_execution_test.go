@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/client"
+	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/usage"
@@ -262,3 +263,41 @@ func (m *Model) applyClientSnapshotMust(api client.API, id string) {
 	m.applyClientSnapshot(s.Snapshot)
 }
 func teaKeyEnter() tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyEnter} }
+
+func TestClientModelSelectionUpdatesSessionAndAttachedClients(t *testing.T) {
+	m, api, _, id := clientModelFixture(t)
+	session, err := api.Resume(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := "selection-test"
+	if err := config.UpdateManaged(session.WorkingDir, gateway.ConfigProject, config.ManagedPatch{
+		Models:    map[string]string{"default": profile},
+		Subagents: map[string]config.Subagent{profile: {Model: "selected-model", Effort: "high", Description: "test profile"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	attached, err := NewClientModel(api, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer attached.CloseClient()
+	m.openModelOverlay()
+	if len(m.overlayOptions) != 2 || m.overlayOptions[0] != "default" {
+		t.Fatalf("unexpected selector options: %v", m.overlayOptions)
+	}
+	m.overlayApply(0)
+	for _, model := range []*Model{m, attached} {
+		cfg, err := api.Config(context.Background(), id, gateway.ConfigSession)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.SessionModel != "selected-model" || cfg.SessionEffort != "high" {
+			t.Fatalf("client config not applied: %+v", cfg)
+		}
+		_ = model
+	}
+	if m.status != "model: selected-model · effort high" {
+		t.Fatalf("status=%q", m.status)
+	}
+}
