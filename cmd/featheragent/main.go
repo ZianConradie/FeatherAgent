@@ -16,6 +16,7 @@ import (
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/demo"
 	"github.com/featheragent/featheragent/internal/deployment"
+	"github.com/featheragent/featheragent/internal/desktop"
 	"github.com/featheragent/featheragent/internal/runtimebuild"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tokens"
@@ -48,6 +49,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		_, err := fmt.Fprintln(stdout, version)
 		return err
+	}
+	if len(args) > 0 && args[0] == "desktop" {
+		if len(args) != 1 {
+			return errors.New("desktop does not accept arguments")
+		}
+		return desktop.Run()
 	}
 	if len(args) > 0 && args[0] == "gateway" {
 		return gatewayCommand(args[1:], stdout, stderr)
