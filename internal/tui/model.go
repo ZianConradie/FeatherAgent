@@ -42,6 +42,16 @@ type clientRefreshMsg struct {
 	snapshot client.Snapshot
 	err      error
 }
+type clientSkillMsg struct {
+	list   []client.Skill
+	skills []client.SkillContent
+	err    error
+}
+type clientSkillInvokeMsg struct {
+	name string
+	turn client.Turn
+	err  error
+}
 type eventClosedMsg struct{}
 type resultMsg struct{ result agent.Result }
 type btwMsg struct {
@@ -763,6 +773,49 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case clientInteractionMsg:
 		m.showClientInteraction(msg.item)
 		return m, nil
+	case clientSkillMsg:
+		if msg.err != nil {
+			m.status = msg.err.Error()
+			return m, nil
+		}
+		if msg.skills != nil {
+			if len(msg.skills) == 0 {
+				m.overlay = "Skill unavailable"
+			} else {
+				m.overlay = "Skill: " + msg.skills[0].Skill.Name + "\n\n" + msg.skills[0].Content
+			}
+			return m, nil
+		}
+		if len(msg.list) == 0 {
+			m.overlay = "No Agent Skills installed.\n\nGlobal: ~/.config/featheragent/skills\nProject: .featheragent/skills"
+			return m, nil
+		}
+		var body strings.Builder
+		body.WriteString("Agent Skills\n\n")
+		for _, skill := range msg.list {
+			fmt.Fprintf(&body, "%-24s %-8s %s\n", "/"+skill.Name, skill.Scope, skill.Description)
+		}
+		body.WriteString("\nUse /skills <name> to view instructions, or /<name> to invoke a skill.")
+		m.overlay = body.String()
+		return m, nil
+	case clientSkillInvokeMsg:
+		if msg.err != nil {
+			m.status = msg.err.Error()
+			return m, nil
+		}
+		if msg.turn.Events == nil && msg.turn.Result == nil {
+			m.status = "queued skill " + msg.name
+			return m, m.refreshClientSnapshot()
+		}
+		m.status = "working · skill " + msg.name
+		m.turnActive = true
+		m.clientTurnStarted = true
+		return m, func() tea.Msg {
+			for range msg.turn.Events {
+			}
+			result := <-msg.turn.Result
+			return clientResultMsg{result: result}
+		}
 	case clientResultMsg:
 		m.finishClientTurn(msg.result)
 		if m.executionAPI != nil {
@@ -1307,6 +1360,9 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		if space := strings.IndexAny(name, " \t"); space >= 0 {
 			argument = strings.TrimSpace(name[space+1:])
 			name = name[:space]
+		}
+		if m.executionAPI != nil {
+			return m.invokeSkill(strings.ToLower(name), argument)
 		}
 		if m.skills != nil {
 			if _, ok := m.skills.Get(strings.ToLower(name)); ok {

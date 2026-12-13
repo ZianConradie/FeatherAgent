@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -370,4 +372,52 @@ func TestClientPermissionChangePreservesGatewayEnforcement(t *testing.T) {
 	if err != nil || decision.Allowed {
 		t.Fatalf("session permission manager failed to enforce plan mode: decision=%+v err=%v", decision, err)
 	}
+}
+
+func TestClientSkillCommandsUseGatewayAdapter(t *testing.T) {
+	m, api, _, id := clientModelFixture(t)
+	dir := m.executionSession
+	_ = dir
+	runtime, err := api.(*client.GatewayAdapter).Gateway.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skillDir := filepath.Join(runtime.Session.WorkingDir, ".featheragent", "skills", "review")
+	if err := os.MkdirAll(skillDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: review\ndescription: regression skill\n---\nClient skill instructions"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := m.handleSkills("")
+	got := cmd()
+	msg, ok := got.(clientSkillMsg)
+	if !ok || msg.err != nil || len(msg.list) == 0 {
+		t.Fatalf("list result %#v", got)
+	}
+	_, _ = m.Update(msg)
+	if !strings.Contains(m.overlay, "/review") {
+		t.Fatalf("skill listing missing: %s", m.overlay)
+	}
+	got = m.handleSkills("review")()
+	msg, ok = got.(clientSkillMsg)
+	if !ok || msg.err != nil || len(msg.skills) != 1 || !strings.Contains(msg.skills[0].Content, "Client skill instructions") {
+		t.Fatalf("read result %#v", got)
+	}
+	_, _ = m.Update(msg)
+	if !strings.Contains(m.overlay, "Client skill instructions") {
+		t.Fatalf("inspection missing: %s", m.overlay)
+	}
+	cmd = m.invokeSkill("review", "inspect")
+	got = cmd()
+	invoke, ok := got.(clientSkillInvokeMsg)
+	if !ok || invoke.err != nil {
+		t.Fatalf("invoke result %#v", got)
+	}
+	if invoke.turn.Result == nil {
+		t.Fatal("gateway invocation did not start a turn")
+	}
+	for range invoke.turn.Events {
+	}
+	<-invoke.turn.Result
 }
