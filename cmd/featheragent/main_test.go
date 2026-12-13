@@ -203,3 +203,13 @@ func TestVersionCommand(t *testing.T) {
 		t.Fatalf("version output = %q", got)
 	}
 }
+
+func TestServeLocalRejectsRemoteBind(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("FEATHERAGENT_HOME", root)
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", root+"/config")
+	var stdout bytes.Buffer
+	if err := run([]string{"--serve-local", "--listen", "0.0.0.0:0"}, &stdout, &stdout); err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("expected loopback restriction, got %v", err)
+	}
+}

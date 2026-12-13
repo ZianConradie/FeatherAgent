@@ -1,0 +1,15 @@
+# FeatherAgent local network protocol (v1)
+
+The transport is an optional in-process gateway HTTP/WebSocket façade for the existing `client.API`; it does not create a standalone service. Versioned endpoints are `/v1/rpc` and `/v1/events`. Every request, including loopback and WebSocket upgrade requests, requires `Authorization: Bearer <token>`. Generate tokens using `transport.GenerateToken`; tokens are 256 random bits. Do not put tokens in URLs or logs. The server binds only to explicit loopback IPs through `Server.Listen`; remote interfaces are deliberately rejected.
+
+RPC is POST JSON: `{"version":"v1","id":"request-id","op":"list","args":{}}`. Responses are `{"version":"v1","id":"request-id","result":...}` or `{"version":"v1","id":"request-id","error":{"code":"...","message":"..."}}`. Unsupported versions return HTTP 426; requests are size-limited and unknown envelope/argument fields are rejected. Errors do not include stack traces or credentials.
+
+Operations map to client API method names: create, resume, list, close, start, cancel, queue, pause_queue, resume_queue, clear_queue, steer, side_question, provider_health, pending_interactions, respond_interaction, history, config, update_config, list_skills, read_skill, invoke_skill, compact, usage, mcp_status, mcp_set, subagents, subagent, subagent_message, subagent_steer, subagent_cancel. `start`, `invoke_skill` and `compact` return an `operation_id`; event/result frames are retrieved by an authenticated WebSocket to `/v1/events?version=v1&watch=<operation_id>&cursor=0`. Operation events are bounded/replayable while the operation is retained in server memory. `operation_cancel` is available for cancellable compactions.
+
+Session events use WebSocket `/v1/events?version=v1&session=<id>&after=<sequence>`. The first frame is a snapshot/replay response with `recovery_required`; following `event` frames retain the gateway sequence and session/turn identity. Clients should process only increasing sequence numbers, apply replay once, and resubscribe with their last accepted sequence after interruption; when replay is too old, use the new snapshot. Disconnecting closes only that subscription and never cancels gateway work. Slow WebSocket consumers are disconnected by gateway subscription buffering and recover via snapshot/replay.
+
+Origins are restricted to same-origin browser requests; absent Origin is permitted for non-browser clients. Authentication is still mandatory. Remote access, unauthenticated mode, and persistent service deployment are not supported in this stage.
+
+## Server setup
+
+Construct `client.NewGatewayAdapter(gateway, store)`, call `transport.GenerateToken()`, pass that token to `transport.NewServer(api, token)`, obtain a listener with `server.Listen("127.0.0.1:0")` (or `"[::1]:port"`), then serve `server.Handler()` using `http.Server`. The transport does not start listeners itself and does not persist tokens. Keep the token in process-local protected configuration and never print it. Configure HTTP server read/header/idle timeouts in the host application.

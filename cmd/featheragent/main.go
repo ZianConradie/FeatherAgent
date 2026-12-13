@@ -6,9 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/client"
@@ -19,6 +21,7 @@ import (
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tokens"
 	"github.com/featheragent/featheragent/internal/tools"
+	"github.com/featheragent/featheragent/internal/transport"
 	"github.com/featheragent/featheragent/internal/tui"
 	"github.com/featheragent/featheragent/internal/usage"
 )
@@ -63,11 +66,19 @@ func run(args []string, stdout, stderr io.Writer) error {
 	demoMode := flags.Bool("demo", false, "show the safe, simulated TUI demo")
 	headless := flags.Bool("headless", false, "run a single prompt without the TUI")
 	setupMode := flags.Bool("setup", false, "interactive configuration wizard")
+	serveNetwork := flags.Bool("serve-local", false, "serve the authenticated local network API")
+	listenAddr := flags.String("listen", "127.0.0.1:8765", "loopback address for --serve-local")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
+	}
+	if *serveNetwork {
+		if *mock || *demoMode || *headless || *tuiMode || *list || *resumeID != "" || flags.NArg() != 0 {
+			return errors.New("--serve-local cannot be combined with execution modes or prompts")
+		}
+		return serveLocal(*listenAddr, stdout)
 	}
 	if *setupMode {
 		if *mock || *live || *list || *resumeID != "" || *demoMode || *headless {
@@ -309,4 +320,39 @@ func execute(stdout, stderr io.Writer, runtime *sessions.Runtime, input string) 
 	fmt.Fprintln(stdout)
 	fmt.Fprintf(stderr, "[session %s]\n", runtime.Session.ID)
 	return nil
+}
+
+func serveLocal(addr string, stdout io.Writer) error {
+	store, err := sessions.DefaultStore()
+	if err != nil {
+		return err
+	}
+	us, err := usage.DefaultStore()
+	if err != nil {
+		return err
+	}
+	gw, err := gateway.New(gateway.Options{Store: store, UsageStore: us, Live: true, Interactive: true})
+	if err != nil {
+		return err
+	}
+	defer gw.Shutdown()
+	token, err := transport.GenerateToken()
+	if err != nil {
+		return err
+	}
+	api := client.NewGatewayAdapter(gw, store)
+	srv, err := transport.NewServer(api, token)
+	if err != nil {
+		return err
+	}
+	listener, err := srv.Listen(addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	if _, err = fmt.Fprintf(stdout, "FeatherAgent local gateway listening at http://%s\nAuthentication token (shown once): %s\n", listener.Addr(), token); err != nil {
+		return err
+	}
+	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	return httpSrv.Serve(listener)
 }

@@ -86,6 +86,12 @@ type Subscription struct {
 	closeOnce        sync.Once
 }
 
+// NewRemoteSubscription constructs a subscription for a non-in-process transport.
+// The caller owns closing done after the stream terminates.
+func NewRemoteSubscription(snapshot Snapshot, replay []Event, recovery bool, events <-chan Event, done <-chan struct{}, closeFn func()) *Subscription {
+	return &Subscription{Snapshot: snapshot, Replay: replay, RecoveryRequired: recovery, Events: events, done: done, close: closeFn}
+}
+
 // Close detaches this subscriber without cancelling session work or releasing
 // the gateway-owned runtime. It is safe to call repeatedly.
 func (s *Subscription) Close() {
