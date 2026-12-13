@@ -90,6 +90,37 @@ func TestConfigSharedUpdateBroadcastAndPersists(t *testing.T) {
 		t.Fatalf("persisted file %q %v", contents, e)
 	}
 }
+func TestSharedPermissionConfigIsPersistedButNotAppliedToLiveRuntime(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := g.Config(s.Session.ID, ConfigSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := "plan"
+	if err := g.UpdateConfig(context.Background(), s.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{Permissions: &config.Permissions{Mode: mode}}}); err != nil {
+		t.Fatal(err)
+	}
+	persisted, err := config.ReadManaged(dir, ConfigProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Permissions.Mode != mode {
+		t.Fatalf("persisted permission mode = %q, want %q", persisted.Permissions.Mode, mode)
+	}
+	after, err := g.Config(s.Session.ID, ConfigSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.SessionPermission != before.SessionPermission {
+		t.Fatalf("live permission mode changed unexpectedly: before=%q after=%q", before.SessionPermission, after.SessionPermission)
+	}
+}
+
 func TestConfigRejectsInvalidModeAndEffort(t *testing.T) {
 	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
 	g, dir := testGateway(t)
