@@ -158,3 +158,60 @@ func TestProjectOverridesGlobalForEffectiveManagedRead(t *testing.T) {
 		t.Fatalf("global update overrode project: %d", cfg.Budget.MaxTokens)
 	}
 }
+
+func TestReadManagedDistinguishesExplicitLayerAndInheritance(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "home"))
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(work, 0700); err != nil {
+		t.Fatal(err)
+	}
+	global := filepath.Join(root, "home", "featheragent", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(global), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(global, []byte("context:\n  window_tokens: 9000\nrtk:\n  enabled: true\nsubagent_concurrency: 3\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(work, ".featheragent", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(project), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(project, []byte("context:\n  window_tokens: 0\nrtk:\n  enabled: false\nsubagent_concurrency: 0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gv, err := ReadManaged(work, ScopeGlobal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pv, err := ReadManaged(work, ScopeProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gv.Context.WindowTokens != 9000 || !gv.Presence["context"] {
+		t.Fatalf("global explicit view: %+v", gv)
+	}
+	if pv.Context.WindowTokens != 0 || !pv.Presence["context"] || pv.RTK.Enabled == nil || *pv.RTK.Enabled || pv.SubagentConcurrency != 0 || !pv.Presence["subagent_concurrency"] {
+		t.Fatalf("project explicit zero/false: %+v", pv)
+	}
+	effective, err := Load(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if effective.Context.WindowTokens != 0 || effective.RTK.Enabled == nil || *effective.RTK.Enabled || effective.SubagentConcurrency != 0 {
+		t.Fatalf("effective override not honored: %+v", effective)
+	}
+	if err := UpdateManaged(work, ScopeProject, ManagedPatch{Budget: &Budget{MaxTokens: 42}}); err != nil {
+		t.Fatal(err)
+	}
+	pv, err = ReadManaged(work, ScopeProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pv.Context.WindowTokens != 0 || pv.RTK.Enabled == nil || *pv.RTK.Enabled || pv.Budget.MaxTokens != 42 {
+		t.Fatalf("reload lost explicit values: %+v", pv)
+	}
+	if err := UpdateManaged(work, ScopeProject, ManagedPatch{Context: nil}); err != nil {
+		t.Fatal(err)
+	}
+}

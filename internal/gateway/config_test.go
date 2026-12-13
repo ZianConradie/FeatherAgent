@@ -280,3 +280,72 @@ func TestConfigPropagationProjectGlobalAndSnapshots(t *testing.T) {
 		t.Fatalf("reconnect effective config: %+v", latest.Snapshot.Configuration)
 	}
 }
+
+func TestConfigViewExposesLayerAndEffectiveValuesAndBroadcasts(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	a, _ := g.Create(context.Background(), dir)
+	b, _ := g.Create(context.Background(), dir)
+	global := config.Context{WindowTokens: 81000}
+	project := config.Context{WindowTokens: 42000}
+	falseValue := false
+	zero := 0
+	if err := config.UpdateManaged(dir, config.ScopeGlobal, config.ManagedPatch{Context: &global, RTK: &config.RTK{Enabled: &falseValue}, SubagentConcurrency: ptrInt(5)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.UpdateManaged(dir, config.ScopeProject, config.ManagedPatch{Context: &project, RTK: &config.RTK{Enabled: &falseValue}, SubagentConcurrency: &zero}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := g.Config(a.Session.ID, ConfigProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Context.WindowTokens != 42000 || view.Layer.Context.WindowTokens != 42000 || !view.Layer.Presence["context"] || view.Layer.RTK.Enabled == nil || *view.Layer.RTK.Enabled || view.Layer.SubagentConcurrency != 0 || !view.Layer.Presence["subagent_concurrency"] {
+		t.Fatalf("project view: %+v", view)
+	}
+	globalView, err := g.Config(a.Session.ID, ConfigGlobal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if globalView.Context.WindowTokens != 42000 || globalView.Layer.Context.WindowTokens != 81000 {
+		t.Fatalf("effective/global layer mismatch: %+v", globalView)
+	}
+	sub, err := g.Subscribe(a.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	other, err := g.Subscribe(b.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	updated := config.Context{WindowTokens: 50000}
+	if err := g.UpdateConfig(context.Background(), a.Session.ID, ConfigUpdate{Scope: ConfigGlobal, Patch: config.ManagedPatch{Context: &updated}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-sub.Events:
+		if ev.Event.Type != "config.changed" {
+			t.Fatalf("event %s", ev.Event.Type)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("config notification missing")
+	}
+	select {
+	case ev := <-other.Events:
+		if ev.Event.Type != "config.changed" {
+			t.Fatalf("unexpected event %s", ev.Event.Type)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("same-project client missed global config change")
+	}
+	got, err := g.Config(b.Session.ID, ConfigProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Context.WindowTokens != 42000 {
+		t.Fatalf("project isolation/inheritance lost: %+v", got)
+	}
+}
+func ptrInt(v int) *int { return &v }

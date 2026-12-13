@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -29,6 +30,8 @@ const (
 // Provider credentials are represented only by environment variable names.
 type ManagedConfig struct {
 	Scope               Scope                  `json:"scope"`
+	Presence            map[string]bool        `json:"presence"`
+	Explicit            map[string]any         `json:"explicit"`
 	Providers           map[string]Provider    `json:"providers"`
 	Models              map[string]string      `json:"models"`
 	Subagents           map[string]Subagent    `json:"subagents"`
@@ -46,11 +49,73 @@ func ReadManaged(workDir string, scope Scope) (ManagedConfig, error) {
 	if scope != ScopeProject && scope != ScopeGlobal {
 		return ManagedConfig{}, fmt.Errorf("invalid config scope %q", scope)
 	}
-	cfg, err := Load(workDir)
+	_, err := Load(workDir)
 	if err != nil {
 		return ManagedConfig{}, err
 	}
-	return managed(cfg, scope), nil
+	path, err := managedPath(workDir, scope)
+	if err != nil {
+		return ManagedConfig{}, err
+	}
+	layer, err := readConfigLayer(path)
+	if err != nil {
+		return ManagedConfig{}, err
+	}
+	encoded, err := json.Marshal(layer)
+	if err != nil {
+		return ManagedConfig{}, err
+	}
+	var explicit Config
+	if err := json.Unmarshal(encoded, &explicit); err != nil {
+		return ManagedConfig{}, err
+	}
+	out := managed(explicit, scope)
+	if scope == ScopeProject {
+		inherited, e := Load(workDir)
+		if e != nil {
+			return ManagedConfig{}, e
+		}
+		out = managed(inherited, scope)
+		if _, ok := layer["providers"]; ok {
+			out.Providers = explicit.Providers
+		}
+		if _, ok := layer["models"]; ok {
+			out.Models = explicit.Models
+		}
+		if _, ok := layer["subagents"]; ok {
+			out.Subagents = explicit.Subagents
+		}
+		if _, ok := layer["mcp"]; ok {
+			out.MCP = explicit.MCP
+		}
+		if _, ok := layer["permissions"]; ok {
+			out.Permissions = explicit.Permissions
+		}
+		if _, ok := layer["rtk"]; ok {
+			out.RTK = explicit.RTK
+		}
+		if _, ok := layer["context"]; ok {
+			out.Context = explicit.Context
+		}
+		if _, ok := layer["budget"]; ok {
+			out.Budget = explicit.Budget
+		}
+		if _, ok := layer["web"]; ok {
+			out.Web = explicit.Web
+		}
+		if _, ok := layer["subagent_concurrency"]; ok {
+			out.SubagentConcurrency = explicit.SubagentConcurrency
+		}
+		if _, ok := layer["max_panes"]; ok {
+			out.MaxPanes = explicit.MaxPanes
+		}
+	}
+	out.Explicit = layer
+	out.Presence = make(map[string]bool)
+	for _, key := range []string{"providers", "models", "subagents", "permissions", "rtk", "context", "budget", "web", "subagent_concurrency", "max_panes", "mcp"} {
+		_, out.Presence[key] = layer[key]
+	}
+	return out, nil
 }
 func managed(c Config, s Scope) ManagedConfig {
 	return ManagedConfig{Scope: s, Providers: cloneProviders(c.Providers), Models: cloneModels(c.Models), Subagents: cloneProfiles(c.Subagents), Permissions: c.Permissions, RTK: c.RTK, Context: c.Context, Budget: c.Budget, Web: c.Web, SubagentConcurrency: c.SubagentConcurrency, MaxPanes: c.MaxPanes, MCP: cloneIntegrations(c.MCP)}

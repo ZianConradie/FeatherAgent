@@ -23,7 +23,24 @@ const (
 	ConfigSession ConfigScope = "session"
 )
 
+type ConfigLayerView struct {
+	Providers           map[string]config.Provider    `json:"providers"`
+	Models              map[string]string             `json:"models"`
+	Subagents           map[string]config.Subagent    `json:"subagents"`
+	MCP                 map[string]config.Integration `json:"mcp,omitempty"`
+	Permissions         config.Permissions            `json:"permissions"`
+	RTK                 config.RTK                    `json:"rtk"`
+	Context             config.Context                `json:"context"`
+	Budget              config.Budget                 `json:"budget"`
+	Web                 config.Web                    `json:"web"`
+	SubagentConcurrency int                           `json:"subagent_concurrency"`
+	MaxPanes            int                           `json:"max_panes"`
+	Presence            map[string]bool               `json:"presence"`
+	Explicit            map[string]any                `json:"explicit"`
+}
+
 type ConfigView struct {
+	Layer               ConfigLayerView               `json:"layer"`
 	Scope               ConfigScope                   `json:"scope"`
 	Providers           map[string]config.Provider    `json:"providers"`
 	Models              map[string]string             `json:"models"`
@@ -77,6 +94,11 @@ func (g *Gateway) Config(id string, scope ConfigScope) (ConfigView, error) {
 	if err != nil {
 		return ConfigView{}, err
 	}
+	effective, err := config.Load(workDir)
+	if err != nil {
+		return ConfigView{}, err
+	}
+	layer := ConfigLayerView{Providers: v.Providers, Models: v.Models, Subagents: v.Subagents, MCP: v.MCP, Permissions: v.Permissions, RTK: v.RTK, Context: v.Context, Budget: v.Budget, Web: v.Web, SubagentConcurrency: v.SubagentConcurrency, MaxPanes: v.MaxPanes, Presence: v.Presence, Explicit: v.Explicit}
 	model, effort := sessionModel, sessionEffort
 	if model == "" {
 		if prof, ok := v.Models["default"]; ok {
@@ -86,7 +108,7 @@ func (g *Gateway) Config(id string, scope ConfigScope) (ConfigView, error) {
 			}
 		}
 	}
-	out := ConfigView{Scope: scope, Providers: v.Providers, Models: v.Models, Subagents: v.Subagents, MCP: v.MCP, Permissions: v.Permissions, RTK: v.RTK, Context: v.Context, Budget: v.Budget, Web: v.Web, SubagentConcurrency: v.SubagentConcurrency, MaxPanes: v.MaxPanes, SessionModel: model, SessionEffort: effort, SessionPermission: sessionPermission, RestartRequiredNow: restartNow, RestartRequired: []string{"providers", "context", "budget", "web", "rtk", "subagent_concurrency", "max_panes", "models", "subagents", "mcp"}}
+	out := ConfigView{Scope: scope, Layer: layer, Providers: effective.Providers, Models: effective.Models, Subagents: effective.Subagents, MCP: effective.MCP, Permissions: effective.Permissions, RTK: effective.RTK, Context: effective.Context, Budget: effective.Budget, Web: effective.Web, SubagentConcurrency: effective.SubagentConcurrency, MaxPanes: effective.MaxPanes, SessionModel: model, SessionEffort: effort, SessionPermission: sessionPermission, RestartRequiredNow: restartNow, RestartRequired: []string{"providers", "context", "budget", "web", "rtk", "subagent_concurrency", "max_panes", "models", "subagents", "mcp"}}
 	return *redactConfig(&out, e.redact), nil
 }
 

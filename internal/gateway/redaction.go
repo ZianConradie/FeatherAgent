@@ -217,6 +217,26 @@ func redactSubagentView(s SubagentView, r redactor) SubagentView {
 func redactConfig(c *ConfigView, r redactor) *ConfigView {
 	out := *c
 	out.Providers = cloneConfigProviders(c.Providers)
+	out.Layer.Providers = cloneConfigProviders(c.Layer.Providers)
+	for n, p := range out.Layer.Providers {
+		p.BaseURL = redactText(p.BaseURL, r)
+		p.APIKeyEnv = redactText(p.APIKeyEnv, r)
+		out.Layer.Providers[n] = p
+	}
+	out.Layer.MCP = cloneConfigIntegrations(c.Layer.MCP)
+	for n, i := range out.Layer.MCP {
+		i.URL = redactURL(i.URL, r)
+		for k, v := range i.Headers {
+			i.Headers[k] = redactText(v, r)
+		}
+		for k, v := range i.Env {
+			i.Env[k] = redactText(v, r)
+		}
+		for k, v := range i.Args {
+			i.Args[k] = redactText(v, r)
+		}
+		out.Layer.MCP[n] = i
+	}
 	for n, p := range out.Providers {
 		p.BaseURL = redactText(p.BaseURL, r)
 		p.APIKeyEnv = redactText(p.APIKeyEnv, r)
