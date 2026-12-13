@@ -16,10 +16,12 @@ import (
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/interaction"
+	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/subagents"
 	"github.com/featheragent/featheragent/internal/usage"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func testGateway(t *testing.T) (*Gateway, string) {
@@ -1928,4 +1930,177 @@ func TestMCPControlRejectsBusySession(t *testing.T) {
 	}
 	e.active = nil
 	e.mu.Unlock()
+}
+
+func TestMCPStateSnapshotReplayAndSessionIsolation(t *testing.T) {
+	g, dir := testGateway(t)
+	a, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	def := config.Integration{Description: "mock", Transport: "http", URL: "https://mock.invalid", Enabled: &enabled}
+	ma := mcp.NewManager(map[string]config.Integration{"mock": def}, nil, mcp.ManagerOptions{})
+	mb := mcp.NewManager(map[string]config.Integration{"mock": def}, nil, mcp.ManagerOptions{})
+	a.Agent.MCP = ma
+	b.Agent.MCP = mb
+	e, err := g.lockSession(a.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.sequence = 1
+	e.mu.Unlock()
+	sub, err := g.Subscribe(a.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	if err = g.SetMCPEnabled(a.Session.ID, "mock", false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-sub.Events:
+		if ev.Event.Type != "mcp.changed" {
+			t.Fatalf("event=%s", ev.Event.Type)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing event")
+	}
+	snap, err := g.Subscribe(a.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	if len(snap.Snapshot.MCP) != 1 || snap.Snapshot.MCP[0].Enabled {
+		t.Fatalf("snapshot MCP=%+v", snap.Snapshot.MCP)
+	}
+	replay, err := g.Subscribe(a.Session.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Close()
+	found := false
+	for _, ev := range replay.Replay {
+		if ev.Event.Type == "mcp.changed" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing change in replay: %+v", replay.Replay)
+	}
+
+	if !mb.IsEnabled("mock") {
+		t.Fatal("session MCP state leaked")
+	}
+	cfg, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.MCP["mock"].IsEnabled() {
+		t.Fatal("persisted defaults changed")
+	}
+}
+
+type toolNamesProvider struct{ seen chan []string }
+
+func (p toolNamesProvider) Stream(ctx context.Context, r agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	names := []string{}
+	for _, x := range r.Tools {
+		names = append(names, x.Name)
+	}
+	p.seen <- names
+	ev := make(chan agent.StreamEvent, 1)
+	er := make(chan error)
+	ev <- agent.StreamEvent{Finish: true}
+	close(ev)
+	close(er)
+	return ev, er
+}
+func TestDisabledMCPToolsOmittedFromSubsequentRequests(t *testing.T) {
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	session, done := gatewayMockMCP(t)
+	defer done()
+	reg, _ := agent.NewRegistry()
+	manager := mcp.NewManager(map[string]config.Integration{"mock": {Description: "mock", Transport: "http", URL: "https://mock.invalid", Enabled: &enabled}}, reg, mcp.ManagerOptions{Registry: reg, Connect: func(context.Context, config.Integration) (*sdk.ClientSession, error) { return session, nil }})
+	s.Agent.MCP = manager
+	if _, err = manager.Load(context.Background(), "mock"); err != nil {
+		t.Fatal(err)
+	}
+	if err = g.SetMCPEnabled(s.Session.ID, "mock", false); err != nil {
+		t.Fatal(err)
+	}
+	seen := make(chan []string, 1)
+	s.Agent.Provider = toolNamesProvider{seen}
+	h, err := g.Start(context.Background(), s.Session.ID, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	await(t, h)
+	for _, name := range <-seen {
+		if name == "mcp__mock__echo" {
+			t.Fatal("disabled tool exposed to model")
+		}
+	}
+}
+func gatewayMockMCP(t *testing.T) (*sdk.ClientSession, func()) {
+	t.Helper()
+	ctx := context.Background()
+	server := sdk.NewServer(&sdk.Implementation{Name: "mock", Version: "1"}, nil)
+	sdk.AddTool(server, &sdk.Tool{Name: "echo", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *sdk.CallToolRequest, map[string]any) (*sdk.CallToolResult, any, error) {
+		return &sdk.CallToolResult{}, nil, nil
+	})
+	st, ct := sdk.NewInMemoryTransports()
+	go func() { _, _ = server.Connect(ctx, st, nil) }()
+	session, err := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return session, func() { _ = session.Close() }
+}
+
+func TestMCPStatusCredentialRedaction(t *testing.T) {
+	secret := "mcp-secret-value"
+	t.Setenv("MCP_TOKEN", secret)
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	def := config.Integration{Description: "credential " + secret, Transport: "http", URL: "https://mock.invalid", Headers: map[string]string{"Authorization": "env:MCP_TOKEN"}, Enabled: &enabled}
+	if err := config.UpdateManaged(dir, config.ScopeProject, config.ManagedPatch{MCP: map[string]config.Integration{"mock": def}}); err != nil {
+		t.Fatal(err)
+	}
+	manager := mcp.NewManager(map[string]config.Integration{"mock": def}, nil, mcp.ManagerOptions{Connect: func(context.Context, config.Integration) (*sdk.ClientSession, error) {
+		return nil, fmt.Errorf("connection failed: %s", secret)
+	}})
+	s.Agent.MCP = manager
+	e, err := g.lockSession(s.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.redact = newRedactor(secret)
+	e.mu.Unlock()
+	if _, err = g.MCPStatus(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = manager.Load(context.Background(), "mock"); err == nil {
+		t.Fatal("expected connect failure")
+	}
+	statuses, err := g.MCPStatus(s.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(statuses[0].Description, secret) || strings.Contains(statuses[0].LastError, secret) {
+		t.Fatalf("credential leaked in status: %+v", statuses[0])
+	}
 }

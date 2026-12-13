@@ -789,7 +789,7 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 	snapshot := Snapshot{Session: e.session.Session, Messages: redactMessages(e.state, rd), Sequence: e.sequence, Queue: queueState, ContextUsage: contextUsage(e.session, e.state)}
 	snapshot.Configuration, _ = snapshotConfigLocked(e)
 	if manager, ok := e.session.Agent.MCP.(*mcp.Manager); ok {
-		snapshot.MCP = manager.List()
+		snapshot.MCP = redactMCPStatus(manager.List(), e.redact)
 	}
 	if manager, ok := e.session.Subagents.(*subagents.Manager); ok && manager != nil {
 		for _, info := range g.persistedSubagents(e) {
@@ -938,7 +938,7 @@ func (g *Gateway) MCPStatus(id string) ([]mcp.Status, error) {
 	if !ok {
 		return []mcp.Status{}, nil
 	}
-	return manager.List(), nil
+	return redactMCPStatus(manager.List(), e.redact), nil
 }
 
 // SetMCPEnabled changes only this session runtime's live integration state.
@@ -959,7 +959,7 @@ func (g *Gateway) SetMCPEnabled(id, name string, enabled bool) error {
 		return err
 	}
 	e.sequence++
-	ev := Event{SessionID: id, Sequence: e.sequence, Event: agent.Event{Type: "mcp.changed", Data: mustJSON(manager.List())}}
+	ev := Event{SessionID: id, Sequence: e.sequence, Event: agent.Event{Type: "mcp.changed", Data: mustJSON(redactMCPStatus(manager.List(), e.redact))}}
 	e.replay.add(ev, g.replayLimit)
 	for _, sub := range e.subscribers {
 		select {
@@ -971,4 +971,13 @@ func (g *Gateway) SetMCPEnabled(id, name string, enabled bool) error {
 		}
 	}
 	return nil
+}
+
+func redactMCPStatus(status []mcp.Status, r redactor) []mcp.Status {
+	out := append([]mcp.Status(nil), status...)
+	for i := range out {
+		out[i].Description = redactText(out[i].Description, r)
+		out[i].LastError = redactText(out[i].LastError, r)
+	}
+	return out
 }

@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -120,4 +121,32 @@ func TestManagerLiveEnabledStateControlsLoading(t *testing.T) {
 			m.EndTurn()
 		})
 	}
+}
+
+func TestManagerConnectionFailureCanRetry(t *testing.T) {
+	reg, _ := agent.NewRegistry()
+	attempts := 0
+	session, done := newMockClientSession(t)
+	defer done()
+	def := config.Integration{Description: "retry", Transport: "http", URL: "https://mock.invalid"}
+	m := NewManager(map[string]config.Integration{"mock": def}, reg, ManagerOptions{Registry: reg, Connect: func(context.Context, config.Integration) (*sdk.ClientSession, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, fmt.Errorf("temporary secret failure")
+		}
+		return session, nil
+	}})
+	if _, err := m.Load(context.Background(), "mock"); err == nil {
+		t.Fatal("expected initial connection failure")
+	}
+	if got := m.List()[0].LastError; got == "" {
+		t.Fatal("failed connection status lacks error")
+	}
+	if _, err := m.Load(context.Background(), "mock"); err != nil {
+		t.Fatalf("retry failed: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts=%d", attempts)
+	}
+	m.EndTurn()
 }
