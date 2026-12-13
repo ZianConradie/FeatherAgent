@@ -92,6 +92,8 @@ type Usage struct {
 }
 type Config = gateway.ConfigView
 type ConfigUpdate = gateway.ConfigUpdate
+type Skill = gateway.Skill
+type SkillContent = gateway.SkillContent
 type Subagent = gateway.SubagentView
 type API interface {
 	Create(context.Context, string) (Session, error)
@@ -113,6 +115,9 @@ type API interface {
 	History(context.Context, string) ([]HistoryRecord, error)
 	Config(context.Context, string, gateway.ConfigScope) (Config, error)
 	UpdateConfig(context.Context, string, ConfigUpdate) error
+	ListSkills(context.Context, string) ([]Skill, error)
+	ReadSkill(context.Context, string, string, string) (SkillContent, error)
+	InvokeSkill(context.Context, string, string, string) (Turn, error)
 	Usage(context.Context, string) ([]Usage, error)
 	ListSubagents(context.Context, string) ([]Subagent, error)
 	GetSubagent(context.Context, string, string) (Subagent, error)
@@ -479,4 +484,24 @@ func (a *GatewayAdapter) CancelSubagent(c context.Context, id, worker string) er
 		return e
 	}
 	return a.Gateway.CancelSubagent(id, worker)
+}
+
+func (a *GatewayAdapter) ListSkills(c context.Context, id string) ([]Skill, error) {
+	if err := c.Err(); err != nil {
+		return nil, err
+	}
+	return a.Gateway.ListSkills(id)
+}
+func (a *GatewayAdapter) ReadSkill(c context.Context, id, name, file string) (SkillContent, error) {
+	if err := c.Err(); err != nil {
+		return SkillContent{}, err
+	}
+	return a.Gateway.ReadSkill(id, name, file)
+}
+func (a *GatewayAdapter) InvokeSkill(c context.Context, id, name, request string) (Turn, error) {
+	if err := c.Err(); err != nil {
+		return Turn{}, err
+	}
+	h, err := a.Gateway.InvokeSkill(c, id, name, request)
+	return Turn{Events: h.Events, Result: h.Result}, err
 }

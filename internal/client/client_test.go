@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,6 +48,13 @@ func (f fakeAPI) Config(context.Context, string, gateway.ConfigScope) (Config, e
 }
 func (f fakeAPI) UpdateConfig(context.Context, string, ConfigUpdate) error { return nil }
 func (f fakeAPI) Usage(context.Context, string) ([]Usage, error)           { return nil, nil }
+func (f fakeAPI) ListSkills(context.Context, string) ([]Skill, error)      { return nil, nil }
+func (f fakeAPI) ReadSkill(context.Context, string, string, string) (SkillContent, error) {
+	return SkillContent{}, nil
+}
+func (f fakeAPI) InvokeSkill(context.Context, string, string, string) (Turn, error) {
+	return Turn{}, nil
+}
 
 func TestCopySnapshotPreservesMessagesAndInteractionQuestions(t *testing.T) {
 	s := gateway.Snapshot{Session: sessions.Metadata{ID: "s"}, Configuration: &gateway.ConfigView{Context: config.Context{WindowTokens: 42}}, Messages: []agent.Message{{Role: "assistant", Content: "hello", ToolCalls: []agent.ToolCall{{ID: "c", Name: "read", Arguments: json.RawMessage(`{"path":"x"}`)}}}}, Interactions: []gateway.Interaction{{ID: "i", Questions: []interaction.Question{{Question: "pick", Choices: []string{"a", "b"}}}}}}
@@ -160,5 +169,63 @@ func TestCloneIntegrationMapDeepCopiesCredentialFields(t *testing.T) {
 	original := source["mcp"]
 	if original.Args[0] != "one" || original.Env["A"] != "env:TOKEN" || original.Headers["Authorization"] != "env:AUTH" || !*original.Enabled {
 		t.Fatalf("nested config copy aliases source: %+v", original)
+	}
+}
+
+func TestGatewayAdapterSkillOperations(t *testing.T) {
+	root := t.TempDir()
+	project := t.TempDir()
+	g, err := gateway.New(gateway.Options{Store: sessions.NewStore(root + "/sessions")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Shutdown()
+	s, err := g.Create(context.Background(), project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skillDir := project + "/.featheragent/skills/adapter-check"
+	if err = os.MkdirAll(skillDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(skillDir+"/SKILL.md", []byte("---\nname: adapter-check\ndescription: adapter test\n---\nUse this skill."), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := NewGatewayAdapter(g, nil)
+	list, err := a.ListSkills(context.Background(), s.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, item := range list {
+		if item.Name == "adapter-check" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("skill missing through client API: %+v", list)
+	}
+	doc, err := a.ReadSkill(context.Background(), s.Session.ID, "adapter-check", "SKILL.md")
+	if err != nil || !strings.Contains(doc.Content, "Use this skill") {
+		t.Fatalf("read=%+v err=%v", doc, err)
+	}
+	turn, err := a.InvokeSkill(context.Background(), s.Session.ID, "adapter-check", "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range turn.Events {
+	}
+	select {
+	case result := <-turn.Result:
+		if result.Err != nil {
+			t.Fatal(result.Err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("skill turn timed out")
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := a.ListSkills(canceled, s.Session.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled list error=%v", err)
 	}
 }

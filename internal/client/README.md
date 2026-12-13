@@ -8,4 +8,4 @@ The TUI remains unchanged. Session message/tool history is persisted; event repl
 
 Seamless live runtime replacement is deferred. The gateway still has live runtime pointers that can escape internal synchronization, and session-owned mutable state (including in-memory tool state) has no safe transfer/rebinding contract. A future implementation must close those access/lifecycle and ownership gaps before replacing a running runtime bundle.
 
-TUI migration is not yet ready: the gateway/client API does not expose skill list/read/invoke/approval, context compaction, or live MCP enable/disable; side-question usage is not separately attributed. Permission-mode semantics also differ intentionally: shared edits require restart, while a session override is live. See `CAPABILITIES.md` for the full mapping.
+TUI migration is not yet ready: the gateway/client API does not expose context compaction or live MCP enable/disable; side-question usage is not separately attributed. Permission-mode semantics also differ intentionally: shared edits require restart, while a session override is live. See `CAPABILITIES.md` for the full mapping.
