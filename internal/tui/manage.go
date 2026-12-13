@@ -66,6 +66,13 @@ func (m *Model) sessionSwitchBlocked() string {
 	if manager == nil && m.runtime != nil {
 		manager, _ = m.runtime.Subagents.(*subagents.Manager)
 	}
+	if m.executionAPI != nil {
+		for _, worker := range m.nested {
+			if worker != nil && worker.attached != nil && !worker.attached.Done() {
+				return "session switch blocked: subagent still active"
+			}
+		}
+	}
 	if manager != nil && manager.Active() > 0 {
 		return fmt.Sprintf("session switch blocked: %d subagent(s) still active · wait for them to finish or /cancel", manager.Active())
 	}
@@ -75,6 +82,10 @@ func (m *Model) sessionSwitchBlocked() string {
 // startNewSession creates a fresh session record and rebinds the model to
 // the new runtime.
 func (m *Model) startNewSession() {
+	if m.executionAPI != nil {
+		m.startNewClientSession()
+		return
+	}
 	if blocked := m.sessionSwitchBlocked(); blocked != "" {
 		m.status = blocked
 		return
@@ -114,6 +125,10 @@ func (m *Model) startNewSession() {
 
 // resumeSession loads a stored session and rebinds the model to it.
 func (m *Model) resumeSession(id string) {
+	if m.executionAPI != nil {
+		m.resumeClientSession(id)
+		return
+	}
 	if blocked := m.sessionSwitchBlocked(); blocked != "" {
 		m.status = blocked
 		return

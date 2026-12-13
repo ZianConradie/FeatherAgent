@@ -89,6 +89,7 @@ type Model struct {
 	browserAPI                 client.API
 	executionAPI               client.API
 	executionSession           string
+	clientWorkingDir           string
 	attachment                 *client.Subscription
 	lastSequence               uint64
 	clientTurnStarted          bool
@@ -184,6 +185,9 @@ type Model struct {
 func NewClientModel(api client.API, sessionID string) (*Model, error) {
 	m := New(nil)
 	m.browserAPI, m.executionAPI, m.executionSession = api, api, sessionID
+	if session, err := api.Resume(context.Background(), sessionID); err == nil {
+		m.clientWorkingDir = session.WorkingDir
+	}
 	if err := m.attachClientSession(); err != nil {
 		return nil, err
 	}
@@ -1442,7 +1446,11 @@ func (m *Model) handleInput(text string) tea.Cmd {
 	case text == "/help":
 		m.overlay = "Commands: /new · /sessions · /model · /providers · /settings · /clear · /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /mcp · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
 	case text == "/new":
-		m.startNewSession()
+		if m.executionAPI != nil {
+			m.startNewClientSession()
+		} else {
+			m.startNewSession()
+		}
 	case text == "/sessions":
 		m.openSessionsOverlay()
 	case text == "/model":

@@ -193,9 +193,13 @@ func (m *Model) openSessionEntries(entries []sessionEntry) {
 		return
 	}
 	browser := &sessionBrowser{entries: entries}
-	if m.runtime != nil {
+	if m.runtime != nil || m.executionAPI != nil {
 		for i, entry := range entries {
-			if entry.ID == m.runtime.Session.ID {
+			current := m.executionSession
+			if m.runtime != nil {
+				current = m.runtime.Session.ID
+			}
+			if entry.ID == current {
 				browser.index = i
 				break
 			}
