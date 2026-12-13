@@ -85,31 +85,33 @@ type approvalClosedMsg struct{}
 type tickMsg time.Time
 
 type Model struct {
-	runtime                  *sessions.Runtime
-	browserAPI               client.API
-	executionAPI             client.API
-	executionSession         string
-	attachment               *client.Subscription
-	lastSequence             uint64
-	clientTurnStarted        bool
-	pendingClientInteraction *client.Interaction
-	clientTurnID             string
-	clientPermissionMode     string
-	input                    textarea.Model
-	panes                    *PaneManager
-	focus                    layout.ID
-	callPanes                map[string]layout.ID
-	queued                   []string
-	clientQueue              []gateway.QueuedMessage
-	clientQueuePaused        bool
-	clientSideQuestions      []client.SideQuestion
-	clientSideQuestionsMu    sync.Mutex
-	steering                 chan string
-	turnCancel               context.CancelFunc
-	turnActive               bool
-	turnEvents               <-chan agent.Event
-	turnResult               <-chan agent.Result
-	snapshot                 []agent.Message
+	runtime                    *sessions.Runtime
+	browserAPI                 client.API
+	executionAPI               client.API
+	executionSession           string
+	attachment                 *client.Subscription
+	lastSequence               uint64
+	clientTurnStarted          bool
+	pendingClientInteraction   *client.Interaction
+	clientSubagentInteractions map[string]client.Interaction
+	clientFocusPane            layout.ID
+	clientTurnID               string
+	clientPermissionMode       string
+	input                      textarea.Model
+	panes                      *PaneManager
+	focus                      layout.ID
+	callPanes                  map[string]layout.ID
+	queued                     []string
+	clientQueue                []gateway.QueuedMessage
+	clientQueuePaused          bool
+	clientSideQuestions        []client.SideQuestion
+	clientSideQuestionsMu      sync.Mutex
+	steering                   chan string
+	turnCancel                 context.CancelFunc
+	turnActive                 bool
+	turnEvents                 <-chan agent.Event
+	turnResult                 <-chan agent.Result
+	snapshot                   []agent.Message
 	// contextTokens caches the estimated prompt/context token count so status
 	// refreshes do not re-tokenize the whole conversation.
 	contextTokens      int
@@ -1598,6 +1600,9 @@ func (m *Model) startTurn(text string) tea.Cmd {
 	// messages wait until they actually start.
 	m.clearCompletedPanes()
 	if m.executionAPI != nil {
+		if id := m.nestedIDs[m.focus]; id != "" {
+			return m.clientSubagentAction(id, "message", text)
+		}
 		return m.startClientTurn(text)
 	}
 	if m.attached != nil {
