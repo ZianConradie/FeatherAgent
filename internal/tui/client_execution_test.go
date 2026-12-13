@@ -80,6 +80,127 @@ func clientModelFixture(t *testing.T) (*Model, client.API, *gateway.Gateway, str
 	return m, api, g, runtime.Session.ID
 }
 
+func TestClientSessionLifecycleAndDetachedExecution(t *testing.T) {
+	m, api, g, id := clientModelFixture(t)
+	m.width, m.height = 100, 36
+	first, err := g.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// /new creates a new session through the API and leaves the original runtime owned by the gateway.
+	oldSub := m.attachment
+	m.startNewSession()
+	second := m.executionSession
+	if second == id || m.executionAPI == nil || m.attachment == nil || m.attachment == oldSub {
+		t.Fatalf("/new failed to rebind: old=%s new=%s", id, second)
+	}
+	if got, e := g.Get(id); e != nil || got != first {
+		t.Fatalf("old session runtime lost: %p %v", got, e)
+	}
+	// Persist real conversation records, then resume from the persisted session store.
+	if err := first.Store.Append(id, sessions.Record{Type: "user_message", Content: "persisted prompt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Store.Append(id, sessions.Record{Type: "assistant_delta", Content: "persisted answer"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.CloseSession(id); err != nil {
+		t.Fatal(err)
+	}
+	m.resumeSession(id)
+	if m.executionSession != id {
+		t.Fatal("resume did not select persisted session")
+	}
+	body := ""
+	for _, b := range m.panes.Panes[ChatPaneID].Blocks {
+		body += b.Content
+	}
+	if !strings.Contains(body, "persisted prompt") || !strings.Contains(body, "persisted answer") {
+		t.Fatalf("persisted conversation not restored: %q", body)
+	}
+	first, err = g.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Run a held request, detach to another session, then reattach without cancelling it.
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	first.Agent.Provider = tuiClientProvider{text: "returning result", started: started, release: release}
+	cmd := m.startTurn("hold across detach")
+	done := make(chan struct{})
+	go func() { cmd(); close(done) }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("provider did not start")
+	}
+	m.resumeSession(second)
+	select {
+	case <-done:
+		t.Fatal("detaching cancelled/joined execution unexpectedly")
+	default:
+	}
+	sub, err := api.Subscribe(context.Background(), id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub.Snapshot.ActiveTurnID == "" {
+		t.Fatal("detached session no longer active")
+	}
+	sub.Close()
+	m.resumeSession(id)
+	if !m.turnActive || m.clientTurnID == "" {
+		t.Fatal("active execution not restored on return")
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("held execution did not finish")
+	}
+	// A stale event from the prior view is rejected by session identity.
+	oldSequence := m.lastSequence
+	m.turnActive = true
+	m.status = "current state"
+	finished := m.agentState
+	m.Update(clientResultMsg{session: second, result: agent.Result{}})
+	if !m.turnActive || m.status != "current state" || m.agentState != finished {
+		t.Fatal("stale completion mutated current session")
+	}
+	stale := client.Event{SessionID: second, Sequence: oldSequence + 1, Event: agent.Event{Type: agent.EventTextDelta, Text: "stale leak"}}
+	m.consumeClientEvent(stale)
+	if m.lastSequence != oldSequence {
+		t.Fatal("stale previous-session event advanced view")
+	}
+	body = ""
+	for _, b := range m.panes.Panes[ChatPaneID].Blocks {
+		body += b.Content
+	}
+	if strings.Contains(body, "stale leak") {
+		t.Fatal("stale event affected current view")
+	}
+	// Gateway owns runtimes; closing a view only detaches, shutdown owns cleanup.
+	m.CloseClient()
+	if _, err := g.Get(id); err != nil {
+		t.Fatalf("client detach closed runtime: %v", err)
+	}
+	if err := g.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Get(id); err == nil {
+		t.Fatal("gateway shutdown retained runtime")
+	}
+}
+
+func TestClientNewSessionUsesClientWorkingDirectory(t *testing.T) {
+	m, _, _, _ := clientModelFixture(t)
+	want := m.clientWorkingDir
+	m.startNewSession()
+	if m.clientWorkingDir != want || m.executionSession == "" {
+		t.Fatalf("new session lost workdir: %q want %q", m.clientWorkingDir, want)
+	}
+}
+
 func TestClientExecutionUsesSubscriptionExactlyOnce(t *testing.T) {
 	m, _, _, _ := clientModelFixture(t)
 	cmd := m.startTurn("hello")

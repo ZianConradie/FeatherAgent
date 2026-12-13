@@ -46,6 +46,9 @@ func (m *Model) sessionStore() *sessions.Store {
 
 // workingDir returns the current session working directory.
 func (m *Model) workingDir() string {
+	if m.clientWorkingDir != "" {
+		return m.clientWorkingDir
+	}
 	if m.runtime != nil && m.runtime.Session.WorkingDir != "" {
 		return m.runtime.Session.WorkingDir
 	}
@@ -59,6 +62,10 @@ func (m *Model) workingDir() string {
 // now. Browsing /sessions stays available; only /new and resumption are
 // gated, because both rebind todo ownership and subagent persistence.
 func (m *Model) sessionSwitchBlocked() string {
+	if m.executionAPI != nil {
+		// Execution belongs to the gateway, not this view; switching detaches only.
+		return ""
+	}
 	if m.turnActive {
 		return "session switch blocked: the current turn is still active · wait for it to finish or /cancel"
 	}

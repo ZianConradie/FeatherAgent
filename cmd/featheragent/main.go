@@ -11,8 +11,10 @@ import (
 	"strings"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/client"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/demo"
+	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/runtimebuild"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tokens"
@@ -25,6 +27,8 @@ const version = "v0.4.0"
 
 var launchTUI = tui.Run
 var launchDemoTUI = tui.RunWithPrompt
+var launchClientTUI = tui.RunClient
+var launchClientTUIWithPrompt = tui.RunClientWithPrompt
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
@@ -126,6 +130,33 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	counter := tokens.New()
 	input := strings.TrimSpace(strings.Join(flags.Args(), " "))
+	if *live && *tuiMode {
+		gw, e := gateway.New(gateway.Options{Store: store, UsageStore: usageStore, Live: true, Interactive: true})
+		if e != nil {
+			return e
+		}
+		defer gw.Shutdown()
+		api := client.NewGatewayAdapter(gw, store)
+		var session client.Session
+		if *resumeID != "" {
+			session, e = api.Resume(context.Background(), *resumeID)
+		} else {
+			dir, _ := resolveArgs(flags.Args())
+			if dir == "" {
+				dir, e = os.Getwd()
+			}
+			if e == nil {
+				session, e = api.Create(context.Background(), dir)
+			}
+		}
+		if e != nil {
+			return e
+		}
+		if input != "" {
+			return launchClientTUIWithPrompt(api, session.ID, input)
+		}
+		return launchClientTUI(api, session.ID)
+	}
 	if *resumeID != "" {
 		session, err := store.Load(*resumeID)
 		if err != nil {

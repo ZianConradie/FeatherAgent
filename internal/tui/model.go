@@ -31,10 +31,13 @@ import (
 
 type eventMsg struct{ event agent.Event }
 type clientEventMsg struct{ event client.Event }
-type clientResultMsg struct{ result agent.Result }
 type clientInteractionMsg struct{ item client.Interaction }
 type clientStreamClosedMsg struct{}
 type clientSteerMsg struct{ err error }
+type clientResultMsg struct {
+	session string
+	result  agent.Result
+}
 type clientQueueActionMsg struct {
 	action string
 	err    error
@@ -241,6 +244,25 @@ func New(runtime *sessions.Runtime) *Model {
 	return model
 }
 
+// RunClient starts the TUI against a caller-owned API. It detaches on exit and does not close the gateway.
+func RunClient(api client.API, sessionID string) error { return runClient(api, sessionID, "") }
+func RunClientWithPrompt(api client.API, sessionID, prompt string) error {
+	return runClient(api, sessionID, prompt)
+}
+func runClient(api client.API, sessionID, prompt string) error {
+	m, err := NewClientModel(api, sessionID)
+	if err != nil {
+		return err
+	}
+	m.initialPrompt = prompt
+	restore := enableEnhancedKeys()
+	defer restore()
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	_, err = p.Run()
+	m.CloseClient()
+	return err
+}
+
 func Run(runtime *sessions.Runtime) error {
 	return run(runtime, "")
 }
@@ -297,6 +319,14 @@ func (m *Model) attachClientSession() error {
 	m.clientQueuePaused = sub.Snapshot.Queue.Paused
 	history, historyErr := m.executionAPI.History(context.Background(), m.executionSession)
 	if historyErr == nil {
+		p := m.panes.Panes[ChatPaneID]
+		p.Blocks = nil
+		p.Content = ""
+		records := make([]sessions.Record, 0, len(history))
+		for _, r := range history {
+			records = append(records, sessions.Record{Type: r.Type, Content: r.Content})
+		}
+		restoreChatRecords(p, records)
 		m.restoreClientHistory(history)
 	}
 	pending, err := m.executionAPI.PendingInteractions(context.Background(), m.executionSession)
@@ -381,15 +411,15 @@ func (m *Model) startClientTurn(text string) tea.Cmd {
 	return func() tea.Msg {
 		turn, err := api.Start(context.Background(), id, text)
 		if err != nil {
-			return clientResultMsg{result: agent.Result{Err: err}}
+			return clientResultMsg{session: id, result: agent.Result{Err: err}}
 		}
 		for ev := range turn.Events {
 			_ = ev
 		} // authoritative rendering comes only through subscription
 		if turn.Result == nil {
-			return clientResultMsg{}
+			return clientResultMsg{session: id}
 		}
-		return clientResultMsg{result: <-turn.Result}
+		return clientResultMsg{session: id, result: <-turn.Result}
 	}
 }
 
@@ -679,7 +709,7 @@ func (m *Model) handleClientInteractionKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	return true, func() tea.Msg {
 		err := api.RespondInteraction(context.Background(), id, item.TurnID, item.ID, answers)
 		if err != nil {
-			return clientResultMsg{result: agent.Result{Err: err}}
+			return clientResultMsg{session: id, result: agent.Result{Err: err}}
 		}
 		return nil
 	}
@@ -694,7 +724,7 @@ func (m *Model) cancelClientTurn() tea.Cmd {
 	return func() tea.Msg {
 		err := api.Cancel(context.Background(), id)
 		if err != nil {
-			return clientResultMsg{result: agent.Result{Err: err}}
+			return clientResultMsg{session: id, result: agent.Result{Err: err}}
 		}
 		return nil
 	}
@@ -990,13 +1020,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = "working · skill " + msg.name
 		m.turnActive = true
 		m.clientTurnStarted = true
+		sessionID := m.executionSession
 		return m, func() tea.Msg {
 			for range msg.turn.Events {
 			}
 			result := <-msg.turn.Result
-			return clientResultMsg{result: result}
+			return clientResultMsg{session: sessionID, result: result}
 		}
 	case clientResultMsg:
+		if m.executionAPI != nil && msg.session != m.executionSession {
+			return m, nil
+		}
 		m.finishClientTurn(msg.result)
 		if m.executionAPI != nil {
 			return m, m.refreshClientSnapshot()
@@ -1659,6 +1693,8 @@ func (m *Model) startTurn(text string) tea.Cmd {
 	m.clearCompletedPanes()
 	if m.executionAPI != nil {
 		if id := m.nestedIDs[m.focus]; id != "" {
+			m.addChatMessage("user", text)
+			m.status = "sending message to subagent"
 			return m.clientSubagentAction(id, "message", text)
 		}
 		return m.startClientTurn(text)
@@ -1713,6 +1749,9 @@ func (m *Model) runtimeUsage() *usage.Tracker {
 }
 
 func (m *Model) sessionID() string {
+	if m.executionAPI != nil {
+		return m.executionSession
+	}
 	if m.runtime == nil {
 		return ""
 	}
@@ -1720,6 +1759,9 @@ func (m *Model) sessionID() string {
 }
 
 func (m *Model) contextWindow() int {
+	if m.executionAPI != nil {
+		return m.clientContext.WindowTokens
+	}
 	if m.runtime == nil {
 		return 0
 	}
@@ -1728,6 +1770,11 @@ func (m *Model) contextWindow() int {
 
 func (m *Model) contextTokenCount() int {
 	if m.contextTokensValid {
+		return m.contextTokens
+	}
+	if m.executionAPI != nil {
+		m.contextTokens = m.clientContext.UsedTokens
+		m.contextTokensValid = true
 		return m.contextTokens
 	}
 	if m.runtime == nil || m.runtime.Agent.Tokens == nil {
