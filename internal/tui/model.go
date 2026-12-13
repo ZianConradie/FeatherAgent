@@ -32,6 +32,10 @@ type clientEventMsg struct{ event client.Event }
 type clientResultMsg struct{ result agent.Result }
 type clientInteractionMsg struct{ item client.Interaction }
 type clientStreamClosedMsg struct{}
+type clientRefreshMsg struct {
+	snapshot client.Snapshot
+	err      error
+}
 type eventClosedMsg struct{}
 type resultMsg struct{ result agent.Result }
 type btwMsg struct {
@@ -251,13 +255,13 @@ func (m *Model) attachClientSession() error {
 		m.attachment = nil
 		return err
 	}
-	if len(pending) > 0 {
+	m.applyExecutionSnapshot(sub.Snapshot)
+	if len(sub.Snapshot.Interactions) > 0 {
+		for _, item := range sub.Snapshot.Interactions {
+			m.showClientInteraction(item)
+		}
+	} else if len(pending) > 0 {
 		m.showClientInteraction(pending[0])
-	}
-	m.turnActive = len(pending) > 0 || len(sub.Snapshot.Queue.Messages) > 0
-	if m.turnActive {
-		m.status = "working"
-		m.agentState = "THINKING"
 	}
 	return nil
 }
@@ -342,6 +346,9 @@ func (m *Model) consumeClientEvent(wrapped client.Event) {
 		return
 	}
 	m.lastSequence = wrapped.Sequence
+	if wrapped.Queue != nil && wrapped.Queue.Action == "paused" && m.clientTurnID != "" {
+		m.status = "cancelling"
+	}
 	ev := wrapped.Event
 	if ev.Type == agent.EventStarted {
 		m.turnActive = true
@@ -372,7 +379,7 @@ func (m *Model) consumeClientEvent(wrapped client.Event) {
 	if ev.Type == agent.EventCompleted || ev.Type == agent.EventCancelled || ev.Type == agent.EventFailed {
 		m.turnActive = false
 		m.clientTurnStarted = false
-		m.clientTurnID = wrapped.TurnID
+		m.clientTurnID = ""
 		m.turnCancel = nil
 	}
 }
@@ -391,6 +398,25 @@ func (m *Model) recoverClientSnapshot() {
 	old.Close()
 	m.applyClientSnapshot(sub.Snapshot)
 }
+func (m *Model) applyExecutionSnapshot(snapshot client.Snapshot) {
+	m.clientTurnID = snapshot.ActiveTurnID
+	m.turnActive = snapshot.ExecutionState == gateway.ExecutionRunning || snapshot.ExecutionState == gateway.ExecutionCancelling
+	m.clientTurnStarted = m.turnActive
+	if m.turnActive {
+		if snapshot.ExecutionState == gateway.ExecutionCancelling {
+			m.status = "cancelling"
+		} else {
+			m.status = "working"
+		}
+		m.agentState = "THINKING"
+	} else {
+		m.status = "ready"
+		if m.agentState == "THINKING" || m.agentState == "WORKING" {
+			m.agentState = "READY"
+		}
+	}
+}
+
 func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
 	m.lastSequence = snapshot.Sequence
 	var messages []agent.Message
@@ -403,13 +429,7 @@ func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
 	}
 	m.setSnapshot(messages)
 	m.restoreClientChat(messages)
-	m.turnActive = len(snapshot.Queue.Messages) > 0 || len(snapshot.Interactions) > 0
-	if m.turnActive {
-		m.status = "working"
-		m.agentState = "THINKING"
-	} else {
-		m.status = "session state recovered"
-	}
+	m.applyExecutionSnapshot(snapshot)
 	for _, item := range snapshot.Interactions {
 		m.showClientInteraction(item)
 	}
@@ -488,6 +508,10 @@ func (m *Model) handleClientInteractionKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 }
 
 func (m *Model) cancelClientTurn() tea.Cmd {
+	if m.executionAPI == nil || !m.turnActive || m.clientTurnID == "" {
+		m.status = "no active client turn"
+		return nil
+	}
 	api, id := m.executionAPI, m.executionSession
 	return func() tea.Msg {
 		err := api.Cancel(context.Background(), id)
@@ -516,6 +540,17 @@ func (m *Model) finishClientTurn(result agent.Result) {
 func (m *Model) clientStreamEnded() {
 	if m.attachment != nil && m.executionAPI != nil {
 		m.status = "event stream closed"
+	}
+}
+func (m *Model) refreshClientSnapshot() tea.Cmd {
+	api, id := m.executionAPI, m.executionSession
+	return func() tea.Msg {
+		sub, err := api.Subscribe(context.Background(), id, 0)
+		if err != nil {
+			return clientRefreshMsg{err: err}
+		}
+		defer sub.Close()
+		return clientRefreshMsg{snapshot: sub.Snapshot}
 	}
 }
 func (m *Model) reattachClient() tea.Cmd {
@@ -695,6 +730,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case clientResultMsg:
 		m.finishClientTurn(msg.result)
+		if m.executionAPI != nil {
+			return m, m.refreshClientSnapshot()
+		}
+		return m, nil
+	case clientRefreshMsg:
+		if msg.err != nil {
+			m.status = "snapshot refresh failed: " + msg.err.Error()
+		} else {
+			m.applyClientSnapshot(msg.snapshot)
+		}
 		return m, nil
 	case clientStreamClosedMsg:
 		m.clientStreamEnded()

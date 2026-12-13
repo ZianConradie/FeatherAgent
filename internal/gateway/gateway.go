@@ -76,9 +76,10 @@ type entry struct {
 	closeDone                  chan struct{}
 }
 type turn struct {
-	id     string
-	cancel context.CancelFunc
-	done   chan struct{}
+	id         string
+	cancel     context.CancelFunc
+	cancelling bool
+	done       chan struct{}
 }
 type subscriber struct {
 	id     uint64
@@ -456,6 +457,7 @@ func (g *Gateway) Cancel(id string) error {
 			g.publishQueueLocked(e, "paused", "", "")
 		}
 		if t.cancel != nil {
+			t.cancelling = true
 			t.cancel()
 		}
 	}
@@ -516,6 +518,7 @@ func (g *Gateway) closeEntry(e *entry) error {
 	}
 	if t != nil {
 		if t.cancel != nil {
+			t.cancelling = true
 			t.cancel()
 		}
 		<-t.done
@@ -792,7 +795,14 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 	for i := range queueState.Messages {
 		queueState.Messages[i].Text = redactText(queueState.Messages[i].Text, rd)
 	}
-	snapshot := Snapshot{Session: e.session.Session, Messages: redactMessages(e.state, rd), Sequence: e.sequence, Queue: queueState, ContextUsage: contextUsage(e.session, e.state)}
+	snapshot := Snapshot{Session: e.session.Session, Messages: redactMessages(e.state, rd), Sequence: e.sequence, Queue: queueState, ContextUsage: contextUsage(e.session, e.state), ExecutionState: ExecutionIdle}
+	if e.active != nil {
+		snapshot.ActiveTurnID = e.active.id
+		snapshot.ExecutionState = ExecutionRunning
+		if e.active.cancelling {
+			snapshot.ExecutionState = ExecutionCancelling
+		}
+	}
 	snapshot.Configuration, _ = snapshotConfigLocked(e)
 	if manager, ok := e.session.Agent.MCP.(*mcp.Manager); ok {
 		snapshot.MCP = redactMCPStatus(manager.List(), e.redact)

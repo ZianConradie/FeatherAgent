@@ -48,15 +48,17 @@ type QueueState = gateway.QueueState
 type QueueUpdate = gateway.QueueUpdate
 
 type Snapshot struct {
-	MCP           []mcp.Status
-	ContextUsage  gateway.ContextUsage
-	Queue         QueueState
-	Subagents     []Subagent
-	Session       Session
-	Messages      []Message
-	Interactions  []Interaction
-	Configuration *Config
-	Sequence      uint64
+	ActiveTurnID   string
+	ExecutionState gateway.ExecutionState
+	MCP            []mcp.Status
+	ContextUsage   gateway.ContextUsage
+	Queue          QueueState
+	Subagents      []Subagent
+	Session        Session
+	Messages       []Message
+	Interactions   []Interaction
+	Configuration  *Config
+	Sequence       uint64
 }
 type Message struct {
 	Role, Content    string
@@ -310,7 +312,7 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 	return out
 }
 func copySnapshot(s gateway.Snapshot) Snapshot {
-	o := Snapshot{MCP: append([]mcp.Status(nil), s.MCP...), Session: meta(s.Session), Sequence: s.Sequence, ContextUsage: s.ContextUsage, Subagents: append([]Subagent(nil), s.Subagents...), Queue: QueueState{Paused: s.Queue.Paused, Messages: append([]QueuedMessage(nil), s.Queue.Messages...)}}
+	o := Snapshot{ActiveTurnID: s.ActiveTurnID, ExecutionState: s.ExecutionState, MCP: append([]mcp.Status(nil), s.MCP...), Session: meta(s.Session), Sequence: s.Sequence, ContextUsage: s.ContextUsage, Subagents: append([]Subagent(nil), s.Subagents...), Queue: QueueState{Paused: s.Queue.Paused, Messages: append([]QueuedMessage(nil), s.Queue.Messages...)}}
 	if s.Configuration != nil {
 		cfg := *s.Configuration
 		cfg.Providers = cloneProviderMap(cfg.Providers)

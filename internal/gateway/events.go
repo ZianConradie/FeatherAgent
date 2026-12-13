@@ -68,16 +68,26 @@ type SubagentView struct {
 	Usage     any            `json:"usage,omitempty"`
 }
 type ContextUsage = agent.ContextUsage
+type ExecutionState string
+
+const (
+	ExecutionIdle       ExecutionState = "idle"
+	ExecutionRunning    ExecutionState = "running"
+	ExecutionCancelling ExecutionState = "cancelling"
+)
+
 type Snapshot struct {
-	MCP           []mcp.Status      `json:"mcp,omitempty"`
-	ContextUsage  ContextUsage      `json:"context_usage"`
-	Subagents     []SubagentView    `json:"subagents,omitempty"`
-	Configuration *ConfigView       `json:"configuration,omitempty"`
-	Interactions  []Interaction     `json:"interactions,omitempty"`
-	Session       sessions.Metadata `json:"session"`
-	Messages      []agent.Message   `json:"messages"`
-	Sequence      uint64            `json:"sequence"`
-	Queue         QueueState        `json:"queue"`
+	ActiveTurnID   string            `json:"active_turn_id,omitempty"`
+	ExecutionState ExecutionState    `json:"execution_state"`
+	MCP            []mcp.Status      `json:"mcp,omitempty"`
+	ContextUsage   ContextUsage      `json:"context_usage"`
+	Subagents      []SubagentView    `json:"subagents,omitempty"`
+	Configuration  *ConfigView       `json:"configuration,omitempty"`
+	Interactions   []Interaction     `json:"interactions,omitempty"`
+	Session        sessions.Metadata `json:"session"`
+	Messages       []agent.Message   `json:"messages"`
+	Sequence       uint64            `json:"sequence"`
+	Queue          QueueState        `json:"queue"`
 }
 
 type Subscription struct {

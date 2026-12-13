@@ -2146,3 +2146,98 @@ func TestTrackerUsageUpdatesReachOnlyOwningSession(t *testing.T) {
 		t.Fatalf("usage records=%+v err=%v", records, err)
 	}
 }
+
+func TestSnapshotExecutionStateSharesSequencedTurnLifecycle(t *testing.T) {
+	g, dir := testGateway(t)
+	rt, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	rt.Agent.Provider = &gatewayBlockingProvider{entered: entered, release: release}
+	sub, err := g.Subscribe(rt.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	handle, err := g.Start(context.Background(), rt.Session.ID, "hold", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("provider not entered")
+	}
+	active, err := g.Subscribe(rt.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active.Snapshot.ExecutionState != ExecutionRunning || active.Snapshot.ActiveTurnID == "" {
+		t.Fatalf("active snapshot %+v", active.Snapshot)
+	}
+	var started Event
+	select {
+	case started = <-sub.Events:
+	case <-time.After(time.Second):
+		t.Fatal("started event missing")
+	}
+	if started.TurnID != active.Snapshot.ActiveTurnID {
+		t.Fatalf("snapshot turn %q differs from event %q", active.Snapshot.ActiveTurnID, started.TurnID)
+	}
+	if err := g.Cancel(rt.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	cancelling, err := g.Subscribe(rt.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cancelling.Snapshot.ActiveTurnID != active.Snapshot.ActiveTurnID || cancelling.Snapshot.ExecutionState != ExecutionCancelling {
+		t.Fatalf("cancel snapshot %+v", cancelling.Snapshot)
+	}
+	active.Close()
+	cancelling.Close()
+	close(release)
+	_ = <-handle.Result
+	deadline := time.After(time.Second)
+	for {
+		idle, err := g.Subscribe(rt.Session.ID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := idle.Snapshot.ExecutionState
+		idle.Close()
+		if state == ExecutionIdle {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("execution did not become idle: %s", state)
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
+type gatewayBlockingProvider struct {
+	entered chan struct{}
+	release <-chan struct{}
+}
+
+func (p *gatewayBlockingProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	out := make(chan agent.StreamEvent, 1)
+	errs := make(chan error, 1)
+	select {
+	case p.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-p.release:
+		out <- agent.StreamEvent{TextDelta: "ok", Finish: true}
+	case <-ctx.Done():
+		errs <- ctx.Err()
+	}
+	close(out)
+	close(errs)
+	return out, errs
+}

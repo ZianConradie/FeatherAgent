@@ -14,11 +14,31 @@ import (
 	"github.com/featheragent/featheragent/internal/usage"
 )
 
-type tuiClientProvider struct{ text string }
+type tuiClientProvider struct {
+	text    string
+	started chan struct{}
+	release <-chan struct{}
+}
 
 func (p tuiClientProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
 	out := make(chan agent.StreamEvent, 1)
-	errs := make(chan error)
+	errs := make(chan error, 1)
+	if p.started != nil {
+		select {
+		case p.started <- struct{}{}:
+		default:
+		}
+	}
+	if p.release != nil {
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			errs <- ctx.Err()
+			close(out)
+			close(errs)
+			return out, errs
+		}
+	}
 	out <- agent.StreamEvent{TextDelta: p.text, Finish: true}
 	close(out)
 	close(errs)
@@ -103,40 +123,142 @@ func TestClientExecutionUsesSubscriptionExactlyOnce(t *testing.T) {
 
 type teaMsgResult struct{ msg interface{} }
 
-func TestClientAttachRestoresSnapshotAndInteraction(t *testing.T) {
+func TestClientSnapshotTracksActiveTurnAndSessionIsolation(t *testing.T) {
 	m, api, g, id := clientModelFixture(t)
-	m.attachment.Close()
-	m.attachment = nil
-	// The adapter's real interaction registration is exercised by submitting a
-	// request through the active runtime's permission broker.
 	runtime, err := g.Get(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime.Agent.Authorizer = nil
-	// Snapshot restoration remains deterministic even with no local Runtime.
-	if err := api.Queue(context.Background(), id, "queued isolated message"); err != nil {
-		t.Fatal(err)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	runtime.Agent.Provider = tuiClientProvider{text: "held", started: started, release: release}
+	cmd := m.startTurn("hold")
+	if cmd == nil {
+		t.Fatal("start missing")
 	}
-	restored, err := NewClientModel(api, id)
+	go cmd()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("provider did not start")
+	}
+	attached, err := NewClientModel(api, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer restored.attachment.Close()
-	// The in-process adapter currently exposes queued messages as client.Queue,
-	// not through Snapshot.Queue for some admission states; the session remains isolated.
-	if restored.executionSession != id {
-		t.Fatal("attached to wrong session")
+	defer attached.CloseClient()
+	if !attached.turnActive || attached.clientTurnID == "" {
+		t.Fatalf("active snapshot not restored: state=%v id=%q", attached.turnActive, attached.clientTurnID)
 	}
-	item := client.Interaction{ID: "s/t/9", SessionID: "s", TurnID: "t", Kind: "approval", ToolName: "terminal"}
-	restored.showClientInteraction(item)
-	handled, cmd := restored.handleClientInteractionKey(teaKeyEnter())
-	if !handled || cmd == nil {
-		t.Fatal("client interaction not routed")
+	other, err := g.Create(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	msg := cmd()
-	if got, ok := msg.(clientResultMsg); !ok || got.result.Err == nil {
-		t.Fatalf("expected scoped interaction rejection, got %#v", msg)
+	otherSub, err := api.Subscribe(context.Background(), other.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer otherSub.Close()
+	if otherSub.Snapshot.ActiveTurnID != "" || otherSub.Snapshot.ExecutionState != gateway.ExecutionIdle {
+		t.Fatalf("turn leaked across sessions: %+v", otherSub.Snapshot)
+	}
+	close(release)
+	deadline := time.After(2 * time.Second)
+	for {
+		sub, e := api.Subscribe(context.Background(), id, 0)
+		if e != nil {
+			t.Fatal(e)
+		}
+		snap := sub.Snapshot
+		sub.Close()
+		if snap.ExecutionState == gateway.ExecutionIdle {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("attached turn did not complete")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	attached.applyClientSnapshotMust(api, id)
+	if attached.turnActive {
+		t.Fatal("completion during attachment left stale active state")
+	}
+}
+
+func TestClientCancelAfterReattachmentAndMultipleClients(t *testing.T) {
+	m, api, _, id := clientModelFixture(t)
+	runtime, err := m.executionAPI.Resume(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = runtime
+	// Reconfigure gateway-owned provider with a blocking cancellation-aware provider.
+	adapter := api.(*client.GatewayAdapter)
+	rt, err := adapter.Gateway.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	rt.Agent.Provider = tuiClientProvider{text: "hold", started: started, release: release}
+	cmd := m.startTurn("hold")
+	if cmd == nil {
+		t.Fatal("start missing")
+	}
+	go cmd()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("provider did not start")
+	}
+	a, err := NewClientModel(api, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.CloseClient()
+	b, err := NewClientModel(api, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.CloseClient()
+	if a.clientTurnID == "" || a.clientTurnID != b.clientTurnID {
+		t.Fatalf("clients disagree on turn IDs %q %q", a.clientTurnID, b.clientTurnID)
+	}
+	cancel := a.cancelClientTurn()
+	if cancel == nil {
+		t.Fatal("cancel command absent")
+	}
+	cancel()
+	// Cancellation is routed through the client API. The authoritative snapshot
+	// transitions to idle only when gateway execution has unwound.
+	close(release)
+	deadline := time.After(2 * time.Second)
+	for {
+		snap, subErr := api.Subscribe(context.Background(), id, 0)
+		if subErr != nil {
+			t.Fatal(subErr)
+		}
+		state := snap.Snapshot.ExecutionState
+		snap.Close()
+		if state == gateway.ExecutionIdle {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("gateway still active: %s", state)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	a.applyClientSnapshotMust(api, id)
+	b.applyClientSnapshotMust(api, id)
+}
+func (m *Model) applyClientSnapshotMust(api client.API, id string) {
+	s, e := api.Subscribe(context.Background(), id, 0)
+	if e != nil {
+		panic(e)
+	}
+	defer s.Close()
+	m.applyClientSnapshot(s.Snapshot)
 }
 func teaKeyEnter() tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyEnter} }
