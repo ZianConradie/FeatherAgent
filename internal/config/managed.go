@@ -152,6 +152,7 @@ func cloneProfiles(in map[string]Subagent) map[string]Subagent {
 // UpdateManaged writes only fields explicitly present in the patch. Existing
 // file format and unrelated YAML keys are preserved through existing helpers.
 type ManagedPatch struct {
+	Fields              map[string]any         `json:"fields,omitempty"`
 	Providers           map[string]Provider    `json:"providers,omitempty"`
 	Models              map[string]string      `json:"models,omitempty"`
 	Subagents           map[string]Subagent    `json:"subagents,omitempty"`
@@ -218,6 +219,9 @@ func UpdateManaged(workDir string, scope Scope, p ManagedPatch) error {
 	if p.MaxPanes != nil {
 		candidate.MaxPanes = *p.MaxPanes
 	}
+	if err := applyManagedFields(&candidate, p.Fields); err != nil {
+		return err
+	}
 	if err := candidate.Validate(); err != nil {
 		return err
 	}
@@ -266,8 +270,136 @@ func UpdateManaged(workDir string, scope Scope, p ManagedPatch) error {
 	if p.MaxPanes != nil {
 		layer["max_panes"] = *p.MaxPanes
 	}
+	for key, value := range p.Fields {
+		if err := setManagedField(layer, key, value); err != nil {
+			return err
+		}
+	}
 	return writeConfigLayer(path, layer)
 }
+func applyManagedFields(c *Config, fields map[string]any) error {
+	for k, v := range fields {
+		switch k {
+		case "context.window_tokens":
+			x, ok := numericInt(v)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Context.WindowTokens = x
+		case "budget.max_tokens":
+			x, ok := numericInt64(v)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Budget.MaxTokens = x
+		case "budget.max_cost_usd":
+			x, ok := v.(float64)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Budget.MaxCostUSD = x
+		case "web.provider":
+			x, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Web.Provider = x
+		case "web.python":
+			x, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Web.Python = x
+		case "web.timeout_seconds":
+			x, ok := numericInt(v)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Web.TimeoutSeconds = x
+		case "web.cache_seconds":
+			x, ok := numericInt(v)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Web.CacheSeconds = x
+		case "rtk.enabled":
+			x, ok := v.(bool)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.RTK.Enabled = &x
+		case "rtk.path":
+			x, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.RTK.Path = x
+		case "rtk.timeout_seconds":
+			x, ok := numericInt(v)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.RTK.TimeoutSeconds = x
+		case "permissions.mode":
+			x, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Permissions.Mode = x
+		case "subagent_concurrency":
+			x, ok := numericInt(v)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.SubagentConcurrency = x
+		case "max_panes":
+			x, ok := numericInt(v)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.MaxPanes = x
+		default:
+			return fmt.Errorf("unsupported managed setting %q", k)
+		}
+	}
+	return nil
+}
+func numericInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), int64(int(n)) == n
+	case float64:
+		return int(n), float64(int(n)) == n
+	}
+	return 0, false
+}
+func numericInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int64:
+		return n, true
+	case float64:
+		return int64(n), float64(int64(n)) == n
+	}
+	return 0, false
+}
+func setManagedField(layer map[string]any, key string, value any) error {
+	parts := strings.Split(key, ".")
+	if len(parts) != 2 {
+		return fmt.Errorf("unsupported managed setting %q", key)
+	}
+	group, ok := layer[parts[0]].(map[string]any)
+	if !ok {
+		group = map[string]any{}
+		layer[parts[0]] = group
+	}
+	group[parts[1]] = value
+	return nil
+}
+
 func mapStringAny(m map[string]string) map[string]any {
 	o := make(map[string]any, len(m))
 	for k, v := range m {

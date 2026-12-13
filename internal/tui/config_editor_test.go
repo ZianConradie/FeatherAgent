@@ -433,6 +433,24 @@ func TestClientSettingsLayerScopeInheritanceAndNotifications(t *testing.T) {
 	if pv.Context.WindowTokens != 22000 {
 		t.Fatalf("effective project precedence not applied: %+v", pv.Context)
 	}
+	if pv.Layer.Explicit["context"].(map[string]any)["window_tokens"] != 22000 {
+		t.Fatalf("edited project field not explicit: %#v", pv.Layer.Explicit)
+	}
+	if _, exists := pv.Layer.Explicit["budget"]; exists {
+		t.Fatalf("inherited budget materialized by unrelated context edit: %#v", pv.Layer.Explicit["budget"])
+	}
+	// Updating a global sibling later must remain visible through inherited project fields.
+	newGlobalCost := float64(2.5)
+	if err = config.UpdateManaged(runtime.Session.WorkingDir, config.ScopeGlobal, config.ManagedPatch{Fields: map[string]any{"budget.max_cost_usd": newGlobalCost}}); err != nil {
+		t.Fatal(err)
+	}
+	pv, err = api.Config(context.Background(), runtime.Session.ID, gateway.ConfigProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pv.Budget.MaxCostUSD != newGlobalCost {
+		t.Fatalf("project stopped inheriting global budget: %+v", pv.Budget)
+	}
 	found := false
 	for i := 0; i < 8; i++ {
 		select {

@@ -277,6 +277,19 @@ func changedConfigKeys(p config.ManagedPatch) []string {
 	if p.MaxPanes != nil {
 		x = append(x, "max_panes")
 	}
+	for field := range p.Fields {
+		group := strings.SplitN(field, ".", 2)[0]
+		found := false
+		for _, old := range x {
+			if old == group {
+				found = true
+				break
+			}
+		}
+		if !found {
+			x = append(x, group)
+		}
+	}
 	return x
 }
 func sameProject(a, b string) bool {

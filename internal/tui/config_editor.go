@@ -578,36 +578,59 @@ func settingsGroup(i int) string {
 	}
 }
 func settingsPatch(f *overlayForm, c config.Config) config.ManagedPatch {
-	var p config.ManagedPatch
+	p := config.ManagedPatch{Fields: map[string]any{}}
 	b := f.Baseline
 	if len(b) != 13 {
 		return p
 	}
 	if f.Fields[0].Value != b[0] {
-		p.Context = &c.Context
+		p.Fields["context.window_tokens"] = c.Context.WindowTokens
 	}
-	if f.Fields[1].Value != b[1] || f.Fields[2].Value != b[2] {
-		p.Budget = &c.Budget
+	if f.Fields[1].Value != b[1] {
+		p.Fields["budget.max_tokens"] = c.Budget.MaxTokens
 	}
-	if f.Fields[3].Value != b[3] || f.Fields[4].Value != b[4] || f.Fields[5].Value != b[5] || f.Fields[6].Value != b[6] {
-		p.Web = &c.Web
+	if f.Fields[2].Value != b[2] {
+		p.Fields["budget.max_cost_usd"] = c.Budget.MaxCostUSD
 	}
-	if f.Fields[7].Value != b[7] || f.Fields[8].Value != b[8] || f.Fields[9].Value != b[9] {
-		p.RTK = &c.RTK
+	for i, key := range map[int]string{3: "web.provider", 4: "web.python", 5: "web.timeout_seconds", 6: "web.cache_seconds"} {
+		if f.Fields[i].Value != b[i] {
+			switch i {
+			case 3:
+				p.Fields[key] = c.Web.Provider
+			case 4:
+				p.Fields[key] = c.Web.Python
+			case 5:
+				p.Fields[key] = c.Web.TimeoutSeconds
+			case 6:
+				p.Fields[key] = c.Web.CacheSeconds
+			}
+		}
+	}
+	if f.Fields[7].Value != b[7] && c.RTK.Enabled != nil {
+		p.Fields["rtk.enabled"] = *c.RTK.Enabled
+	}
+	if f.Fields[8].Value != b[8] {
+		p.Fields["rtk.path"] = c.RTK.Path
+	}
+	if f.Fields[9].Value != b[9] {
+		p.Fields["rtk.timeout_seconds"] = c.RTK.TimeoutSeconds
 	}
 	if f.Fields[10].Value != b[10] {
-		p.Permissions = &c.Permissions
+		p.Fields["permissions.mode"] = c.Permissions.Mode
 	}
 	if f.Fields[11].Value != b[11] {
-		p.SubagentConcurrency = &c.SubagentConcurrency
+		p.Fields["subagent_concurrency"] = c.SubagentConcurrency
 	}
 	if f.Fields[12].Value != b[12] {
-		p.MaxPanes = &c.MaxPanes
+		p.Fields["max_panes"] = c.MaxPanes
+	}
+	if len(p.Fields) == 0 {
+		p.Fields = nil
 	}
 	return p
 }
 func emptySettingsPatch(p config.ManagedPatch) bool {
-	return p.Context == nil && p.Budget == nil && p.Web == nil && p.RTK == nil && p.Permissions == nil && p.SubagentConcurrency == nil && p.MaxPanes == nil
+	return p.Context == nil && p.Budget == nil && p.Web == nil && p.RTK == nil && p.Permissions == nil && p.SubagentConcurrency == nil && p.MaxPanes == nil && len(p.Fields) == 0
 }
 
 func formInt(form *overlayForm, index int, name string) (int, error) {

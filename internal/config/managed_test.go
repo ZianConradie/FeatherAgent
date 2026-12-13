@@ -215,3 +215,53 @@ func TestReadManagedDistinguishesExplicitLayerAndInheritance(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestManagedFieldPatchPreservesGroupSiblingsInheritanceAndPresence(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "home"))
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(work, 0700); err != nil {
+		t.Fatal(err)
+	}
+	global := filepath.Join(root, "home", "featheragent", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(global), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(global, []byte("web:\n  provider: ddgs\n  python: global-python\n  timeout_seconds: 21\n  cache_seconds: 18\nrtk:\n  enabled: true\n  path: /global/rtk\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(work, ".featheragent", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(project), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(project, []byte("web:\n  python: project-python\n  cache_seconds: 0\nrtk:\n  enabled: false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateManaged(work, ScopeProject, ManagedPatch{Fields: map[string]any{"web.provider": "ddgs"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Web.Provider != "ddgs" || got.Web.Python != "project-python" || got.Web.TimeoutSeconds != 21 || got.Web.CacheSeconds != 0 || got.RTK.Enabled == nil || *got.RTK.Enabled {
+		t.Fatalf("effective merged values: %+v %+v", got.Web, got.RTK)
+	}
+	view, err := ReadManaged(work, ScopeProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Explicit["web"].(map[string]any)["cache_seconds"] != 0 || view.Explicit["rtk"].(map[string]any)["enabled"] != false {
+		t.Fatalf("explicit false/zero lost: %#v", view.Explicit)
+	}
+	if err := UpdateManaged(work, ScopeGlobal, ManagedPatch{Fields: map[string]any{"web.timeout_seconds": 31}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Load(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Web.TimeoutSeconds != 31 || got.Web.Python != "project-python" || got.Web.Provider != "ddgs" {
+		t.Fatalf("inheritance after global reload: %+v", got.Web)
+	}
+}
