@@ -32,6 +32,7 @@ type clientEventMsg struct{ event client.Event }
 type clientResultMsg struct{ result agent.Result }
 type clientInteractionMsg struct{ item client.Interaction }
 type clientStreamClosedMsg struct{}
+type clientSteerMsg struct{ err error }
 type clientQueueActionMsg struct {
 	action string
 	err    error
@@ -755,6 +756,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.refreshClientSnapshot()
 		}
 		return m, nil
+	case clientSteerMsg:
+		if msg.err != nil {
+			m.status = "steering failed: " + msg.err.Error()
+		} else {
+			m.status = "steering accepted by gateway"
+		}
+		return m, nil
 	case clientQueueActionMsg:
 		if msg.err != nil {
 			m.status = msg.err.Error()
@@ -1245,7 +1253,17 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		}
 	case strings.HasPrefix(text, "/steer "):
 		guidance := strings.TrimSpace(strings.TrimPrefix(text, "/steer "))
-		if m.attached != nil && guidance != "" {
+		if guidance == "" {
+			m.status = "usage: /steer <prompt>"
+		} else if m.executionAPI != nil {
+			if !m.turnActive {
+				m.status = "no active turn to steer"
+			} else {
+				api, id := m.executionAPI, m.executionSession
+				m.status = "sending steering guidance"
+				return func() tea.Msg { return clientSteerMsg{err: api.Steer(context.Background(), id, guidance)} }
+			}
+		} else if m.attached != nil && guidance != "" {
 			m.steerAttached(guidance)
 		} else if m.turnActive && guidance != "" {
 			select {
