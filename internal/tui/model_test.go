@@ -619,27 +619,58 @@ func TestPaneFocusCyclingAndMouseSelection(t *testing.T) {
 	}
 }
 
-func TestClientWorkerInteractionQueuedAndFocused(t *testing.T) {
+func TestClientWorkerInteractionsQueueAndFocusIsolation(t *testing.T) {
 	m := New(nil)
-	m.executionSession = "session"
+	m.width, m.height = 80, 24
+	m.executionSession = "session-a"
 	m.clientPendingByAgent = map[string][]client.Interaction{}
-	pid := layout.ID("worker-a-pane")
-	m.focus = ChatPaneID
-	m.nestedIDs = map[layout.ID]string{pid: "worker-a"}
-	item := client.Interaction{ID: "i-a", SessionID: "session", TurnID: "subagent-worker-a", AgentID: "worker-a", Kind: "approval", ToolName: "shell"}
-	m.showClientInteraction(item)
+	a, b := layout.ID("subagent-a"), layout.ID("subagent-b")
+	m.nestedIDs = map[layout.ID]string{a: "worker-a", b: "worker-b"}
+	m.panes.Add(Pane{ID: a, Kind: "subagent"})
+	m.panes.Add(Pane{ID: b, Kind: "subagent"})
+	approval := client.Interaction{ID: "session-a/turn/1", SessionID: "session-a", TurnID: "turn", AgentID: "worker-a", Kind: "approval", ToolName: "shell"}
+	clarification := client.Interaction{ID: "session-a/subagent-worker-b/2", SessionID: "session-a", TurnID: "subagent-worker-b", AgentID: "worker-b", Kind: "clarification", Questions: []client.Question{{Question: "choose", Options: []string{"yes", "no"}}}}
+	m.showClientInteraction(approval)
+	m.showClientInteraction(clarification)
 	if m.pendingClientInteraction != nil {
-		t.Fatal("worker interaction displayed while chat focused")
+		t.Fatal("worker prompt displayed while chat focused")
 	}
-	m.focus = pid
-	m.panes.Add(Pane{ID: pid, Kind: "subagent"})
+	if len(m.clientPendingByAgent["worker-a"]) != 1 || len(m.clientPendingByAgent["worker-b"]) != 1 {
+		t.Fatal("simultaneous prompts not independently queued")
+	}
+	m.focus = a
 	m.activateFocusedClientInteraction()
-	if m.pendingClientInteraction == nil || m.pendingClientInteraction.ID != "i-a" {
-		t.Fatal("worker approval not restored on focus")
+	if m.pendingClientInteraction == nil || m.pendingClientInteraction.ID != approval.ID || m.approval == nil {
+		t.Fatal("focused worker approval not presented")
+	}
+	m.focus = b
+	m.activateFocusedClientInteraction()
+	if m.pendingClientInteraction == nil || m.pendingClientInteraction.ID != clarification.ID || m.clarification == nil {
+		t.Fatal("focused worker clarification not presented")
+	}
+	m.focus = a
+	m.activateFocusedClientInteraction()
+	if m.pendingClientInteraction == nil || m.pendingClientInteraction.ID != approval.ID {
+		t.Fatal("switching focus did not restore worker A prompt")
+	}
+	foreign := approval
+	foreign.ID = "foreign"
+	foreign.SessionID = "session-b"
+	before := len(m.clientPendingByAgent["worker-a"])
+	m.showClientInteraction(foreign)
+	if len(m.clientPendingByAgent["worker-a"]) != before {
+		t.Fatal("foreign session interaction accepted")
 	}
 	m.focus = ChatPaneID
 	if handled, _ := m.handleClientInteractionKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}}); !handled || m.pendingClientInteraction == nil {
-		t.Fatal("wrong worker response was not rejected")
+		t.Fatal("non-focused worker response not blocked")
+	}
+	// Snapshot/reattachment invokes the same presentation queue.
+	m.pendingClientInteraction = nil
+	m.clientPendingByAgent = map[string][]client.Interaction{}
+	m.applyClientSnapshot(client.Snapshot{Interactions: []client.Interaction{approval, clarification}})
+	if len(m.clientPendingByAgent["worker-a"]) != 1 || len(m.clientPendingByAgent["worker-b"]) != 1 {
+		t.Fatal("snapshot did not restore pending workers")
 	}
 }
 

@@ -670,4 +670,14 @@ func TestClientSubagentPanelsRestoreAndControlsUseAPI(t *testing.T) {
 	if cmd := m.clientSubagentAction("worker-1", "cancel", ""); cmd == nil {
 		t.Fatal("client cancellation not routed")
 	}
+	m.focus = layout.ID("subagent-worker-1")
+	m.input.SetValue("worker note")
+	cmd := m.startTurn("worker note")
+	if cmd == nil {
+		t.Fatal("focused worker message did not route")
+	}
+	result := cmd()
+	if action, ok := result.(clientSubagentActionMsg); !ok || action.err == nil {
+		t.Fatalf("nonexistent worker route result=%T %+v", result, result)
+	}
 }

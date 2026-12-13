@@ -603,6 +603,7 @@ func (m *Model) presentClientInteraction(item client.Interaction) {
 	switch item.Kind {
 	case string(gateway.InteractionApproval):
 		approval := &permissions.Approval{Info: permissions.ApprovalInfo{ToolName: item.ToolName, Reason: item.Reason}}
+		m.approval = approval
 		m.overlay = approvalOverlay(approval, 0)
 		m.approvalChoice = 0
 		m.status = "waiting for permission"
@@ -611,7 +612,11 @@ func (m *Model) presentClientInteraction(item client.Interaction) {
 		for _, q := range item.Questions {
 			req.Questions = append(req.Questions, interaction.Question{Question: q.Question, Choices: q.Options})
 		}
+		focused := m.focus
 		m.startClarification(req)
+		if item.AgentID != "" {
+			m.focus = focused
+		}
 	}
 }
 
