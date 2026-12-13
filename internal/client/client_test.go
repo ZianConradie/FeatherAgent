@@ -146,3 +146,19 @@ func channelOf(e gateway.Event) <-chan gateway.Event {
 	close(ch)
 	return ch
 }
+
+func TestCloneIntegrationMapDeepCopiesCredentialFields(t *testing.T) {
+	enabled := true
+	source := map[string]config.Integration{"mcp": {Args: []string{"one"}, Env: map[string]string{"A": "env:TOKEN"}, Headers: map[string]string{"Authorization": "env:AUTH"}, Enabled: &enabled}}
+	cloned := cloneIntegrationMap(source)
+	x := cloned["mcp"]
+	x.Args[0] = "changed"
+	x.Env["A"] = "changed"
+	x.Headers["Authorization"] = "changed"
+	*x.Enabled = false
+	cloned["mcp"] = x
+	original := source["mcp"]
+	if original.Args[0] != "one" || original.Env["A"] != "env:TOKEN" || original.Headers["Authorization"] != "env:AUTH" || !*original.Enabled {
+		t.Fatalf("nested config copy aliases source: %+v", original)
+	}
+}

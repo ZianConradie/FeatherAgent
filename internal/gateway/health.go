@@ -86,7 +86,7 @@ func (g *Gateway) recordProviderHealth(e *entry, name string, err error) {
 	s.LastObserved = time.Now().UTC()
 	if err != nil {
 		s.Connection = "error"
-		s.LastError = err.Error()
+		s.LastError = redactText(err.Error(), e.redact)
 	} else {
 		s.Connection = "connected"
 		s.LastError = ""

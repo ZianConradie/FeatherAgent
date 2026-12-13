@@ -16,10 +16,11 @@ import (
 )
 
 var (
-	ErrInteractionNotFound = errors.New("interaction not found")
-	ErrInteractionResolved = errors.New("interaction already resolved")
-	ErrInteractionInvalid  = errors.New("invalid interaction response")
-	ErrInteractionScope    = errors.New("interaction belongs to a different session or turn")
+	ErrInteractionNotFound       = errors.New("interaction not found")
+	ErrInteractionResolved       = errors.New("interaction already resolved")
+	ErrInteractionInvalid        = errors.New("invalid interaction response")
+	ErrInteractionScope          = errors.New("interaction belongs to a different session or turn")
+	ErrPermissionRestartRequired = errors.New("shared permission configuration changed; restart gateway before starting another turn")
 )
 
 type pendingInteraction struct {
@@ -62,6 +63,9 @@ func (g *Gateway) registerInteraction(e *entry, session, turnID, agentID string,
 		return nil
 	}
 	id := g.nextInteraction.Add(1)
+	if a != nil {
+		reason = a.Info.Reason
+	}
 	copyQuestions := make([]interaction.Question, len(questions))
 	for i, q := range questions {
 		copyQuestions[i] = q
@@ -76,7 +80,7 @@ func (g *Gateway) registerInteraction(e *entry, session, turnID, agentID string,
 	e.pending[item.public.ID] = item
 	e.interactionHistory[item.public.ID] = item.public
 	e.mu.Unlock()
-	e.publishInteraction(turnID, agent.Event{Type: agent.EventInteractionRequested, Data: mustJSON(item.public)}, g.replayLimit)
+	e.publishInteraction(turnID, agent.Event{Type: agent.EventInteractionRequested, Data: mustJSON(redactInteraction(item.public, e.redact))}, g.replayLimit)
 	return item
 }
 func mustJSON(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
@@ -84,6 +88,7 @@ func (e *entry) publishInteraction(turnID string, ev agent.Event, capacity int) 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.sequence++
+	ev = redactEvent(ev, e.redact)
 	event := Event{SessionID: e.session.Session.ID, TurnID: turnID, Sequence: e.sequence, Event: ev}
 	e.replay.add(event, capacity)
 	for _, s := range e.subscribers {
@@ -198,7 +203,7 @@ func (g *Gateway) PendingInteractions(session string) ([]Interaction, error) {
 	defer e.mu.Unlock()
 	out := make([]Interaction, 0, len(e.pending))
 	for _, p := range e.pending {
-		out = append(out, p.public)
+		out = append(out, redactInteraction(p.public, e.redact))
 	}
 	return out, nil
 }

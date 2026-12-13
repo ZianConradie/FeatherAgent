@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
@@ -1651,5 +1653,240 @@ func TestGatewayCancellationPublishesAutomaticPause(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("automatic pause missing from replay")
+	}
+}
+
+func TestGatewayClientBoundaryRedactsSyntheticCredentials(t *testing.T) {
+	g, dir := testGateway(t)
+	const secret = "SyntheticCredential-4x9zQ7"
+	t.Setenv("GATEWAY_TEST_API_KEY", secret)
+	if err := os.WriteFile(filepath.Join(dir, ".featheragent"), nil, 0600); err == nil {
+		_ = os.Remove(filepath.Join(dir, ".featheragent"))
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".featheragent"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".featheragent", "config.yaml"), []byte("providers:\n  test:\n    base_url: https://example.invalid/v1\n    api_key_env: GATEWAY_TEST_API_KEY\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := g.sessions[s.Session.ID]
+	rd := redactorForRuntimeConfig(dir)
+	if !strings.Contains(redactText("failure "+secret, rd), "[REDACTED]") {
+		t.Fatal("known credential not redacted")
+	}
+	turn := &turn{id: "secret-turn", done: make(chan struct{})}
+	defer func() {
+		e.mu.Lock()
+		if e.active == turn {
+			e.active = nil
+		}
+		e.mu.Unlock()
+		select {
+		case <-turn.done:
+		default:
+			close(turn.done)
+		}
+	}()
+	e.mu.Lock()
+	e.active = turn
+	e.mu.Unlock()
+	approvalManager := permissions.New(permissions.ModeManual)
+	approvalManager.SetPrompter(approvalManager.Broker())
+	approvalManager.Broker().SetPendingHandler(func(a *permissions.Approval) {
+		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, nil, a, nil)
+	})
+	approvalDone := make(chan struct{})
+	go func() {
+		defer close(approvalDone)
+		_, _ = approvalManager.Broker().Approve(context.Background(), permissions.ApprovalInfo{ToolName: "write_file", Reason: "write using token=" + secret})
+	}()
+	deadline := time.After(time.Second)
+	var pending []Interaction
+	for len(pending) == 0 {
+		pending, err = g.PendingInteractions(s.Session.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-deadline:
+			t.Fatal("approval interaction was not registered")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if len(pending) != 1 {
+		t.Fatalf("pending=%+v", pending)
+	}
+	if strings.Contains(pending[0].Reason, secret) || !strings.Contains(pending[0].Reason, "write using") {
+		t.Fatalf("approval detail not safely preserved: %q", pending[0].Reason)
+	}
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	all := append([]Event(nil), sub.Replay...)
+	for _, ev := range all {
+		if strings.Contains(string(ev.Event.Data), secret) {
+			t.Fatalf("secret in replay: %s", ev.Event.Data)
+		}
+	}
+	for _, item := range sub.Snapshot.Interactions {
+		if strings.Contains(item.Reason, secret) {
+			t.Fatalf("secret in snapshot interaction: %+v", item)
+		}
+	}
+	for _, text := range []string{"Bearer abc.defghijklmnop", "Authorization: Bearer header-token-123", "Authorization: Basic c2VjcmV0", "api_key=topsecret", "password: hunter2"} {
+		got := redactText(text, newRedactor())
+		if strings.Contains(got, secret) || strings.Contains(got, "abc.defghijklmnop") || strings.Contains(got, "header-token-123") || strings.Contains(got, "c2VjcmV0") || strings.Contains(got, "topsecret") || strings.Contains(got, "hunter2") {
+			t.Fatalf("credential pattern not redacted: %q", got)
+		}
+	}
+	// Redaction operates on a detached public copy; raw broker approval remains routed once.
+	original := agent.Event{Type: agent.EventToolStarted, Call: &agent.ToolCall{Name: "tool", Arguments: []byte(`{"token":"` + secret + `"}`)}}
+	public := redactEvent(original, rd)
+	if strings.Contains(string(public.Call.Arguments), secret) {
+		t.Fatal("public tool event exposed credential")
+	}
+	if !strings.Contains(string(original.Call.Arguments), secret) {
+		t.Fatal("redaction mutated original runtime arguments")
+	}
+	if err := g.RespondApproval(s.Session.ID, turn.id, pending[0].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.RespondApproval(s.Session.ID, turn.id, pending[0].ID, false); !errors.Is(err, ErrInteractionNotFound) && !errors.Is(err, ErrInteractionResolved) {
+		t.Fatalf("duplicate response: %v", err)
+	}
+	select {
+	case <-approvalDone:
+	case <-time.After(time.Second):
+		t.Fatal("broker response not routed")
+	}
+	e.mu.Lock()
+	e.active = nil
+	e.mu.Unlock()
+	close(turn.done)
+}
+
+func TestSharedPermissionChangeRequiresRestartButAllowsOverrideAndInspection(t *testing.T) {
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := "plan"
+	if err = g.UpdateConfig(context.Background(), s.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{Permissions: &config.Permissions{Mode: mode}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = g.Start(context.Background(), s.Session.ID, "must not run", nil); !errors.Is(err, ErrPermissionRestartRequired) {
+		t.Fatalf("start error=%v", err)
+	}
+	if err = g.Queue(s.Session.ID, "must not queue/start under stale permissions"); !errors.Is(err, ErrPermissionRestartRequired) {
+		t.Fatalf("queue error=%v", err)
+	}
+	view, err := g.Config(s.Session.ID, ConfigProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.RestartRequiredNow {
+		t.Fatal("config did not report restart requirement")
+	}
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.Close() // inspection remains available
+	sessionMode := "manual"
+	if err = g.UpdateConfig(context.Background(), s.Session.ID, ConfigUpdate{Scope: ConfigSession, SessionPermission: &sessionMode}); err != nil {
+		t.Fatal(err)
+	}
+	view, err = g.Config(s.Session.ID, ConfigSession)
+	if err != nil || view.RestartRequiredNow {
+		t.Fatalf("session override did not clear stale gate: %+v %v", view, err)
+	}
+	h, err := g.Start(context.Background(), s.Session.ID, "allowed after explicit live override", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = await(t, h)
+}
+
+func TestClarificationRedactionPreservesQuestionsAndChoices(t *testing.T) {
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "ClarificationCredential-91xQ"
+	t.Setenv("CLARIFICATION_SECRET", secret)
+	e := g.sessions[s.Session.ID]
+	turn := &turn{id: "clarify", done: make(chan struct{})}
+	e.mu.Lock()
+	e.active = turn
+	e.redact = newRedactor(secret)
+	e.mu.Unlock()
+	defer func() { e.mu.Lock(); e.active = nil; e.mu.Unlock(); close(turn.done) }()
+	questions := []interaction.Question{{Question: "Which destination?", Choices: []string{"safe", "token=" + secret}, Recommendation: "safe"}}
+	clarificationBroker := interaction.NewBroker()
+	requestDone := make(chan struct{})
+	go func() { defer close(requestDone); _, _ = clarificationBroker.Ask(context.Background(), questions) }()
+	deadline := time.After(time.Second)
+	var request *interaction.Request
+	for request == nil {
+		select {
+		case r := <-clarificationBroker.Requests():
+			request = r
+		case <-deadline:
+			t.Fatal("clarification request not queued")
+		}
+	}
+	g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionClarification, "", "", questions, nil, request)
+	pending, err := g.PendingInteractions(s.Session.ID)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+	q := pending[0].Questions[0]
+	if q.Question != "Which destination?" || q.Choices[0] != "safe" || q.Choices[1] != "token=[REDACTED]" || q.Recommendation != "safe" {
+		t.Fatalf("clarification lost safe details or leaked secret: %+v", q)
+	}
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	for _, ev := range sub.Replay {
+		if strings.Contains(string(ev.Event.Data), secret) {
+			t.Fatalf("clarification event leaked: %s", ev.Event.Data)
+		}
+	}
+	if err := g.RespondClarification(s.Session.ID, turn.id, pending[0].ID, []string{"safe"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-requestDone:
+	case <-time.After(time.Second):
+		t.Fatal("clarification response not routed")
+	}
+}
+
+func TestProviderHealthRedactsObservedError(t *testing.T) {
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "HealthToken-7PqX"
+	e := g.sessions[s.Session.ID]
+	e.redact = newRedactor(secret)
+	g.recordProviderHealth(e, "mock", fmt.Errorf("request failed Authorization: Bearer %s", secret))
+	e.providerMu.Lock()
+	health := e.providerHealth["mock"]
+	e.providerMu.Unlock()
+	if strings.Contains(health.LastError, secret) || !strings.Contains(health.LastError, "[REDACTED]") {
+		t.Fatalf("unsafe provider error: %q", health.LastError)
 	}
 }

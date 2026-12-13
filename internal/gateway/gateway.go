@@ -44,29 +44,31 @@ type Gateway struct {
 	live, interactive bool
 }
 type entry struct {
-	mu                 sync.Mutex
-	session            *sessions.Runtime
-	active             *turn
-	sideQuestions      int
-	sideDone           chan struct{}
-	steering           chan string
-	queue              *pendingMessageQueue
-	queuePaused        bool
-	sequence           uint64
-	replay             eventRing
-	subscribers        map[uint64]*subscriber
-	nextSubscriber     uint64
-	state              []agent.Message
-	pending            map[string]*pendingInteraction
-	interactionHistory map[string]Interaction
-	configVersion      uint64
-	subagentCancels    map[string]context.CancelFunc
-	providerMu         sync.Mutex
-	providerHealth     map[string]ProviderHealth
-	closing            bool
-	closed             bool
-	closeErr           error
-	closeDone          chan struct{}
+	mu                         sync.Mutex
+	session                    *sessions.Runtime
+	active                     *turn
+	sideQuestions              int
+	sideDone                   chan struct{}
+	steering                   chan string
+	queue                      *pendingMessageQueue
+	queuePaused                bool
+	sequence                   uint64
+	replay                     eventRing
+	subscribers                map[uint64]*subscriber
+	nextSubscriber             uint64
+	state                      []agent.Message
+	pending                    map[string]*pendingInteraction
+	interactionHistory         map[string]Interaction
+	configVersion              uint64
+	permissionsRestartRequired bool
+	subagentCancels            map[string]context.CancelFunc
+	providerMu                 sync.Mutex
+	providerHealth             map[string]ProviderHealth
+	redact                     redactor
+	closing                    bool
+	closed                     bool
+	closeErr                   error
+	closeDone                  chan struct{}
 }
 type turn struct {
 	id     string
@@ -179,6 +181,7 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 		}
 	}
 	e := &entry{session: wrapped, steering: make(chan string, 32), queue: newPendingMessageQueue(), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...), pending: make(map[string]*pendingInteraction), interactionHistory: make(map[string]Interaction), subagentCancels: make(map[string]context.CancelFunc), providerHealth: make(map[string]ProviderHealth)}
+	e.redact = redactorForRuntimeConfig(meta.WorkingDir)
 	g.sessions[meta.ID] = e
 	if subs != nil {
 		g.attachSubagents(e, subs)
@@ -220,6 +223,9 @@ func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan s
 	}
 	if e.active != nil {
 		return Handle{}, ErrBusy
+	}
+	if e.permissionsRestartRequired {
+		return Handle{}, ErrPermissionRestartRequired
 	}
 	if len(e.queue.Snapshot()) > 0 {
 		return Handle{}, ErrBusy
@@ -271,8 +277,13 @@ func (g *Gateway) startTurnLocked(e *entry, input string, steering <-chan string
 		}
 		got := <-res
 		g.cancelTurnInteractions(e, t)
+		publicResult := got
+		publicResult.Text = redactText(got.Text, e.redact)
+		if got.Err != nil {
+			publicResult.Err = clientRedactedError(got.Err, e.redact)
+		}
 		select {
-		case result <- got:
+		case result <- publicResult:
 		default:
 		}
 		g.finishTurn(e, t, got)
@@ -288,7 +299,7 @@ func (g *Gateway) finishTurn(e *entry, t *turn, result agent.Result) {
 	if e.active != t {
 		return
 	}
-	if result.Err != nil || e.closing || e.closed {
+	if result.Err != nil || e.closing || e.closed || e.permissionsRestartRequired {
 		if !e.queuePaused {
 			e.queuePaused = true
 			g.publishQueueLocked(e, "paused", "", "")
@@ -548,6 +559,9 @@ func (g *Gateway) Queue(id, input string) error {
 	if e.closing || e.closed {
 		return ErrClosed
 	}
+	if e.permissionsRestartRequired {
+		return ErrPermissionRestartRequired
+	}
 	msg := e.queue.Enqueue(input)
 	g.publishQueueLocked(e, "accepted", msg.ID, "")
 	if e.active != nil || e.queuePaused {
@@ -674,7 +688,11 @@ func (e *entry) queueStateLocked() QueueState {
 }
 func (g *Gateway) publishQueueLocked(e *entry, action, messageID, turnID string) {
 	e.sequence++
-	ev := Event{SessionID: e.session.Session.ID, TurnID: turnID, Sequence: e.sequence, Queue: &QueueUpdate{Action: action, State: e.queueStateLocked(), MessageID: messageID, TurnID: turnID}}
+	state := e.queueStateLocked()
+	for i := range state.Messages {
+		state.Messages[i].Text = redactText(state.Messages[i].Text, e.redact)
+	}
+	ev := Event{SessionID: e.session.Session.ID, TurnID: turnID, Sequence: e.sequence, Queue: &QueueUpdate{Action: action, State: state, MessageID: messageID, TurnID: turnID}}
 	e.replay.add(ev, g.replayLimit)
 	for _, sub := range e.subscribers {
 		if sub.closed {
@@ -710,7 +728,11 @@ func (g *Gateway) PendingMessages(id string) ([]PendingMessage, error) {
 	if e.closing || e.closed {
 		return nil, ErrClosed
 	}
-	return e.queue.Snapshot(), nil
+	items := e.queue.Snapshot()
+	for i := range items {
+		items[i].Text = redactText(items[i].Text, e.redact)
+	}
+	return items, nil
 }
 
 // Subscribe atomically establishes snapshot/replay and an incremental stream. If
@@ -732,7 +754,12 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 	if e.closing {
 		return nil, ErrClosed
 	}
-	snapshot := Snapshot{Session: e.session.Session, Messages: append([]agent.Message(nil), e.state...), Sequence: e.sequence, Queue: e.queueStateLocked()}
+	rd := e.redact
+	queueState := e.queueStateLocked()
+	for i := range queueState.Messages {
+		queueState.Messages[i].Text = redactText(queueState.Messages[i].Text, rd)
+	}
+	snapshot := Snapshot{Session: e.session.Session, Messages: redactMessages(e.state, rd), Sequence: e.sequence, Queue: queueState}
 	snapshot.Configuration, _ = snapshotConfigLocked(e)
 	if manager, ok := e.session.Subagents.(*subagents.Manager); ok && manager != nil {
 		for _, info := range g.persistedSubagents(e) {
@@ -762,7 +789,13 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 		}
 	}
 	for _, p := range e.pending {
-		snapshot.Interactions = append(snapshot.Interactions, p.public)
+		snapshot.Interactions = append(snapshot.Interactions, redactInteraction(p.public, rd))
+	}
+	if snapshot.Configuration != nil {
+		snapshot.Configuration = redactConfig(snapshot.Configuration, rd)
+	}
+	for i := range snapshot.Subagents {
+		snapshot.Subagents[i] = redactSubagentView(snapshot.Subagents[i], rd)
 	}
 	events := e.replay.all()
 	recovery := false
@@ -773,7 +806,7 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 		} else {
 			for _, event := range events {
 				if event.Sequence > after {
-					replay = append(replay, event)
+					replay = append(replay, redactGatewayEvent(event, rd))
 				}
 			}
 		}
@@ -799,13 +832,14 @@ func (g *Gateway) unsubscribe(e *entry, id uint64) {
 	}
 }
 func (e *entry) publish(turnID string, event agent.Event, capacity int) {
+	pub := redactEvent(event, e.redact)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if event.Type == agent.EventContextSnapshot {
 		e.state = append(e.state[:0], event.Messages...)
 	}
 	e.sequence++
-	wrapped := Event{SessionID: e.session.Session.ID, TurnID: turnID, Sequence: e.sequence, Event: event}
+	wrapped := Event{SessionID: e.session.Session.ID, TurnID: turnID, Sequence: e.sequence, Event: pub}
 	e.replay.add(wrapped, capacity)
 	for _, sub := range e.subscribers {
 		if sub.closed {

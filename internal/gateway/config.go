@@ -40,6 +40,7 @@ type ConfigView struct {
 	SessionEffort       string                        `json:"session_effort,omitempty"`
 	SessionPermission   string                        `json:"session_permission,omitempty"`
 	RestartRequired     []string                      `json:"restart_required,omitempty"`
+	RestartRequiredNow  bool                          `json:"restart_required_now,omitempty"`
 }
 type ConfigUpdate struct {
 	Scope             ConfigScope         `json:"scope"`
@@ -66,9 +67,11 @@ func (g *Gateway) Config(id string, scope ConfigScope) (ConfigView, error) {
 	e.mu.Lock()
 	workDir := e.session.Session.WorkingDir
 	sessionModel, sessionEffort, sessionPermission := e.session.Agent.Model, e.session.Agent.Effort, effectivePermission(e)
+	restartNow := e.permissionsRestartRequired
 	e.mu.Unlock()
 	if scope == ConfigSession {
-		return ConfigView{Scope: scope, SessionModel: sessionModel, SessionEffort: sessionEffort, SessionPermission: sessionPermission}, nil
+		out := ConfigView{Scope: scope, SessionModel: sessionModel, SessionEffort: sessionEffort, SessionPermission: sessionPermission, RestartRequiredNow: restartNow}
+		return *redactConfig(&out, e.redact), nil
 	}
 	v, err := config.ReadManaged(workDir, scope)
 	if err != nil {
@@ -83,7 +86,8 @@ func (g *Gateway) Config(id string, scope ConfigScope) (ConfigView, error) {
 			}
 		}
 	}
-	return ConfigView{Scope: scope, Providers: v.Providers, Models: v.Models, Subagents: v.Subagents, MCP: v.MCP, Permissions: v.Permissions, RTK: v.RTK, Context: v.Context, Budget: v.Budget, Web: v.Web, SubagentConcurrency: v.SubagentConcurrency, MaxPanes: v.MaxPanes, SessionModel: model, SessionEffort: effort, SessionPermission: sessionPermission, RestartRequired: []string{"providers", "context", "budget", "web", "rtk", "subagent_concurrency", "max_panes", "models", "subagents", "mcp"}}, nil
+	out := ConfigView{Scope: scope, Providers: v.Providers, Models: v.Models, Subagents: v.Subagents, MCP: v.MCP, Permissions: v.Permissions, RTK: v.RTK, Context: v.Context, Budget: v.Budget, Web: v.Web, SubagentConcurrency: v.SubagentConcurrency, MaxPanes: v.MaxPanes, SessionModel: model, SessionEffort: effort, SessionPermission: sessionPermission, RestartRequiredNow: restartNow, RestartRequired: []string{"providers", "context", "budget", "web", "rtk", "subagent_concurrency", "max_panes", "models", "subagents", "mcp"}}
+	return *redactConfig(&out, e.redact), nil
 }
 
 // snapshotConfig returns a resolved effective configuration and session overrides.
@@ -93,7 +97,8 @@ func snapshotConfigLocked(e *entry) (*ConfigView, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ConfigView{Scope: ConfigProject, Providers: v.Providers, Models: v.Models, Subagents: v.Subagents, MCP: v.MCP, Permissions: v.Permissions, RTK: v.RTK, Context: v.Context, Budget: v.Budget, Web: v.Web, SubagentConcurrency: v.SubagentConcurrency, MaxPanes: v.MaxPanes, SessionModel: e.session.Agent.Model, SessionEffort: e.session.Agent.Effort, SessionPermission: effectivePermission(e), RestartRequired: []string{"providers", "models", "subagents", "mcp", "context", "budget", "web", "rtk", "subagent_concurrency", "max_panes"}}, nil
+	out := &ConfigView{Scope: ConfigProject, Providers: v.Providers, Models: v.Models, Subagents: v.Subagents, MCP: v.MCP, Permissions: v.Permissions, RTK: v.RTK, Context: v.Context, Budget: v.Budget, Web: v.Web, SubagentConcurrency: v.SubagentConcurrency, MaxPanes: v.MaxPanes, SessionModel: e.session.Agent.Model, SessionEffort: e.session.Agent.Effort, SessionPermission: effectivePermission(e), RestartRequiredNow: e.permissionsRestartRequired, RestartRequired: []string{"providers", "models", "subagents", "mcp", "context", "budget", "web", "rtk", "subagent_concurrency", "max_panes"}}
+	return redactConfig(out, e.redact), nil
 }
 func effectivePermission(e *entry) string {
 	if p, ok := e.session.Agent.Authorizer.(*permissions.Manager); ok {
@@ -149,6 +154,7 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 				e.mu.Unlock()
 				return err
 			}
+			e.permissionsRestartRequired = false
 		}
 		if u.SessionModel != nil {
 			e.session.Agent.Model = strings.TrimSpace(*u.SessionModel)
@@ -188,6 +194,20 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 		return err
 	}
 	keys := changedConfigKeys(u.Patch)
+	if u.Patch.Permissions != nil && u.Patch.Permissions.Mode != "" {
+		for _, target := range targets {
+			target.mu.Lock()
+			dir := target.session.Session.WorkingDir
+			if !target.closed && !target.closing && (u.Scope == ConfigGlobal || sameProject(dir, workDir)) {
+				target.permissionsRestartRequired = true
+				if !target.queuePaused {
+					target.queuePaused = true
+					g.publishQueueLocked(target, "paused", "", "")
+				}
+			}
+			target.mu.Unlock()
+		}
+	}
 	for _, target := range targets {
 		target.mu.Lock()
 		dir := target.session.Session.WorkingDir
@@ -248,6 +268,7 @@ func (g *Gateway) publishConfigLocked(e *entry, scope ConfigScope, keys []string
 	data, _ := json.Marshal(map[string]any{"scope": scope, "changed": keys, "version": version})
 	e.sequence++
 	ev := Event{SessionID: e.session.Session.ID, Sequence: e.sequence, Event: agent.Event{Type: agent.EventConfigChanged, Data: data}}
+	ev.Event.Data = json.RawMessage(redactJSON(ev.Event.Data, e.redact))
 	e.replay.add(ev, g.replayLimit)
 	for _, s := range e.subscribers {
 		select {

@@ -1,0 +1,280 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/config"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+)
+
+var credentialPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(authorization\s*[:=]\s*(?:(?:bearer|basic)\s+)?)[^\s,;"']+`),
+	regexp.MustCompile(`(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret)(\s*[=:]\s*|\s+)[^\s,;"']+`),
+	regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+`),
+	regexp.MustCompile(`(?i)(token\s*[=:]\s*)[A-Za-z0-9._~+/=-]+`),
+}
+
+// redactor collects known configured credential values. It is used only when
+// constructing client-facing copies; it never changes requests, runtime state,
+// persisted records, or broker responses.
+type redactor struct{ values []string }
+
+func newRedactor(values ...string) redactor {
+	r := redactor{}
+	seen := map[string]bool{}
+	for _, v := range values {
+		v = strings.TrimSpace(v)
+		if len(v) >= 4 && !seen[v] {
+			seen[v] = true
+			r.values = append(r.values, v)
+		}
+	}
+	return r
+}
+func redactText(text string, r redactor) string {
+	for _, v := range r.values {
+		text = strings.ReplaceAll(text, v, "[REDACTED]")
+	}
+	for _, p := range credentialPatterns {
+		text = p.ReplaceAllString(text, "$1[REDACTED]")
+	}
+	return text
+}
+func redactorForRuntimeConfig(dir string) redactor {
+	cfg, err := configLoad(dir)
+	if err != nil {
+		return newRedactor()
+	}
+	var values []string
+	for name := range cfg.Providers {
+		if secret, err := cfg.Credential(name); err == nil {
+			values = append(values, secret)
+		}
+	}
+	for _, integration := range cfg.MCP {
+		for _, v := range integration.Env {
+			if strings.HasPrefix(v, "env:") {
+				if secret := os.Getenv(strings.TrimPrefix(v, "env:")); secret != "" {
+					values = append(values, secret)
+				}
+			}
+		}
+		for _, v := range integration.Headers {
+			if strings.HasPrefix(v, "env:") {
+				if secret := os.Getenv(strings.TrimPrefix(v, "env:")); secret != "" {
+					values = append(values, secret)
+				}
+			}
+		}
+	}
+	return newRedactor(values...)
+}
+
+// configLoad is a small seam for centralized credential discovery.
+var configLoad = func(dir string) (config.Config, error) { return config.Load(dir) }
+
+func redactEvent(ev agent.Event, r redactor) agent.Event {
+	ev.Text = redactText(ev.Text, r)
+	ev.Output = redactText(ev.Output, r)
+	ev.Activity = redactText(ev.Activity, r)
+	if ev.Err != nil {
+		ev.Err = clientRedactedError(ev.Err, r)
+	}
+	if ev.Call != nil {
+		c := *ev.Call
+		c.Name = redactText(c.Name, r)
+		c.Arguments = json.RawMessage(redactJSON(c.Arguments, r))
+		ev.Call = &c
+	}
+	for i := range ev.Calls {
+		ev.Calls[i].Name = redactText(ev.Calls[i].Name, r)
+		ev.Calls[i].Arguments = json.RawMessage(redactJSON(ev.Calls[i].Arguments, r))
+	}
+	if len(ev.Data) > 0 {
+		ev.Data = json.RawMessage(redactJSON(ev.Data, r))
+	}
+	ev.Messages = redactMessages(ev.Messages, r)
+	return ev
+}
+
+type redactedError struct {
+	message string
+	cause   error
+}
+
+func (e redactedError) Error() string { return e.message }
+func (e redactedError) Unwrap() error { return e.cause }
+func clientRedactedError(err error, r redactor) error {
+	cause := error(nil)
+	if errors.Is(err, context.Canceled) {
+		cause = context.Canceled
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		cause = context.DeadlineExceeded
+	}
+	return redactedError{message: redactText(err.Error(), r), cause: cause}
+}
+func redactJSON(raw []byte, r redactor) []byte {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return []byte(redactText(string(raw), r))
+	}
+	walkRedacted(&v, r)
+	b, err := json.Marshal(v)
+	if err != nil {
+		return []byte("[REDACTED]")
+	}
+	return b
+}
+func walkRedacted(v *any, r redactor) {
+	switch x := (*v).(type) {
+	case string:
+		*v = redactText(x, r)
+	case []any:
+		for i := range x {
+			walkRedacted(&x[i], r)
+		}
+	case map[string]any:
+		for k, val := range x {
+			if sensitiveKey(k) {
+				x[k] = "[REDACTED]"
+			} else {
+				walkRedacted(&val, r)
+				x[k] = val
+			}
+		}
+	}
+}
+func sensitiveKey(k string) bool {
+	k = strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(k, "-", "_"), " ", "_"))
+	for _, s := range []string{"authorization", "api_key", "apikey", "access_token", "refresh_token", "client_secret", "password", "passwd", "secret", "credential", "token"} {
+		if strings.Contains(k, s) {
+			return true
+		}
+	}
+	return false
+}
+func redactURL(text string, r redactor) string {
+	u, err := url.Parse(text)
+	if err != nil {
+		return redactText(text, r)
+	}
+	if u.User != nil {
+		u.User = url.UserPassword("[REDACTED]", "[REDACTED]")
+	}
+	return redactText(u.String(), r)
+}
+
+func redactMessages(in []agent.Message, r redactor) []agent.Message {
+	out := append([]agent.Message(nil), in...)
+	for i := range out {
+		out[i].Content = redactText(out[i].Content, r)
+		for j := range out[i].ToolCalls {
+			out[i].ToolCalls[j].Arguments = json.RawMessage(redactJSON(out[i].ToolCalls[j].Arguments, r))
+		}
+	}
+	return out
+}
+func redactInteraction(i Interaction, r redactor) Interaction {
+	i.ToolName = redactText(i.ToolName, r)
+	i.Reason = redactText(i.Reason, r)
+	for n := range i.Questions {
+		i.Questions[n].Question = redactText(i.Questions[n].Question, r)
+		i.Questions[n].Recommendation = redactText(i.Questions[n].Recommendation, r)
+		for k := range i.Questions[n].Choices {
+			i.Questions[n].Choices[k] = redactText(i.Questions[n].Choices[k], r)
+		}
+	}
+	return i
+}
+func redactGatewayEvent(e Event, r redactor) Event {
+	e.Event = redactEvent(e.Event, r)
+	if e.Queue != nil {
+		q := *e.Queue
+		q.State.Messages = append([]QueuedMessage(nil), e.Queue.State.Messages...)
+		for i := range q.State.Messages {
+			q.State.Messages[i].Text = redactText(q.State.Messages[i].Text, r)
+		}
+		e.Queue = &q
+	}
+	return e
+}
+func redactSubagentView(s SubagentView, r redactor) SubagentView {
+	s.Task = redactText(s.Task, r)
+	s.Result = redactText(s.Result, r)
+	for i := range s.History {
+		s.History[i] = redactEvent(s.History[i], r)
+	}
+	for i := range s.Reasoning {
+		s.Reasoning[i] = redactEvent(s.Reasoning[i], r)
+	}
+	return s
+}
+func redactConfig(c *ConfigView, r redactor) *ConfigView {
+	out := *c
+	out.Providers = cloneConfigProviders(c.Providers)
+	for n, p := range out.Providers {
+		p.BaseURL = redactText(p.BaseURL, r)
+		p.APIKeyEnv = redactText(p.APIKeyEnv, r)
+		out.Providers[n] = p
+	}
+	out.MCP = cloneConfigIntegrations(c.MCP)
+	for n, i := range out.MCP {
+		i.URL = redactURL(i.URL, r)
+		for k, v := range i.Headers {
+			i.Headers[k] = redactText(v, r)
+		}
+		for k, v := range i.Env {
+			i.Env[k] = redactText(v, r)
+		}
+		for k, v := range i.Args {
+			i.Args[k] = redactText(v, r)
+		}
+		out.MCP[n] = i
+	}
+	return &out
+}
+func cloneConfigProviders(in map[string]config.Provider) map[string]config.Provider {
+	out := make(map[string]config.Provider, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+func cloneConfigIntegrations(in map[string]config.Integration) map[string]config.Integration {
+	out := make(map[string]config.Integration, len(in))
+	for k, v := range in {
+		v.Args = append([]string(nil), v.Args...)
+		v.Env = cloneStringMap(v.Env)
+		v.Headers = cloneStringMap(v.Headers)
+		out[k] = v
+	}
+	return out
+}
+func cloneStringMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// ClientRedactor returns a detached redaction capability for client adapters.
+// The private values are never exposed; applying it only changes caller-owned copies.
+type ClientRedactor struct{ r redactor }
+
+func (g *Gateway) ClientRedactor(session string) ClientRedactor {
+	g.mu.Lock()
+	e := g.sessions[session]
+	g.mu.Unlock()
+	if e == nil {
+		return ClientRedactor{}
+	}
+	return ClientRedactor{r: e.redact}
+}
+func (r ClientRedactor) Text(s string) string                 { return redactText(s, r.r) }
+func (r ClientRedactor) Arguments(raw json.RawMessage) string { return string(redactJSON(raw, r.r)) }

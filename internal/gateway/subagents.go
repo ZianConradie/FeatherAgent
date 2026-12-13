@@ -95,7 +95,7 @@ func (g *Gateway) attachWorker(e *entry, m *subagents.Manager, w *subagents.Work
 	if w.Permissions != nil {
 		w.Permissions.Broker().SetPendingHandler(func(a *permissions.Approval) {
 			if a != nil {
-				g.registerInteraction(e, e.session.Session.ID, "subagent-"+w.ID, w.ID, InteractionApproval, a.Info.ToolName, a.Info.Reason, nil, a, nil)
+				g.registerInteraction(e, e.session.Session.ID, "subagent-"+w.ID, w.ID, InteractionApproval, a.Info.ToolName, redactText(a.Info.Reason, e.redact), nil, a, nil)
 			}
 		})
 	}
@@ -113,7 +113,7 @@ func (g *Gateway) publishSubagent(e *entry, w *subagents.Worker, ev agent.Event)
 }
 func (g *Gateway) publishSubagentLifecycle(e *entry, w *subagents.Worker) {
 	status, _, result := w.Snapshot()
-	data, _ := json.Marshal(map[string]any{"agent_id": w.ID, "profile": w.Profile, "task": w.Task, "status": status, "result": result.Text, "error": safeError(result.Err)})
+	data, _ := json.Marshal(map[string]any{"agent_id": w.ID, "profile": w.Profile, "task": w.Task, "status": status, "result": result.Text, "error": redactText(safeError(result.Err), e.redact)})
 	e.publishSubagentEvent(w.ID, agent.Event{Type: agent.EventSubagent, Data: data}, g.replayLimit)
 }
 func safeError(err error) string {
@@ -126,7 +126,7 @@ func (e *entry) publishSubagentEvent(agentID string, ev agent.Event, capacity in
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.sequence++
-	wrapped := Event{SessionID: e.session.Session.ID, TurnID: "subagent-" + agentID, Sequence: e.sequence, Event: ev}
+	wrapped := Event{SessionID: e.session.Session.ID, TurnID: "subagent-" + agentID, Sequence: e.sequence, Event: redactEvent(ev, e.redact)}
 	e.replay.add(wrapped, capacity)
 	for _, s := range e.subscribers {
 		select {
@@ -166,6 +166,9 @@ func (g *Gateway) ListSubagents(session string) ([]SubagentInfo, error) {
 			out = append(out, info)
 		}
 	}
+	for i := range out {
+		out[i] = redactSubagentInfo(out[i], e.redact)
+	}
 	return out, nil
 }
 func (g *Gateway) GetSubagent(session, id string) (SubagentInfo, error) {
@@ -174,11 +177,19 @@ func (g *Gateway) GetSubagent(session, id string) (SubagentInfo, error) {
 		return SubagentInfo{}, err
 	}
 	if m == nil {
-		return g.persistedSubagent(e, id)
+		info, err := g.persistedSubagent(e, id)
+		if err != nil {
+			return SubagentInfo{}, err
+		}
+		return redactSubagentInfo(info, e.redact), nil
 	}
 	w, ok := m.Worker(id)
 	if !ok {
-		return g.persistedSubagent(e, id)
+		info, err := g.persistedSubagent(e, id)
+		if err != nil {
+			return SubagentInfo{}, err
+		}
+		return redactSubagentInfo(info, e.redact), nil
 	}
 	status, h, result := w.Snapshot()
 	info := SubagentInfo{ID: w.ID, SessionID: session, Profile: w.Profile, Task: w.Task, Status: SubagentStatus(status), History: h, Reasoning: filterSubagentEvents(h, "reasoning"), Result: result.Text}
@@ -189,7 +200,7 @@ func (g *Gateway) GetSubagent(session, id string) (SubagentInfo, error) {
 			info.Usage = &copy
 		}
 	}
-	return info, nil
+	return redactSubagentInfo(info, e.redact), nil
 }
 func (g *Gateway) CancelSubagent(session, id string) error {
 	_, m, err := g.subagentManager(session)
@@ -347,4 +358,16 @@ func (g *Gateway) persistedSubagent(e *entry, id string) (SubagentInfo, error) {
 		}
 	}
 	return SubagentInfo{}, ErrSubagentNotFound
+}
+
+func redactSubagentInfo(info SubagentInfo, r redactor) SubagentInfo {
+	info.Task = redactText(info.Task, r)
+	info.Result = redactText(info.Result, r)
+	for i := range info.History {
+		info.History[i] = redactEvent(info.History[i], r)
+	}
+	for i := range info.Reasoning {
+		info.Reasoning[i] = redactEvent(info.Reasoning[i], r)
+	}
+	return info
 }

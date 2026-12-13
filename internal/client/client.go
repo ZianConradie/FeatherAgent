@@ -317,6 +317,13 @@ func cloneSubagentMap(x map[string]config.Subagent) map[string]config.Subagent {
 func cloneIntegrationMap(x map[string]config.Integration) map[string]config.Integration {
 	y := map[string]config.Integration{}
 	for k, v := range x {
+		v.Args = append([]string(nil), v.Args...)
+		v.Env = cloneStringMap(v.Env)
+		v.Headers = cloneStringMap(v.Headers)
+		if v.Enabled != nil {
+			enabled := *v.Enabled
+			v.Enabled = &enabled
+		}
 		y[k] = v
 	}
 	return y
@@ -379,22 +386,26 @@ func (a *GatewayAdapter) History(c context.Context, id string) ([]HistoryRecord,
 	}
 	out := make([]HistoryRecord, 0, len(s.Records))
 	results := make([]ToolResult, 0)
+	var rd gateway.ClientRedactor
+	if a.Gateway != nil {
+		rd = a.Gateway.ClientRedactor(id)
+	}
 	for _, r := range s.Records {
 		if r.Type == "tool_result" {
 			key := r.ToolCallID
 			if key == "" && r.Call != nil {
 				key = r.Call.ID
 			}
-			results = append(results, ToolResult{ToolCallID: key, ToolName: r.ToolName, Output: r.Output, Error: r.Error, AgentID: r.AgentID, At: r.At, Duration: r.Duration})
+			results = append(results, ToolResult{ToolCallID: key, ToolName: rd.Text(r.ToolName), Output: rd.Text(r.Output), Error: rd.Text(r.Error), AgentID: r.AgentID, At: r.At, Duration: r.Duration})
 		}
 	}
 	for _, r := range s.Records {
-		x := HistoryRecord{ID: r.ID, Type: r.Type, At: r.At, Content: r.Content, ToolCallID: r.ToolCallID, ToolName: r.ToolName, Output: r.Output, Error: r.Error, AgentID: r.AgentID, Duration: r.Duration}
+		x := HistoryRecord{ID: r.ID, Type: r.Type, At: r.At, Content: rd.Text(r.Content), ToolCallID: r.ToolCallID, ToolName: rd.Text(r.ToolName), Output: rd.Text(r.Output), Error: rd.Text(r.Error), AgentID: r.AgentID, Duration: r.Duration}
 		for _, call := range r.Calls {
-			x.Calls = append(x.Calls, ToolCall{call.ID, call.Name, string(call.Arguments)})
+			x.Calls = append(x.Calls, ToolCall{call.ID, rd.Text(call.Name), rd.Arguments(call.Arguments)})
 		}
 		if r.Call != nil {
-			x.Calls = append(x.Calls, ToolCall{r.Call.ID, r.Call.Name, string(r.Call.Arguments)})
+			x.Calls = append(x.Calls, ToolCall{r.Call.ID, rd.Text(r.Call.Name), rd.Arguments(r.Call.Arguments)})
 		}
 		if len(r.Calls) > 0 || r.Type == "assistant" || r.Type == "tool_calls" || r.Type == "assistant_delta" {
 			x.ToolResults = append(x.ToolResults, results...)
