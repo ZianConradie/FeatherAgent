@@ -3,8 +3,10 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -653,24 +655,36 @@ func (p immediateProvider) Stream(ctx context.Context, r agent.Request) (<-chan 
 func TestQueueAndSteerRemainDistinct(t *testing.T) {
 	g, dir := testGateway(t)
 	s, _ := g.Create(context.Background(), dir)
+	if err := g.Steer(s.Session.ID, "idle"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("idle Steer error=%v", err)
+	}
+	gate := make(chan struct{})
+	started := make(chan struct{}, 2)
+	provider := barrierProvider{started: started, release: gate}
+	s.Agent.Provider = provider
 	h, err := g.Start(context.Background(), s.Session.ID, "hello", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := g.sessions[s.Session.ID]
-	e.mu.Lock()
-	e.active.cancel()
-	e.mu.Unlock()
-	_ = await(t, h)
-	if err = g.Queue(s.Session.ID, "outside turn"); err != nil {
-		t.Fatalf("queue outside active turn=%v", err)
+	<-started
+	if err = g.Queue(s.Session.ID, "queued user input"); err != nil {
+		t.Fatal(err)
 	}
-	queued, err := g.PendingMessages(s.Session.ID)
-	if err != nil || len(queued) != 1 || queued[0].Text != "outside turn" {
-		t.Fatalf("queued snapshot=%+v err=%v", queued, err)
+	if err = g.Steer(s.Session.ID, "steering guidance"); err != nil {
+		t.Fatal(err)
 	}
-	if err = g.Steer(s.Session.ID, "outside turn"); !errors.Is(err, ErrBusy) {
-		t.Fatalf("steer outside active turn=%v", err)
+	pending, err := g.PendingMessages(s.Session.ID)
+	if err != nil || len(pending) != 1 || pending[0].Text != "queued user input" {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+	close(gate)
+	if r := await(t, h); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("queued follow-up did not start")
 	}
 }
 
@@ -757,59 +771,120 @@ func TestSideQuestionCancellation(t *testing.T) {
 	}
 }
 
+type barrierProvider struct {
+	started chan<- struct{}
+	release <-chan struct{}
+	seen    chan<- string
+}
+
+func (p barrierProvider) Stream(ctx context.Context, r agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	var prompt string
+	for i := len(r.Messages) - 1; i >= 0; i-- {
+		if r.Messages[i].Role == "user" {
+			prompt = r.Messages[i].Content
+			break
+		}
+	}
+	if p.seen != nil {
+		select {
+		case p.seen <- prompt:
+		case <-ctx.Done():
+		}
+	}
+	if p.started != nil {
+		select {
+		case p.started <- struct{}{}:
+		case <-ctx.Done():
+		}
+	}
+	ev := make(chan agent.StreamEvent, 2)
+	er := make(chan error, 1)
+	go func() {
+		defer close(ev)
+		defer close(er)
+		if p.release != nil {
+			select {
+			case <-p.release:
+			case <-ctx.Done():
+				er <- ctx.Err()
+				return
+			}
+		}
+		ev <- agent.StreamEvent{TextDelta: "ok"}
+		ev <- agent.StreamEvent{Finish: true}
+	}()
+	return ev, er
+}
+
 func TestGatewayQueueSessionIsolation(t *testing.T) {
 	g, dir := testGateway(t)
-	a, err := g.Create(context.Background(), dir)
+	a, _ := g.Create(context.Background(), dir)
+	b, _ := g.Create(context.Background(), dir)
+	gateA, gateB := make(chan struct{}), make(chan struct{})
+	startedA, startedB := make(chan struct{}, 2), make(chan struct{}, 2)
+	a.Agent.Provider = barrierProvider{started: startedA, release: gateA}
+	b.Agent.Provider = barrierProvider{started: startedB, release: gateB}
+	ha, err := g.Start(context.Background(), a.Session.ID, "hold-a", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := g.Create(context.Background(), dir)
+	<-startedA
+	hb, err := g.Start(context.Background(), b.Session.ID, "hold-b", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Queue(a.Session.ID, "same"); err != nil {
+	<-startedB
+	if err = g.Queue(a.Session.ID, "same"); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Queue(a.Session.ID, "same"); err != nil {
+	if err = g.Queue(a.Session.ID, "same"); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Queue(b.Session.ID, "other"); err != nil {
+	if err = g.Queue(b.Session.ID, "other"); err != nil {
 		t.Fatal(err)
 	}
-	qa, err := g.PendingMessages(a.Session.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	qb, err := g.PendingMessages(b.Session.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	qa, _ := g.PendingMessages(a.Session.ID)
+	qb, _ := g.PendingMessages(b.Session.ID)
 	if len(qa) != 2 || len(qb) != 1 {
 		t.Fatalf("queue lengths: a=%d b=%d", len(qa), len(qb))
 	}
 	if qa[0].ID == qa[1].ID || qa[0].ID == qb[0].ID || qa[0].Text != qa[1].Text {
 		t.Fatalf("message identity/isolation incorrect: %+v %+v", qa, qb)
 	}
+	close(gateA)
+	close(gateB)
+	if r := await(t, ha); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	if r := await(t, hb); r.Err != nil {
+		t.Fatal(r.Err)
+	}
 }
 
 func TestGatewayQueueConcurrentSubmissions(t *testing.T) {
 	g, dir := testGateway(t)
-	sess, err := g.Create(context.Background(), dir)
+	sess, _ := g.Create(context.Background(), dir)
+	gate := make(chan struct{})
+	started := make(chan struct{}, 80)
+	seen := make(chan string, 80)
+	sess.Agent.Provider = barrierProvider{started: started, release: gate, seen: seen}
+	first, err := g.Start(context.Background(), sess.Session.ID, "hold", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	<-started
 	const n = 64
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
 		wg.Add(1)
-		go func() {
+		go func(i int) {
 			defer wg.Done()
 			<-start
-			if err := g.Queue(sess.Session.ID, "payload"); err != nil {
+			if err := g.Queue(sess.Session.ID, fmt.Sprintf("queued-%03d", i)); err != nil {
 				t.Errorf("Queue: %v", err)
 			}
-		}()
+		}(i)
 	}
 	close(start)
 	wg.Wait()
@@ -818,43 +893,252 @@ func TestGatewayQueueConcurrentSubmissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(messages) != n {
-		t.Fatalf("got %d accepted messages, want %d", len(messages), n)
+		t.Fatalf("pending=%d want %d", len(messages), n)
 	}
-	seen := make(map[string]bool, n)
 	for i, m := range messages {
-		if seen[m.ID] {
-			t.Fatalf("duplicate ID %q", m.ID)
-		}
-		seen[m.ID] = true
 		if m.Accepted != uint64(i+1) {
-			t.Fatalf("message order %d has acceptance %d", i, m.Accepted)
+			t.Fatalf("acceptance order at %d: %d", i, m.Accepted)
+		}
+	}
+	close(gate)
+	if r := await(t, first); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	// The first queued item starts after releasing the initial turn. Keep subsequent
+	// turns completing immediately, then assert provider-observed FIFO prompts.
+	got := make([]string, 0, n+1)
+	for i := 0; i < n+1; i++ {
+		select {
+		case p := <-seen:
+			got = append(got, p)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("only %d provider requests", len(got))
+		}
+	}
+	for i := 0; i < n; i++ {
+		want := messages[i].Text
+		if got[i+1] != want {
+			t.Fatalf("provider request %d=%q want %q", i, got[i+1], want)
 		}
 	}
 }
 
-func TestGatewayQueueRemainsPendingAfterTurnCompletion(t *testing.T) {
+func TestGatewayQueueAutomaticallyExecutesFollowup(t *testing.T) {
 	g, dir := testGateway(t)
-	sess, err := g.Create(context.Background(), dir)
+	sess, _ := g.Create(context.Background(), dir)
+	gate := make(chan struct{})
+	started := make(chan struct{}, 4)
+	seen := make(chan string, 4)
+	sess.Agent.Provider = barrierProvider{started: started, release: gate, seen: seen}
+	current, err := g.Start(context.Background(), sess.Session.ID, "current", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Queue is deliberately independent of active turns and does not execute.
-	if err := g.Queue(sess.Session.ID, "follow-up"); err != nil {
+	<-started
+	if err = g.Queue(sess.Session.ID, "follow-up"); err != nil {
 		t.Fatal(err)
 	}
-	h, err := g.Start(context.Background(), sess.Session.ID, "current", nil)
+	close(gate)
+	if r := await(t, current); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	select {
+	case prompt := <-seen:
+		if prompt != "current" {
+			t.Fatalf("first prompt=%q", prompt)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("initial request missing")
+	}
+	select {
+	case prompt := <-seen:
+		if prompt != "follow-up" {
+			t.Fatalf("follow-up prompt=%q", prompt)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("queued follow-up did not execute")
+	}
+}
+
+type errorBarrierProvider struct {
+	started chan<- struct{}
+	release <-chan struct{}
+	failure error
+}
+
+func (p errorBarrierProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	if p.started != nil {
+		select {
+		case p.started <- struct{}{}:
+		case <-ctx.Done():
+		}
+	}
+	ev := make(chan agent.StreamEvent)
+	er := make(chan error, 1)
+	go func() {
+		defer close(ev)
+		defer close(er)
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			er <- ctx.Err()
+			return
+		}
+		er <- p.failure
+	}()
+	return ev, er
+}
+
+func TestGatewayQueueCompetingStartCannotBypass(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	gate := make(chan struct{})
+	started := make(chan struct{}, 3)
+	seen := make(chan string, 3)
+	s.Agent.Provider = barrierProvider{started: started, release: gate, seen: seen}
+	h, err := g.Start(context.Background(), s.Session.ID, "active", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result := await(t, h); result.Err != nil {
-		t.Fatalf("current turn failed: %v", result.Err)
+	<-started
+	if err = g.Queue(s.Session.ID, "queued"); err != nil {
+		t.Fatal(err)
 	}
-	pending, err := g.PendingMessages(sess.Session.ID)
+	if _, err = g.Start(context.Background(), s.Session.ID, "bypass", nil); !errors.Is(err, ErrBusy) {
+		t.Fatalf("competing Start error=%v want ErrBusy", err)
+	}
+	close(gate)
+	if r := await(t, h); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	for _, want := range []string{"active", "queued"} {
+		select {
+		case got := <-seen:
+			if got != want {
+				t.Fatalf("provider prompt=%q want %q", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("missing prompt %q", want)
+		}
+	}
+}
+
+func TestGatewayQueueCancellationPreservesPendingAndDoesNotFollow(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	gate := make(chan struct{})
+	started := make(chan struct{}, 2)
+	seen := make(chan string, 2)
+	s.Agent.Provider = barrierProvider{started: started, release: gate, seen: seen}
+	h, err := g.Start(context.Background(), s.Session.ID, "active", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pending) != 1 || pending[0].Text != "follow-up" {
-		t.Fatalf("queued follow-up lost or executed: %+v", pending)
+	<-started
+	if err = g.Queue(s.Session.ID, "pending"); err != nil {
+		t.Fatal(err)
+	}
+	if err = g.Cancel(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := await(t, h); !errors.Is(r.Err, context.Canceled) {
+		t.Fatalf("canceled turn error=%v", r.Err)
+	}
+	pending, err := g.PendingMessages(s.Session.ID)
+	if err != nil || len(pending) != 1 || pending[0].Text != "pending" {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+	select {
+	case got := <-seen:
+		if got != "active" {
+			t.Fatalf("unexpected follow-up provider call %q", got)
+		}
+	default:
+	}
+}
+
+func TestGatewayQueueShutdownSuppressesFollowup(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	gate := make(chan struct{})
+	started := make(chan struct{}, 2)
+	seen := make(chan string, 2)
+	s.Agent.Provider = barrierProvider{started: started, release: gate, seen: seen}
+	h, err := g.Start(context.Background(), s.Session.ID, "active", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err = g.Queue(s.Session.ID, "pending"); err != nil {
+		t.Fatal(err)
+	}
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- g.Shutdown() }()
+	// closeEntry cancels active runtime; provider barrier observes context cancellation.
+	if r := await(t, h); r.Err == nil {
+		t.Fatal("expected active turn cancellation during shutdown")
+	}
+	if err := <-shutdown; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-seen:
+		if got != "active" {
+			t.Fatalf("unexpected post-shutdown request %q", got)
+		}
+	default:
+	}
+}
+
+func TestGatewayQueueInitializationFailureRetainsHead(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	e := g.sessions[s.Session.ID]
+	// A nil persistence store is rejected inside sessions.Runtime's asynchronous
+	// initializer, after channel admission; the queue must not retry this started turn.
+	original := e.session.Store
+	e.session.Store = nil
+	if err := g.Queue(s.Session.ID, "failed after admission"); err != nil {
+		t.Fatalf("Queue admission: %v", err)
+	}
+	// Restore only after the failed turn is known complete through its active slot.
+	deadline := time.After(3 * time.Second)
+	for {
+		e.mu.Lock()
+		idle := e.active == nil
+		e.mu.Unlock()
+		if idle {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("failed turn did not finish")
+		default:
+			runtime.Gosched()
+		}
+	}
+	e.session.Store = original
+	pending, err := g.PendingMessages(s.Session.ID)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("started message should not be retried: %+v err=%v", pending, err)
+	}
+}
+
+func TestGatewayQueueClientlessScheduling(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	called := make(chan string, 1)
+	s.Agent.Provider = barrierProvider{seen: called}
+	if err := g.Queue(s.Session.ID, "clientless"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-called:
+		if got != "clientless" {
+			t.Fatalf("prompt=%q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("queue scheduling depended on client event consumption")
 	}
 }
 

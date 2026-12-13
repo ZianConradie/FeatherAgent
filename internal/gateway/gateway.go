@@ -109,8 +109,6 @@ func New(opts Options) (*Gateway, error) {
 	return &Gateway{sessions: map[string]*entry{}, store: store, usageStore: us, live: opts.Live, interactive: opts.Interactive, replayLimit: replay, subscriberBuffer: buffer}, nil
 }
 func (g *Gateway) Create(ctx context.Context, dir string) (*sessions.Runtime, error) {
-	g.configMu.Lock()
-	defer g.configMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -198,28 +196,44 @@ func (g *Gateway) Get(id string) (*sessions.Runtime, error) {
 
 // Start uses a gateway-owned context; ctx only controls request acceptance. Cancel is explicit.
 func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan string) (Handle, error) {
-	g.configMu.Lock()
-	defer g.configMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return Handle{}, err
 	}
 	g.mu.Lock()
-	e := g.sessions[id]
-	closed := g.closed
-	g.mu.Unlock()
-	if closed {
+	if g.closed {
+		g.mu.Unlock()
 		return Handle{}, ErrClosed
 	}
+	e := g.sessions[id]
 	if e == nil {
+		g.mu.Unlock()
 		return Handle{}, ErrNotFound
 	}
 	e.mu.Lock()
+	g.mu.Unlock()
 	defer e.mu.Unlock()
-	if e.closing {
+	if e.closing || e.closed {
 		return Handle{}, ErrClosed
 	}
 	if e.active != nil {
 		return Handle{}, ErrBusy
+	}
+	if len(e.queue.Snapshot()) > 0 {
+		return Handle{}, ErrBusy
+	}
+	h, _, err := g.startTurnLocked(e, input, steering, nil)
+	return h, err
+}
+
+// startTurnLocked requires entry.mu to be held. Callers serialize configuration
+// separately when necessary; this helper never acquires either lock. It initializes runtime channels synchronously and returns them;
+// its caller owns admission and decides when a queued head can be consumed.
+func (g *Gateway) startTurnLocked(e *entry, input string, steering <-chan string, previous *turn) (Handle, *turn, error) {
+	if e.closing || e.closed {
+		return Handle{}, nil, ErrClosed
+	}
+	if e.active != previous {
+		return Handle{}, nil, ErrBusy
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	t := &turn{id: newTurnID(), cancel: cancel, done: make(chan struct{})}
@@ -247,8 +261,6 @@ func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan s
 		defer close(t.done)
 		for item := range ev {
 			e.publish(t.id, item, g.replayLimit)
-			// Compatibility turn handles are best-effort observers. The gateway
-			// persists and records the event first; an unread handle must not stall it.
 			select {
 			case out <- item:
 			default:
@@ -256,33 +268,63 @@ func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan s
 		}
 		got := <-res
 		g.cancelTurnInteractions(e, t)
-		e.mu.Lock()
-		if e.active == t {
-			e.active = nil
-		}
-		e.mu.Unlock()
 		select {
 		case result <- got:
 		default:
 		}
+		g.finishTurn(e, t, got)
 	}()
+	return Handle{Events: out, Result: result}, t, nil
+}
 
-	return Handle{Events: out, Result: result}, nil
+// finishTurn atomically owns completion and follow-up admission under entry.mu.
+// No waiter runs while this lock is held; RunWithSteering is asynchronous.
+func (g *Gateway) finishTurn(e *entry, t *turn, result agent.Result) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active != t {
+		return
+	}
+	if result.Err != nil || e.closing || e.closed {
+		e.active = nil
+		return
+	}
+	snapshot := e.queue.Snapshot()
+	if len(snapshot) == 0 {
+		e.active = nil
+		return
+	}
+	next := snapshot[0]
+	if _, _, err := g.startTurnLocked(e, next.Text, nil, t); err != nil {
+		// The head is retained and execution is not retried automatically.
+		e.active = nil
+		return
+	}
+	// Runtime accepted the follow-up by returning channels. Consume only now.
+	got, ok := e.queue.Dequeue()
+	if !ok || got.ID != next.ID {
+		// entry.mu serializes all gateway queue operations; this is defensive.
+		if e.active != nil && e.active.cancel != nil {
+			e.active.cancel()
+		}
+		e.active = nil
+	}
 }
 
 // Steer queues guidance for the next provider round of an active turn.
 func (g *Gateway) Steer(id, text string) error {
 	g.mu.Lock()
-	e := g.sessions[id]
-	closed := g.closed
-	g.mu.Unlock()
-	if closed {
+	if g.closed {
+		g.mu.Unlock()
 		return ErrClosed
 	}
+	e := g.sessions[id]
 	if e == nil {
+		g.mu.Unlock()
 		return ErrNotFound
 	}
 	e.mu.Lock()
+	g.mu.Unlock()
 	defer e.mu.Unlock()
 	if e.active == nil {
 		return ErrBusy
@@ -336,17 +378,21 @@ func (g *Gateway) SideQuestion(ctx context.Context, id, question string) (string
 func (g *Gateway) Cancel(id string) error {
 	g.mu.Lock()
 	e := g.sessions[id]
+	closed := g.closed
 	g.mu.Unlock()
+	if closed {
+		return ErrClosed
+	}
 	if e == nil {
 		return ErrNotFound
 	}
 	e.mu.Lock()
 	t := e.active
+	if t != nil && t.cancel != nil {
+		t.cancel()
+	}
 	e.mu.Unlock()
 	if t != nil {
-		if t.cancel != nil {
-			t.cancel()
-		}
 		g.cancelTurnInteractions(e, t)
 	}
 	return nil
@@ -435,15 +481,14 @@ func (g *Gateway) Shutdown() error {
 func LoadConfig(workDir string) (config.Config, error) { return config.Load(workDir) }
 
 // Queue accepts a user message into this session's independent FIFO.
-// Accepted messages remain queued; scheduling is intentionally handled separately.
+// If idle, Queue starts the accepted message; if busy, it remains pending for handoff.
 func (g *Gateway) Queue(id, input string) error {
 	g.mu.Lock()
-	e := g.sessions[id]
-	closed := g.closed
-	if closed {
+	if g.closed {
 		g.mu.Unlock()
 		return ErrClosed
 	}
+	e := g.sessions[id]
 	if e == nil {
 		g.mu.Unlock()
 		return ErrNotFound
@@ -454,7 +499,23 @@ func (g *Gateway) Queue(id, input string) error {
 	if e.closing || e.closed {
 		return ErrClosed
 	}
-	e.queue.Enqueue(input)
+	msg := e.queue.Enqueue(input)
+	if e.active != nil {
+		return nil
+	}
+	nexts := e.queue.Snapshot()
+	if len(nexts) == 0 || nexts[0].ID != msg.ID {
+		return nil
+	}
+	_, _, err := g.startTurnLocked(e, msg.Text, nil, nil)
+	if err != nil {
+		e.active = nil
+		return err
+	}
+	got, ok := e.queue.Dequeue()
+	if !ok || got.ID != msg.ID {
+		return errors.New("pending queue ownership changed during admission")
+	}
 	return nil
 }
 
