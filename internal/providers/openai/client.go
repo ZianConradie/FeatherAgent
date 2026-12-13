@@ -83,6 +83,9 @@ type tool struct {
 }
 
 type chunk struct {
+	Error *struct {
+		Code string `json:"code"`
+	} `json:"error"`
 	Choices []struct {
 		Index int `json:"index"`
 		Delta struct {
@@ -203,6 +206,12 @@ func (c *Client) stream(ctx context.Context, in agent.Request, emit func(agent.S
 		var ch chunk
 		if err := json.Unmarshal([]byte(payload), &ch); err != nil {
 			return fmt.Errorf("decode provider stream: %w", err)
+		}
+		if ch.Error != nil {
+			if ch.Error.Code == "invalid_prompt" {
+				return errors.New("provider rejected prompt under its usage policy (invalid_prompt)")
+			}
+			return errors.New("provider reported an upstream stream error")
 		}
 		if ch.Usage != nil {
 			usageEvent = &agent.Usage{InputTokens: ch.Usage.PromptTokens, OutputTokens: ch.Usage.CompletionTokens, Reported: true}

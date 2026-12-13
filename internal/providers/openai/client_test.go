@@ -364,3 +364,35 @@ func TestStreamExposesReasoningDeltaAndSummary(t *testing.T) {
 		t.Fatalf("reasoning events=%+v", got)
 	}
 }
+
+func TestStreamRejectsInvalidPrompt(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"error":{"code":"invalid_prompt","message":"rejected"}}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := &Client{Endpoint: server.URL, HTTP: server.Client()}
+	events, errs := client.Stream(context.Background(), agent.Request{})
+
+	for event := range events {
+		if event.Finish || event.ToolCall != nil {
+			t.Fatal("rejected response treated as successful")
+		}
+	}
+
+	var got error
+	for err := range errs {
+		got = err
+	}
+
+	if got == nil || !strings.Contains(got.Error(), "invalid_prompt") {
+		t.Fatalf("expected invalid_prompt error, got %v", got)
+	}
+
+	var retryable *agent.RetryableError
+	if errors.As(got, &retryable) {
+		t.Fatal("policy rejection must not be retryable")
+	}
+}
