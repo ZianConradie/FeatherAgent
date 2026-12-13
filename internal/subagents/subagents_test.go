@@ -3,6 +3,7 @@ package subagents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -368,6 +369,76 @@ func TestActiveAssignmentsAreStableAndVisibleToLaterDelegation(t *testing.T) {
 	second.Cancel()
 	<-first.DoneChan()
 	<-second.DoneChan()
+}
+
+func TestAdmissionReservationBlocksConcurrentDelegateAndReleases(t *testing.T) {
+	entered, releaseFactory := make(chan struct{}, 2), make(chan struct{}, 2)
+	manager := NewManager(Options{Profiles: map[string]Profile{"worker": {Description: "worker"}}, MaxConcurrent: 2, Factory: func(Profile, string) (WorkerDeps, error) {
+		entered <- struct{}{}
+		<-releaseFactory
+		return WorkerDeps{Runtime: agent.Runtime{Provider: newScriptedProvider()}}, nil
+	}})
+	delegated := make(chan error, 1)
+	go func() { _, err := manager.Delegate("worker", "constructing", ""); delegated <- err }()
+	<-entered
+	if _, ok := manager.ReserveAdmission(); ok {
+		t.Fatal("reserved while worker factory was in progress")
+	}
+	releaseFactory <- struct{}{}
+	if err := <-delegated; err != nil {
+		t.Fatal(err)
+	}
+	worker := manager.Workers()[0]
+	worker.Cancel()
+	<-worker.DoneChan()
+	reservation, ok := manager.ReserveAdmission()
+	if !ok {
+		t.Fatal("failed to reserve idle manager")
+	}
+	if _, err := manager.Delegate("worker", "blocked", ""); err == nil || !strings.Contains(err.Error(), "admission is reserved") {
+		t.Fatalf("delegate error=%v", err)
+	}
+	reservation()
+	reservation()
+	enteredAgain := make(chan struct{}, 1)
+	go func() {
+		_, err := manager.Delegate("worker", "after release", "")
+		if err != nil {
+			enteredAgain <- struct{}{}
+			return
+		}
+		enteredAgain <- struct{}{}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("released admission did not permit factory")
+	}
+	releaseFactory <- struct{}{}
+	<-enteredAgain
+	manager.CancelAll()
+	_ = manager.Close()
+}
+
+func TestAdmissionReservationConstructionFailureAndShutdown(t *testing.T) {
+	manager := NewManager(Options{Profiles: map[string]Profile{"worker": {Description: "worker"}}, Factory: func(Profile, string) (WorkerDeps, error) { return WorkerDeps{}, errors.New("factory failed") }})
+	if _, err := manager.Delegate("worker", "fails", ""); err == nil {
+		t.Fatal("expected factory error")
+	}
+	if manager.Active() != 0 {
+		t.Fatalf("failed construction leaked active count: %d", manager.Active())
+	}
+	release, ok := manager.ReserveAdmission()
+	if !ok {
+		t.Fatal("reservation failed after construction error")
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := manager.ReserveAdmission(); ok {
+		t.Fatal("reserved closed manager")
+	}
+	release()
 }
 
 func TestCloseRacingDelegateFactoryReleasesReservedConcurrency(t *testing.T) {

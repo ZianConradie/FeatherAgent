@@ -107,19 +107,20 @@ type Manager struct {
 	parentPrompt  string
 	workerHandler func(*Worker)
 
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
-	mu      sync.Mutex
-	active  int
-	workers map[string]*Worker
-	order   []string
-	events  chan Event
-	closed  bool
-	nextID  atomic.Uint64
-	inboxMu sync.Mutex
-	inbox   []agent.Message
-	wake    chan struct{}
+	ctx               context.Context
+	cancel            context.CancelFunc
+	done              chan struct{}
+	mu                sync.Mutex
+	active            int
+	workers           map[string]*Worker
+	order             []string
+	events            chan Event
+	closed            bool
+	admissionReserved bool
+	nextID            atomic.Uint64
+	inboxMu           sync.Mutex
+	inbox             []agent.Message
+	wake              chan struct{}
 }
 
 func NewManager(options Options) *Manager {
@@ -301,6 +302,23 @@ func (m *Manager) Active() int {
 	return m.active
 }
 
+// ReserveAdmission atomically reserves an idle manager against new Delegate calls.
+// It fails if workers are running or still being constructed. The returned release
+// function is idempotent and affects only the reservation, never existing workers.
+func (m *Manager) ReserveAdmission() (release func(), ok bool) {
+	if m == nil {
+		return nil, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.admissionReserved || m.active != 0 {
+		return nil, false
+	}
+	m.admissionReserved = true
+	var once sync.Once
+	return func() { once.Do(func() { m.mu.Lock(); m.admissionReserved = false; m.mu.Unlock() }) }, true
+}
+
 // ClearFinished removes workers that have already completed, failed or been
 // cancelled. Session switching calls it so finished clients from the previous
 // session cannot be reattached to the new session's panes. Running workers are
@@ -344,6 +362,10 @@ func (m *Manager) Delegate(profileName, task, suppliedContext string) (*Worker, 
 	if m.closed {
 		m.mu.Unlock()
 		return nil, errors.New("subagent manager is closed")
+	}
+	if m.admissionReserved {
+		m.mu.Unlock()
+		return nil, errors.New("subagent admission is reserved")
 	}
 	profile, ok := m.profiles[strings.TrimSpace(profileName)]
 	if !ok {
