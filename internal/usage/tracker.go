@@ -104,11 +104,20 @@ func (t *Tracker) Session() string {
 
 func (t *Tracker) SetPricing(pricing map[string]Pricing) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.pricing = make(map[string]Pricing, len(pricing))
-	for model, value := range pricing {
-		t.pricing[model] = value
-	}
+	t.replacePricingLocked(pricing)
+	t.mu.Unlock()
+}
+
+// ReplacePricing installs an already-prepared pricing map under the tracker lock.
+// It performs no I/O or allocation and leaves historical accounting untouched.
+func (t *Tracker) ReplacePricing(pricing map[string]Pricing) {
+	t.mu.Lock()
+	t.replacePricingLocked(pricing)
+	t.mu.Unlock()
+}
+
+func (t *Tracker) replacePricingLocked(pricing map[string]Pricing) {
+	t.pricing = pricing
 }
 
 // RecordCall persists and aggregates one model call. Persistence failure does

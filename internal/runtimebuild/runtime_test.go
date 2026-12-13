@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/sessions"
@@ -107,6 +108,94 @@ func TestBuildCandidateDoesNotMigratePersistedTodo(t *testing.T) {
 	// Tracker remains usable after candidate disposal; the builder must not own it.
 	if err := tracker.RecordCall(usage.Call{SessionID: meta.ID, Model: "sentinel"}); err != nil {
 		t.Fatalf("borrowed tracker unusable: %v", err)
+	}
+}
+
+func TestCandidateActivationIsolatedUntilCommitAndPreservesUsage(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "project")
+	if err := os.Mkdir(work, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "config"))
+	store := sessions.NewStore(filepath.Join(root, "sessions"))
+	meta, err := store.Create(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker, err := usage.NewTracker(usage.NewStore(filepath.Join(root, "usage.jsonl")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.SetSession(meta.ID)
+	if err := tracker.RecordCall(usage.Call{SessionID: meta.ID, Model: "historical", InputTokens: 3, OutputTokens: 2}); err != nil {
+		t.Fatal(err)
+	}
+	original := map[string]usage.Pricing{"sentinel": {InputPerMillion: 9, Known: true}}
+	tracker.SetPricing(original)
+	candidate, err := PrepareCandidate(work, meta.ID, false, true, store, tracker, tokens.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tracker.Snapshot(time.Now()).Session.TotalTokens; got != 5 {
+		t.Fatalf("preparation changed usage totals: %d", got)
+	}
+	if err := tracker.RecordCall(usage.Call{SessionID: meta.ID, Model: "sentinel", InputTokens: 1}); err != nil {
+		t.Fatal(err)
+	}
+	candidate.pricing = map[string]usage.Pricing{"sentinel": {InputPerMillion: 2, Known: true}}
+	candidate.Activate()
+	if err := tracker.RecordCall(usage.Call{SessionID: meta.ID, Model: "sentinel", InputTokens: 1}); err != nil {
+		t.Fatal(err)
+	}
+	candidate.Close()
+	if got := tracker.Snapshot(time.Now()).Session.TotalTokens; got != 7 {
+		t.Fatalf("historical accounting lost: %d", got)
+	}
+}
+
+func TestFailedCandidatePreparationLeavesSidecarAndTrackerUntouched(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "project")
+	if err := os.Mkdir(work, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "config"))
+	store := sessions.NewStore(filepath.Join(root, "sessions"))
+	meta, err := store.Create(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker, err := usage.NewTracker(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.SetPricing(map[string]usage.Pricing{"keep": {InputPerMillion: 4, Known: true}})
+	todoDir := filepath.Join(work, ".featheragent", "todos")
+	if err := os.MkdirAll(todoDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(todoDir, meta.ID+".json")
+	before := []byte(`{"revision":1,"items":[{"id":"keep","content":"keep","status":"pending"}]}`)
+	if err := os.WriteFile(path, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("invalid todo state"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before = []byte("invalid todo state")
+	if _, err := PrepareCandidate(work, meta.ID, false, true, store, tracker, tokens.New()); err == nil {
+		t.Fatal("expected failed candidate preparation")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("failed candidate changed todo: %s", after)
+	}
+	if err := tracker.RecordCall(usage.Call{SessionID: meta.ID, Model: "keep", InputTokens: 1}); err != nil {
+		t.Fatalf("tracker unusable after failure: %v", err)
 	}
 }
 

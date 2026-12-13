@@ -71,6 +71,16 @@ func NewTodoToolFor(workDir, owner string) (*TodoTool, error) {
 // session record; it is used only when it is newer than the owner file, which
 // also recovers older sessions that predate owner-scoped sidecars.
 func (t *TodoTool) BindSession(workDir, owner string, persisted []byte) error {
+	return t.bindSession(workDir, owner, persisted, true)
+}
+
+// BindCandidateSession loads only the canonical owner sidecar. It deliberately
+// skips session-record migration so candidate activation never needs to write it.
+func (t *TodoTool) BindCandidateSession(workDir, owner string) error {
+	return t.bindSession(workDir, owner, nil, false)
+}
+
+func (t *TodoTool) bindSession(workDir, owner string, persisted []byte, migrate bool) error {
 	abs, err := filepath.Abs(workDir)
 	if err != nil {
 		return err
@@ -96,7 +106,7 @@ func (t *TodoTool) BindSession(workDir, owner string, persisted []byte) error {
 	t.WorkDir = abs
 	t.Path = path
 	t.state = state
-	if restored {
+	if restored && migrate {
 		err = t.persistLocked(state)
 	}
 	t.mu.Unlock()

@@ -160,20 +160,22 @@ func openSessionTodo(store *sessions.Store, workingDir, sessionID string) (*tool
 // and must call Runtime.Close exactly once when done. On construction errors,
 // dependencies acquired before the failure are closed before returning.
 func Build(workingDir, sessionID string, live, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter) (agent.Runtime, *skills.Manager, *interaction.Broker, *subagents.Manager, error) {
-	return build(workingDir, sessionID, live, interactive, store, tracker, counter, true)
+	r, s, c, m, _, err := build(workingDir, sessionID, live, interactive, store, tracker, counter, true)
+	return r, s, c, m, err
 }
 
 // BuildCandidate prepares a separately owned runtime bundle without changing shared
 // tracker pricing or migrating session-owned sidecar state. The returned runtime
 // owns only resources created by the candidate; tracker and counter are borrowed.
 func BuildCandidate(workingDir, sessionID string, live, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter) (agent.Runtime, *skills.Manager, *interaction.Broker, *subagents.Manager, error) {
-	return build(workingDir, sessionID, live, interactive, store, tracker, counter, false)
+	r, s, c, m, _, err := build(workingDir, sessionID, live, interactive, store, tracker, counter, false)
+	return r, s, c, m, err
 }
 
-func build(workingDir, sessionID string, live, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter, activateSidecars bool) (agent.Runtime, *skills.Manager, *interaction.Broker, *subagents.Manager, error) {
+func build(workingDir, sessionID string, live, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter, activateSidecars bool) (agent.Runtime, *skills.Manager, *interaction.Broker, *subagents.Manager, map[string]usage.Pricing, error) {
 	skillManager, err := skills.NewManager(workingDir)
 	if err != nil {
-		return agent.Runtime{}, nil, nil, nil, err
+		return agent.Runtime{}, nil, nil, nil, nil, err
 	}
 	var clarifications *interaction.Broker
 	if interactive {
@@ -189,17 +191,19 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 			_ = ownedClose()
 		}
 	}()
+	var candidatePricing map[string]usage.Pricing
 	if live {
 		cfg, loadErr := config.Load(workingDir)
 		if loadErr != nil {
-			return agent.Runtime{}, nil, nil, nil, loadErr
+			return agent.Runtime{}, nil, nil, nil, nil, loadErr
 		}
 		runtime, err = ConfiguredRuntime(cfg)
 		if err != nil {
-			return agent.Runtime{}, nil, nil, nil, err
+			return agent.Runtime{}, nil, nil, nil, nil, err
 		}
+		candidatePricing = pricingFromConfig(cfg)
 		if activateSidecars {
-			tracker.SetPricing(pricingFromConfig(cfg))
+			tracker.ReplacePricing(candidatePricing)
 		}
 		runtime.Provider = &usage.Provider{Inner: runtime.Provider, Tracker: tracker, Counter: counter, Category: "main"}
 		if side, _, _, sideErr := roleClient(cfg, "main"); sideErr == nil {
@@ -207,7 +211,7 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		}
 		registry, filesystem, manager, err := tools.NewSystemRegistry(workingDir, cfg.RTK.Path)
 		if err != nil {
-			return agent.Runtime{}, nil, nil, nil, err
+			return agent.Runtime{}, nil, nil, nil, nil, err
 		}
 		runtime.InvalidateContext = func() { filesystem.InvalidateReads() }
 		configureTerminal(regTool(registry, "terminal"), cfg)
@@ -234,7 +238,7 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 
 		mode, err := permissions.ParseMode(cfg.PermissionMode())
 		if err != nil {
-			return agent.Runtime{}, nil, nil, nil, err
+			return agent.Runtime{}, nil, nil, nil, nil, err
 		}
 		permissionsManager := permissions.New(mode)
 		if mode == permissions.ModeAuto {
@@ -252,7 +256,7 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		runtime.Authorizer = permissionsManager
 		configDir, err := config.UserConfigDir()
 		if err != nil {
-			return agent.Runtime{}, nil, nil, nil, err
+			return agent.Runtime{}, nil, nil, nil, nil, err
 		}
 		trustStorePath := filepath.Join(configDir, "featheragent", "mcp-trusted.json")
 		trustStore := mcp.NewTrustStore(trustStorePath)
@@ -286,17 +290,18 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		if activateSidecars {
 			todo, err = openSessionTodo(store, workingDir, sessionID)
 		} else {
-			todo, err = tools.NewTodoToolFor(workingDir, sessionID)
+			todo = &tools.TodoTool{}
+			err = todo.BindCandidateSession(workingDir, sessionID)
 		}
 		if err != nil {
-			return agent.Runtime{}, nil, nil, nil, err
+			return agent.Runtime{}, nil, nil, nil, nil, err
 		}
 		if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 			FS: filesystem, WorkDir: workingDir, Skills: skillManager, Clarifications: clarifications,
 			Searcher: searcher, Fetcher: web.NewSafeFetcher(), Extractor: searcher,
 			ApproveSkill: approveSkill, CacheTTL: cfg.WebCacheTTL(), Todo: todo,
 		}); err != nil {
-			return agent.Runtime{}, nil, nil, nil, err
+			return agent.Runtime{}, nil, nil, nil, nil, err
 		}
 		if cfg.Budget.MaxTokens > 0 || cfg.Budget.MaxCostUSD > 0 {
 			budget := &usage.Budget{Tracker: tracker, MaxTokens: cfg.Budget.MaxTokens, MaxCostUSD: cfg.Budget.MaxCostUSD}
@@ -314,10 +319,10 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		subagentManager = BuildSubagentManager(cfg, workingDir, sessionID, interactive, store, tracker, counter, skillManager, filesystem, manager, permissionsManager, runtime.Budget, trustStore)
 		if subagentManager != nil {
 			if err := registry.Register(&subagents.DelegateTool{Manager: subagentManager}); err != nil {
-				return agent.Runtime{}, nil, nil, nil, err
+				return agent.Runtime{}, nil, nil, nil, nil, err
 			}
 			if err := registry.Register(&subagents.MessageTool{Manager: subagentManager, Sender: "parent", Parent: true}); err != nil {
-				return agent.Runtime{}, nil, nil, nil, err
+				return agent.Runtime{}, nil, nil, nil, nil, err
 			}
 			runtime.Mailbox = subagentManager
 			parentClose := runtime.Close
@@ -333,13 +338,13 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 	} else {
 		runtime, err = mockRuntime(workingDir, sessionID, interactive, store, tracker, counter, skillManager, clarifications)
 		if err != nil {
-			return agent.Runtime{}, nil, nil, nil, err
+			return agent.Runtime{}, nil, nil, nil, nil, err
 		}
 	}
 
 	prompt, err := config.LoadPrompt()
 	if err != nil {
-		return agent.Runtime{}, nil, nil, nil, err
+		return agent.Runtime{}, nil, nil, nil, nil, err
 	}
 	if index := skillManager.Index(); index != "" {
 		prompt = strings.TrimRight(prompt, "\n") + "\n\n" + index + "\n"
@@ -360,7 +365,7 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 	runtime.SystemPrompt = prompt
 	ownedClose = runtime.Close
 	completed = true
-	return runtime, skillManager, clarifications, subagentManager, nil
+	return runtime, skillManager, clarifications, subagentManager, candidatePricing, nil
 }
 
 func pricingFromConfig(cfg config.Config) map[string]usage.Pricing {
