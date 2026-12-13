@@ -32,6 +32,10 @@ type clientEventMsg struct{ event client.Event }
 type clientResultMsg struct{ result agent.Result }
 type clientInteractionMsg struct{ item client.Interaction }
 type clientStreamClosedMsg struct{}
+type clientQueueActionMsg struct {
+	action string
+	err    error
+}
 type clientRefreshMsg struct {
 	snapshot client.Snapshot
 	err      error
@@ -66,6 +70,8 @@ type Model struct {
 	focus                    layout.ID
 	callPanes                map[string]layout.ID
 	queued                   []string
+	clientQueue              []gateway.QueuedMessage
+	clientQueuePaused        bool
 	steering                 chan string
 	turnCancel               context.CancelFunc
 	turnActive               bool
@@ -246,6 +252,8 @@ func (m *Model) attachClientSession() error {
 	}
 	m.setSnapshot(messages)
 	m.restoreClientChat(messages)
+	m.clientQueue = append([]gateway.QueuedMessage(nil), sub.Snapshot.Queue.Messages...)
+	m.clientQueuePaused = sub.Snapshot.Queue.Paused
 	history, historyErr := m.executionAPI.History(context.Background(), m.executionSession)
 	if historyErr == nil {
 		m.restoreClientHistory(history)
@@ -347,6 +355,10 @@ func (m *Model) consumeClientEvent(wrapped client.Event) {
 		return
 	}
 	m.lastSequence = wrapped.Sequence
+	if wrapped.Queue != nil {
+		m.clientQueue = append([]gateway.QueuedMessage(nil), wrapped.Queue.State.Messages...)
+		m.clientQueuePaused = wrapped.Queue.State.Paused
+	}
 	if wrapped.Queue != nil && wrapped.Queue.Action == "paused" && m.clientTurnID != "" {
 		m.status = "cancelling"
 	}
@@ -437,6 +449,8 @@ func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
 	m.setSnapshot(messages)
 	m.restoreClientChat(messages)
 	m.applyExecutionSnapshot(snapshot)
+	m.clientQueue = append([]gateway.QueuedMessage(nil), snapshot.Queue.Messages...)
+	m.clientQueuePaused = snapshot.Queue.Paused
 	for _, item := range snapshot.Interactions {
 		m.showClientInteraction(item)
 	}
@@ -741,6 +755,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.refreshClientSnapshot()
 		}
 		return m, nil
+	case clientQueueActionMsg:
+		if msg.err != nil {
+			m.status = msg.err.Error()
+		} else {
+			m.status = "queue " + msg.action + " requested"
+		}
+		return m, m.refreshClientSnapshot()
 	case clientRefreshMsg:
 		if msg.err != nil {
 			m.status = "snapshot refresh failed: " + msg.err.Error()
@@ -1141,7 +1162,25 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		m.openSettingsOverlay()
 	case text == "/clear":
 		removed := m.clearPanes()
+		if m.executionAPI != nil {
+			return m.clientQueueAction("clear")
+		}
 		m.status = fmt.Sprintf("cleared %d pane(s)", removed)
+	case text == "/queue pause":
+		if m.executionAPI != nil {
+			return m.clientQueueAction("pause")
+		}
+		m.status = "queue controls require client-backed session"
+	case text == "/queue resume":
+		if m.executionAPI != nil {
+			return m.clientQueueAction("resume")
+		}
+		m.status = "queue controls require client-backed session"
+	case text == "/queue clear":
+		if m.executionAPI != nil {
+			return m.clientQueueAction("clear")
+		}
+		m.status = "queue controls require client-backed session"
 	case strings.HasPrefix(text, "/permissions"):
 		m.handlePermissions(strings.TrimSpace(strings.TrimPrefix(text, "/permissions")))
 	case text == "/quit":
@@ -1231,6 +1270,13 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		}
 		m.status = "unknown command · /help"
 	default:
+		if m.executionAPI != nil {
+			api, id := m.executionAPI, m.executionSession
+			m.status = "submitting message to gateway queue"
+			return func() tea.Msg {
+				return clientQueueActionMsg{action: "submit", err: api.Queue(context.Background(), id, text)}
+			}
+		}
 		if m.turnActive {
 			m.queued = append(m.queued, text)
 			m.status = fmt.Sprintf("queued %d message(s)", len(m.queued))
@@ -1239,6 +1285,22 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+func (m *Model) clientQueueAction(action string) tea.Cmd {
+	api, id := m.executionAPI, m.executionSession
+	return func() tea.Msg {
+		var err error
+		switch action {
+		case "pause":
+			err = api.PauseQueue(context.Background(), id)
+		case "resume":
+			err = api.ResumeQueue(context.Background(), id)
+		case "clear":
+			err = api.ClearQueue(context.Background(), id)
+		}
+		return clientQueueActionMsg{action: action, err: err}
+	}
 }
 
 func (m *Model) startTurn(text string) tea.Cmd {
@@ -1983,7 +2045,7 @@ func (m *Model) View() string {
 	}
 	details := statusStyle.Render(fmt.Sprintf("  %s · mode %s · permissions %s · ", modelName, mode, permissionMode)) +
 		m.contextUsageStyle().Render(m.contextUsageLabel()) +
-		statusStyle.Render(fmt.Sprintf(" · %s · panes %d/%d (%d tools) · queued %d%s ", cost, len(m.panes.Panes), m.panes.capacityLimit(), m.panes.toolCount(), len(m.queued), notification))
+		statusStyle.Render(fmt.Sprintf(" · %s · panes %d/%d (%d tools) · queued %d%s ", cost, len(m.panes.Panes), m.panes.capacityLimit(), m.panes.toolCount(), m.queueCount(), notification))
 	status := lipgloss.JoinHorizontal(lipgloss.Left, agentStatusIndicator(m.agentState, m.spinnerFrame), details)
 
 	if value := m.input.Value(); strings.HasPrefix(value, "/") {
@@ -2006,6 +2068,13 @@ func (m *Model) View() string {
 	final := lipgloss.JoinVertical(lipgloss.Left, strings.TrimRight(screen.String(), "\n"), status, input)
 	m.recordInputBlock(final)
 	return final
+}
+
+func (m *Model) queueCount() int {
+	if m.executionAPI != nil {
+		return len(m.clientQueue)
+	}
+	return len(m.queued)
 }
 
 func (m *Model) contextUsageLabel() string {
