@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -8,6 +9,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/client"
+	"github.com/featheragent/featheragent/internal/sessions"
 )
 
 // sessionEntry is one row in the searchable session browser.
@@ -79,6 +82,15 @@ func previewFor(messages []agent.Message) string {
 // available during active work; resumption still goes through the existing
 // session-switch guards.
 func (m *Model) openSessionsOverlay() {
+	if m.browserAPI != nil {
+		entries, err := clientSessionEntries(m.browserAPI)
+		if err != nil {
+			m.overlay = "Sessions: " + err.Error()
+			return
+		}
+		m.openSessionEntries(entries)
+		return
+	}
 	store := m.sessionStore()
 	if store == nil {
 		m.overlay = "No session store is available"
@@ -95,19 +107,87 @@ func (m *Model) openSessionsOverlay() {
 		if loadErr != nil {
 			continue
 		}
-		title := strings.Join(strings.Fields(firstUserMessage(session.Messages)), " ")
-		if title == "" {
+		entries = append(entries, sessionEntryFromHistory(meta.ID, meta.WorkingDir, meta.CreatedAt, legacyHistoryRecords(session.Records)))
+	}
+	m.openSessionEntries(entries)
+}
+
+// clientSessionEntries is the presentation adapter from client DTOs to browser
+// rows. It does not attach, resume or transfer ownership of any runtime.
+func clientSessionEntries(api client.API) ([]sessionEntry, error) {
+	sessions, err := api.List(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]sessionEntry, 0, len(sessions))
+	for _, session := range sessions {
+		history, err := api.History(context.Background(), session.ID)
+		if err != nil {
 			continue
 		}
-		entries = append(entries, sessionEntry{
-			ID:         meta.ID,
-			Title:      title,
-			WorkDir:    meta.WorkingDir,
-			CreatedAt:  meta.CreatedAt,
-			Preview:    previewFor(session.Messages),
-			Transcript: transcriptFor(session.Messages),
-		})
+		entries = append(entries, sessionEntryFromHistory(session.ID, session.WorkingDir, session.CreatedAt, history))
 	}
+	return entries, nil
+}
+
+func sessionEntryFromHistory(id, workDir string, created time.Time, history []client.HistoryRecord) sessionEntry {
+	var messages []agent.Message
+	var transcript strings.Builder
+	for _, record := range history {
+		role := ""
+		switch record.Type {
+		case "user_message", "steering_message", "agent_message":
+			role = "user"
+		case "assistant_delta", "assistant":
+			role = "assistant"
+		case "reasoning_delta", "reasoning_summary", "reasoning_block":
+			role = "reasoning"
+		}
+		if role != "" && record.Content != "" {
+			messages = append(messages, agent.Message{Role: role, Content: record.Content})
+			fmt.Fprintf(&transcript, "%s: %s\n", role, strings.Join(strings.Fields(record.Content), " "))
+		}
+		for _, call := range record.Calls {
+			fmt.Fprintf(&transcript, "tool call %s %s %s\n", call.Name, call.Arguments, call.ID)
+		}
+		if len(record.ToolResults) > 0 {
+			for _, result := range record.ToolResults {
+				fmt.Fprintf(&transcript, "tool output %s %s %s\n", result.ToolName, result.Output, result.Error)
+			}
+		} else if record.ToolName != "" || record.Output != "" || record.Error != "" {
+			fmt.Fprintf(&transcript, "tool output %s %s %s\n", record.ToolName, record.Output, record.Error)
+		}
+	}
+	return sessionEntry{ID: id, Title: strings.Join(strings.Fields(firstUserMessage(messages)), " "), WorkDir: workDir, CreatedAt: created, Preview: previewFor(messages), Transcript: transcript.String()}
+}
+
+func legacyHistoryRecords(records []sessions.Record) []client.HistoryRecord {
+	out := make([]client.HistoryRecord, 0, len(records))
+	for _, record := range records {
+		r := client.HistoryRecord{ID: record.ID, Type: record.Type, At: record.At, Content: record.Content, ToolCallID: record.ToolCallID, ToolName: record.ToolName, Output: record.Output, Error: record.Error, AgentID: record.AgentID, Duration: record.Duration}
+		calls := record.Calls
+		if record.Call != nil {
+			calls = append(append([]agent.ToolCall(nil), calls...), *record.Call)
+		}
+		for _, call := range calls {
+			r.Calls = append(r.Calls, client.ToolCall{ID: call.ID, Name: call.Name, Arguments: string(call.Arguments)})
+		}
+		if record.Type == "tool_result" {
+			r.ToolResults = []client.ToolResult{{ToolCallID: record.ToolCallID, ToolName: record.ToolName, Output: record.Output, Error: record.Error, AgentID: record.AgentID, At: record.At, Duration: record.Duration}}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func (m *Model) openSessionEntries(entries []sessionEntry) {
+	filtered := entries[:0]
+	for _, entry := range entries {
+		if entry.Title != "" {
+			filtered = append(filtered, entry)
+		}
+	}
+	entries = filtered
 	if len(entries) == 0 {
 		m.overlay = "No sessions found"
 		return

@@ -8,7 +8,11 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/client"
+	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/sessions"
+	"github.com/featheragent/featheragent/internal/usage"
 )
 
 func newSessionBrowserModel(t *testing.T) (*Model, *sessions.Store) {
@@ -268,5 +272,78 @@ func TestSessionsBrowserBlocksResumeDuringActiveWork(t *testing.T) {
 	}
 	if model.turnActive != true {
 		t.Fatal("blocked resume cancelled the active turn")
+	}
+}
+
+func TestClientBackedSessionsBrowserPreservesHistoryMetadataAndIsolation(t *testing.T) {
+	root := t.TempDir()
+	store := sessions.NewStore(root + "/sessions")
+	usageStore := usage.NewStore(root + "/usage.jsonl")
+	g, err := gateway.New(gateway.Options{Store: store, UsageStore: usageStore})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Shutdown()
+	api := client.NewGatewayAdapter(g, store)
+	dirA, dirB := t.TempDir(), t.TempDir()
+	metaA, err := store.Create(dirA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaB, err := store.Create(dirB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordsA := []sessions.Record{
+		{Type: "user_message", Content: "investigate red fox"},
+		{Type: "reasoning_block", Content: "reasoning clue orchid"},
+		{Type: "tool_calls", Calls: []agent.ToolCall{{ID: "call-a", Name: "read_file", Arguments: []byte(`{"path":"needle-file"}`)}}},
+		{Type: "tool_result", ToolCallID: "call-a", ToolName: "read_file", Output: "tool output cobalt"},
+		{Type: "assistant_delta", Content: "assistant answer amber"},
+	}
+	recordsB := []sessions.Record{{Type: "user_message", Content: "unrelated blue whale"}, {Type: "assistant_delta", Content: "other answer"}}
+	for _, r := range recordsA {
+		if err := store.Append(metaA.ID, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, r := range recordsB {
+		if err := store.Append(metaB.ID, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	model := NewWithClientBrowsing(nil, api)
+	model.openSessionsOverlay()
+	if model.browser == nil {
+		t.Fatal("client-backed browser did not open")
+	}
+	var entryA *sessionEntry
+	for i := range model.browser.entries {
+		if model.browser.entries[i].ID == metaA.ID {
+			entryA = &model.browser.entries[i]
+		}
+	}
+	if entryA == nil {
+		t.Fatalf("session %s missing from browser", metaA.ID)
+	}
+	if entryA.WorkDir != dirA || entryA.ID != metaA.ID {
+		t.Fatalf("session identity/working dir=%+v", entryA)
+	}
+	if !strings.Contains(entryA.Title, "investigate red fox") || !strings.Contains(entryA.Preview, "assistant answer amber") {
+		t.Fatalf("title or preview missing: %+v", entryA)
+	}
+	for _, needle := range []string{"reasoning clue orchid", "read_file", `"path":"needle-file"`, "tool output cobalt", "assistant answer amber"} {
+		if !strings.Contains(entryA.Transcript, needle) {
+			t.Errorf("history search transcript missing %q: %q", needle, entryA.Transcript)
+		}
+	}
+	browserType(model, "needle-file")
+	if len(model.overlayOptions) != 1 || model.overlayOptions[0] != metaA.ID {
+		t.Fatalf("tool argument search crossed sessions: %v", model.overlayOptions)
+	}
+	browserBackspace(model, len("needle-file"))
+	browserType(model, "blue whale")
+	if len(model.overlayOptions) != 1 || model.overlayOptions[0] != metaB.ID {
+		t.Fatalf("second session search=%v", model.overlayOptions)
 	}
 }

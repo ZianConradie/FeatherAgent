@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/client"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/permissions"
@@ -42,6 +43,7 @@ type tickMsg time.Time
 
 type Model struct {
 	runtime    *sessions.Runtime
+	browserAPI client.API
 	input      textarea.Model
 	panes      *PaneManager
 	focus      layout.ID
@@ -113,6 +115,14 @@ type Model struct {
 	dragKind        dragKind            // what a press is currently dragging
 	dragBody        bodyDrag            // captured pane body geometry for the drag
 	dragRect        inputDrag           // captured input text rectangle for the drag
+}
+
+// NewWithClientBrowsing keeps the existing runtime execution path but sources
+// session-browser metadata/history from the client contract.
+func NewWithClientBrowsing(runtime *sessions.Runtime, api client.API) *Model {
+	m := New(runtime)
+	m.browserAPI = api
+	return m
 }
 
 func New(runtime *sessions.Runtime) *Model {
