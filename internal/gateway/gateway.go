@@ -611,6 +611,9 @@ func (g *Gateway) ResumeQueue(id string) error {
 	if e.closing || e.closed {
 		return ErrClosed
 	}
+	if e.permissionsRestartRequired {
+		return ErrPermissionRestartRequired
+	}
 	wasPaused := e.queuePaused
 	e.queuePaused = false
 	if wasPaused {

@@ -1788,6 +1788,22 @@ func TestSharedPermissionChangeRequiresRestartButAllowsOverrideAndInspection(t *
 	if err = g.Queue(s.Session.ID, "must not queue/start under stale permissions"); !errors.Is(err, ErrPermissionRestartRequired) {
 		t.Fatalf("queue error=%v", err)
 	}
+	// Simulate accepted work retained before policy changed; resumption must not execute it.
+	e := g.sessions[s.Session.ID]
+	e.mu.Lock()
+	e.queue.Enqueue("previously accepted")
+	e.queuePaused = true
+	e.mu.Unlock()
+	if err = g.ResumeQueue(s.Session.ID); !errors.Is(err, ErrPermissionRestartRequired) {
+		t.Fatalf("resume queue error=%v", err)
+	}
+	pending, err := g.PendingMessages(s.Session.ID)
+	if err != nil || len(pending) != 1 || pending[0].Text != "previously accepted" {
+		t.Fatalf("stale queue work changed: %+v error=%v", pending, err)
+	}
+	e.mu.Lock()
+	e.queue.Clear()
+	e.mu.Unlock()
 	view, err := g.Config(s.Session.ID, ConfigProject)
 	if err != nil {
 		t.Fatal(err)
