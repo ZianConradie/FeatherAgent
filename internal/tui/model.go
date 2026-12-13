@@ -17,6 +17,7 @@ import (
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/client"
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
@@ -27,6 +28,10 @@ import (
 )
 
 type eventMsg struct{ event agent.Event }
+type clientEventMsg struct{ event client.Event }
+type clientResultMsg struct{ result agent.Result }
+type clientInteractionMsg struct{ item client.Interaction }
+type clientStreamClosedMsg struct{}
 type eventClosedMsg struct{}
 type resultMsg struct{ result agent.Result }
 type btwMsg struct {
@@ -42,19 +47,26 @@ type approvalClosedMsg struct{}
 type tickMsg time.Time
 
 type Model struct {
-	runtime    *sessions.Runtime
-	browserAPI client.API
-	input      textarea.Model
-	panes      *PaneManager
-	focus      layout.ID
-	callPanes  map[string]layout.ID
-	queued     []string
-	steering   chan string
-	turnCancel context.CancelFunc
-	turnActive bool
-	turnEvents <-chan agent.Event
-	turnResult <-chan agent.Result
-	snapshot   []agent.Message
+	runtime                  *sessions.Runtime
+	browserAPI               client.API
+	executionAPI             client.API
+	executionSession         string
+	attachment               *client.Subscription
+	lastSequence             uint64
+	clientTurnStarted        bool
+	pendingClientInteraction *client.Interaction
+	clientTurnID             string
+	input                    textarea.Model
+	panes                    *PaneManager
+	focus                    layout.ID
+	callPanes                map[string]layout.ID
+	queued                   []string
+	steering                 chan string
+	turnCancel               context.CancelFunc
+	turnActive               bool
+	turnEvents               <-chan agent.Event
+	turnResult               <-chan agent.Result
+	snapshot                 []agent.Message
 	// contextTokens caches the estimated prompt/context token count so status
 	// refreshes do not re-tokenize the whole conversation.
 	contextTokens      int
@@ -119,6 +131,25 @@ type Model struct {
 
 // NewWithClientBrowsing keeps the existing runtime execution path but sources
 // session-browser metadata/history from the client contract.
+// NewClientModel creates a TUI presentation model backed exclusively by the
+// client contract for turns. It does not accept or own a runtime.
+func NewClientModel(api client.API, sessionID string) (*Model, error) {
+	m := New(nil)
+	m.browserAPI, m.executionAPI, m.executionSession = api, api, sessionID
+	if err := m.attachClientSession(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// CloseClient detaches subscriptions without cancelling the gateway-owned turn.
+func (m *Model) CloseClient() {
+	if m.attachment != nil {
+		m.attachment.Close()
+		m.attachment = nil
+	}
+}
+
 func NewWithClientBrowsing(runtime *sessions.Runtime, api client.API) *Model {
 	m := New(runtime)
 	m.browserAPI = api
@@ -187,13 +218,337 @@ func run(runtime *sessions.Runtime, prompt string) error {
 	return err
 }
 
+func (m *Model) attachClientSession() error {
+	if m.executionAPI == nil {
+		return nil
+	}
+	sub, err := m.executionAPI.Subscribe(context.Background(), m.executionSession, 0)
+	if err != nil {
+		return err
+	}
+	m.attachment = sub
+	m.lastSequence = sub.Snapshot.Sequence
+	for _, replay := range sub.Replay {
+		m.consumeClientEvent(replay)
+	}
+	var messages []agent.Message
+	for _, msg := range sub.Snapshot.Messages {
+		x := agent.Message{Role: msg.Role, Content: msg.Content, ToolCallID: msg.ToolCallID}
+		for _, call := range msg.ToolCalls {
+			x.ToolCalls = append(x.ToolCalls, agent.ToolCall{ID: call.ID, Name: call.Name, Arguments: json.RawMessage(call.Arguments)})
+		}
+		messages = append(messages, x)
+	}
+	m.setSnapshot(messages)
+	m.restoreClientChat(messages)
+	history, historyErr := m.executionAPI.History(context.Background(), m.executionSession)
+	if historyErr == nil {
+		m.restoreClientHistory(history)
+	}
+	pending, err := m.executionAPI.PendingInteractions(context.Background(), m.executionSession)
+	if err != nil {
+		sub.Close()
+		m.attachment = nil
+		return err
+	}
+	if len(pending) > 0 {
+		m.showClientInteraction(pending[0])
+	}
+	m.turnActive = len(pending) > 0 || len(sub.Snapshot.Queue.Messages) > 0
+	if m.turnActive {
+		m.status = "working"
+		m.agentState = "THINKING"
+	}
+	return nil
+}
+
+func (m *Model) restoreClientChat(messages []agent.Message) {
+	if m.panes == nil {
+		return
+	}
+	m.panes.Panes[ChatPaneID].Blocks = nil
+	for _, msg := range messages {
+		role := msg.Role
+		if role == "tool" {
+			role = "notice"
+		}
+		m.addChatMessage(role, msg.Content)
+		for _, call := range msg.ToolCalls {
+			m.addChatMessage("notice", fmt.Sprintf("[tool call] %s %s", call.Name, string(call.Arguments)))
+		}
+	}
+}
+
+func (m *Model) activeFromGateway(_ uint64) bool { return false }
+
+func (m *Model) waitClientEvent() tea.Cmd {
+	sub := m.attachment
+	if sub == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		select {
+		case ev, ok := <-sub.Events:
+			if !ok {
+				return clientStreamClosedMsg{}
+			}
+			return clientEventMsg{ev}
+		case <-sub.Done():
+			return clientStreamClosedMsg{}
+		}
+	}
+}
+
+func (m *Model) startClientTurn(text string) tea.Cmd {
+	if m.clientTurnStarted || m.turnActive {
+		m.status = "turn already active"
+		return nil
+	}
+	if m.attachment == nil {
+		if err := m.attachClientSession(); err != nil {
+			m.status = "attach failed: " + err.Error()
+			return nil
+		}
+	}
+	// Subscription exists before admission; snapshot sequence establishes the cursor.
+	m.clearCompletedPanes()
+	m.addChatMessage("user", text)
+	api, id := m.executionAPI, m.executionSession
+	m.clientTurnStarted = true
+	m.turnActive = true
+	m.status = "working"
+	m.agentState = "THINKING"
+	return func() tea.Msg {
+		turn, err := api.Start(context.Background(), id, text)
+		if err != nil {
+			return clientResultMsg{result: agent.Result{Err: err}}
+		}
+		for ev := range turn.Events {
+			_ = ev
+		} // authoritative rendering comes only through subscription
+		if turn.Result == nil {
+			return clientResultMsg{}
+		}
+		return clientResultMsg{result: <-turn.Result}
+	}
+}
+
+func (m *Model) consumeClientEvent(wrapped client.Event) {
+	if wrapped.SessionID != m.executionSession || wrapped.Sequence <= m.lastSequence {
+		return
+	}
+	if wrapped.Sequence != m.lastSequence+1 {
+		m.recoverClientSnapshot()
+		return
+	}
+	m.lastSequence = wrapped.Sequence
+	ev := wrapped.Event
+	if ev.Type == agent.EventStarted {
+		m.turnActive = true
+		m.status = "working"
+		m.agentState = "THINKING"
+	}
+	if ev.Type == agent.EventInteractionRequested {
+		var wire struct {
+			ID, SessionID, TurnID, AgentID, Kind, ToolName, Reason string
+			Questions                                              []struct {
+				Question string
+				Choices  []string
+			}
+		}
+		if json.Unmarshal(ev.Data, &wire) == nil {
+			item := client.Interaction{ID: wire.ID, SessionID: wire.SessionID, TurnID: wire.TurnID, AgentID: wire.AgentID, Kind: wire.Kind, ToolName: wire.ToolName, Reason: wire.Reason}
+			for _, q := range wire.Questions {
+				item.Questions = append(item.Questions, client.Question{Question: q.Question, Options: q.Choices})
+			}
+			m.showClientInteraction(item)
+		}
+		return
+	}
+	if ev.Type == agent.EventInteractionResolved {
+		return
+	}
+	m.handleEvent(ev)
+	if ev.Type == agent.EventCompleted || ev.Type == agent.EventCancelled || ev.Type == agent.EventFailed {
+		m.turnActive = false
+		m.clientTurnStarted = false
+		m.clientTurnID = wrapped.TurnID
+		m.turnCancel = nil
+	}
+}
+
+func (m *Model) recoverClientSnapshot() {
+	if m.attachment == nil {
+		return
+	}
+	old := m.attachment
+	sub, err := m.executionAPI.Subscribe(context.Background(), m.executionSession, m.lastSequence)
+	if err != nil {
+		m.status = "event recovery failed: " + err.Error()
+		return
+	}
+	m.attachment = sub
+	old.Close()
+	m.applyClientSnapshot(sub.Snapshot)
+}
+func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
+	m.lastSequence = snapshot.Sequence
+	var messages []agent.Message
+	for _, msg := range snapshot.Messages {
+		x := agent.Message{Role: msg.Role, Content: msg.Content, ToolCallID: msg.ToolCallID}
+		for _, call := range msg.ToolCalls {
+			x.ToolCalls = append(x.ToolCalls, agent.ToolCall{ID: call.ID, Name: call.Name, Arguments: json.RawMessage(call.Arguments)})
+		}
+		messages = append(messages, x)
+	}
+	m.setSnapshot(messages)
+	m.restoreClientChat(messages)
+	m.turnActive = len(snapshot.Queue.Messages) > 0 || len(snapshot.Interactions) > 0
+	if m.turnActive {
+		m.status = "working"
+		m.agentState = "THINKING"
+	} else {
+		m.status = "session state recovered"
+	}
+	for _, item := range snapshot.Interactions {
+		m.showClientInteraction(item)
+	}
+}
+
+func (m *Model) showClientInteraction(item client.Interaction) {
+	m.pendingClientInteraction = &item
+	switch item.Kind {
+	case string(gateway.InteractionApproval):
+		approval := &permissions.Approval{Info: permissions.ApprovalInfo{ToolName: item.ToolName, Reason: item.Reason}}
+		m.overlay = approvalOverlay(approval, 0)
+		m.approvalChoice = 0
+		m.status = "waiting for permission"
+	case string(gateway.InteractionClarification):
+		req := &interaction.Request{Questions: make([]interaction.Question, 0, len(item.Questions))}
+		for _, q := range item.Questions {
+			req.Questions = append(req.Questions, interaction.Question{Question: q.Question, Choices: q.Options})
+		}
+		m.startClarification(req)
+	}
+}
+
+func (m *Model) handleClientInteractionKey(msg tea.KeyMsg) (bool, tea.Cmd) {
+	item := m.pendingClientInteraction
+	if item == nil {
+		return false, nil
+	}
+	answers := []string{}
+	if item.Kind == string(gateway.InteractionApproval) {
+		switch msg.String() {
+		case "up", "left", "shift+tab":
+			m.approvalChoice = 0
+			return true, nil
+		case "down", "right", "tab":
+			m.approvalChoice = 1
+			return true, nil
+		case "y", "Y":
+			answers = []string{"true"}
+		case "n", "N", "esc":
+			answers = []string{"false"}
+		case "enter":
+			if m.approvalChoice == 0 {
+				answers = []string{"true"}
+			} else {
+				answers = []string{"false"}
+			}
+		default:
+			return true, nil
+		}
+	} else {
+		if msg.String() == "esc" {
+			return true, m.cancelClientTurn()
+		}
+		if msg.String() != "enter" {
+			return false, nil
+		}
+		text := strings.TrimSpace(m.input.Value())
+		if text == "" {
+			m.status = "type an answer before submitting"
+			return true, nil
+		}
+		answers = append(answers, text)
+	}
+	m.pendingClientInteraction = nil
+	m.approval = nil
+	m.clearClarification()
+	m.overlay = ""
+	api, id := m.executionAPI, m.executionSession
+	return true, func() tea.Msg {
+		err := api.RespondInteraction(context.Background(), id, item.TurnID, item.ID, answers)
+		if err != nil {
+			return clientResultMsg{result: agent.Result{Err: err}}
+		}
+		return nil
+	}
+}
+
+func (m *Model) cancelClientTurn() tea.Cmd {
+	api, id := m.executionAPI, m.executionSession
+	return func() tea.Msg {
+		err := api.Cancel(context.Background(), id)
+		if err != nil {
+			return clientResultMsg{result: agent.Result{Err: err}}
+		}
+		return nil
+	}
+}
+
+func (m *Model) finishClientTurn(result agent.Result) {
+	m.turnActive = false
+	m.clientTurnStarted = false
+	m.pendingClientInteraction = nil
+	m.turnCancel = nil
+	if result.Err != nil {
+		m.status = result.Err.Error()
+		m.agentState = "FAILED"
+	} else {
+		m.status = "ready"
+		if m.agentState != "CANCELLED" {
+			m.agentState = "COMPLETED"
+		}
+	}
+}
+func (m *Model) clientStreamEnded() {
+	if m.attachment != nil && m.executionAPI != nil {
+		m.status = "event stream closed"
+	}
+}
+func (m *Model) reattachClient() tea.Cmd {
+	if m.executionAPI == nil {
+		return nil
+	}
+	old := m.attachment
+	sub, err := m.executionAPI.Subscribe(context.Background(), m.executionSession, m.lastSequence)
+	if err != nil {
+		m.status = "event reconnect failed: " + err.Error()
+		return nil
+	}
+	m.attachment = sub
+	if old != nil {
+		old.Close()
+	}
+	if sub.RecoveryRequired {
+		m.applyClientSnapshot(sub.Snapshot)
+		return m.waitClientEvent()
+	}
+	for _, ev := range sub.Replay {
+		m.consumeClientEvent(ev)
+	}
+	return m.waitClientEvent()
+}
+
 func (m *Model) Init() tea.Cmd {
 	if m.initialPrompt != "" {
 		prompt := m.initialPrompt
 		m.initialPrompt = ""
-		return tea.Batch(tickCmd(tickIntervalFor(true)), m.waitApproval(), m.waitClarification(), m.startTurn(prompt), m.waitSubagentEvent(), m.waitParentMessages())
+		return tea.Batch(tickCmd(tickIntervalFor(true)), m.waitApproval(), m.waitClarification(), m.startTurn(prompt), m.waitSubagentEvent(), m.waitParentMessages(), m.waitClientEvent())
 	}
-	return tea.Batch(tickCmd(tickIntervalFor(false)), m.waitApproval(), m.waitClarification(), m.waitSubagentEvent(), m.waitParentMessages())
+	return tea.Batch(tickCmd(tickIntervalFor(false)), m.waitApproval(), m.waitClarification(), m.waitSubagentEvent(), m.waitParentMessages(), m.waitClientEvent())
 }
 
 // waitApproval blocks in a tea command until the runtime asks for permission.
@@ -332,6 +687,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			child.startClarification(msg.request)
 		}
 		return m, m.waitNestedClarification(msg.id)
+	case clientEventMsg:
+		m.consumeClientEvent(msg.event)
+		return m, m.waitClientEvent()
+	case clientInteractionMsg:
+		m.showClientInteraction(msg.item)
+		return m, nil
+	case clientResultMsg:
+		m.finishClientTurn(msg.result)
+		return m, nil
+	case clientStreamClosedMsg:
+		m.clientStreamEnded()
+		return m, m.reattachClient()
 	case eventMsg:
 		m.handleEvent(msg.event)
 		if m.turnEvents != nil {
@@ -430,6 +797,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.handleMouseEvent(mouseFromMsg(msg))
 	case tea.KeyMsg:
+		if m.pendingClientInteraction != nil {
+			if handled, cmd := m.handleClientInteractionKey(msg); handled {
+				return m, cmd
+			}
+		}
 		if m.clarification != nil {
 			if handled, cmd := m.handleClarificationKey(msg); handled {
 				return m, cmd
@@ -524,12 +896,18 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
 		if m.hasTextSelection() {
 			return m.copySelection()
 		}
+		if m.executionAPI != nil && m.turnActive {
+			return m.cancelClientTurn()
+		}
 		if m.turnCancel != nil {
 			m.turnCancel()
 		}
 		return tea.Quit
 	case "esc":
-		if (m.turnCancel != nil || m.subagents != nil) && time.Since(m.lastEsc) < 400*time.Millisecond {
+		if (m.turnCancel != nil || m.subagents != nil || (m.executionAPI != nil && m.turnActive)) && time.Since(m.lastEsc) < 400*time.Millisecond {
+			if m.executionAPI != nil && m.turnActive {
+				return m.cancelClientTurn()
+			}
 			if m.turnCancel != nil {
 				m.turnCancel()
 			}
@@ -717,6 +1095,10 @@ func (m *Model) handleInput(text string) tea.Cmd {
 	case text == "/quit":
 		return tea.Quit
 	case text == "/cancel":
+		if m.executionAPI != nil {
+			m.status = "cancelling"
+			return m.cancelClientTurn()
+		}
 		if m.attached != nil {
 			m.cancelAttached()
 		} else {
@@ -737,7 +1119,11 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		}
 	case text == "/usage":
 		m.usageScroll = 0
-		m.usageLines = strings.Split(usageOverlay(m.runtimeUsage(), m.sessionID(), m.contextTokenCount(), m.contextWindow()), "\n")
+		if m.executionAPI != nil {
+			m.usageLines = []string{"Client-backed usage is available through the client API."}
+		} else {
+			m.usageLines = strings.Split(usageOverlay(m.runtimeUsage(), m.sessionID(), m.contextTokenCount(), m.contextWindow()), "\n")
+		}
 		m.renderUsageOverlay()
 	case text == "/mcp":
 		m.overlay = mcpOverlay(m.runtime)
@@ -808,6 +1194,9 @@ func (m *Model) startTurn(text string) tea.Cmd {
 	// them before the new user turn adds its own activity, and let queued
 	// messages wait until they actually start.
 	m.clearCompletedPanes()
+	if m.executionAPI != nil {
+		return m.startClientTurn(text)
+	}
 	if m.attached != nil {
 		return m.runAttached(text)
 	}
@@ -1071,6 +1460,27 @@ func (m *Model) changeReasoningExpansion(p *Pane, index int, expanded bool) {
 		return
 	}
 	p.Scroll = clampInt(newTop, 0, maxScroll)
+}
+
+func (m *Model) restoreClientHistory(records []client.HistoryRecord) {
+	for _, r := range records {
+		switch r.Type {
+		case "reasoning_block":
+			m.appendReasoning(r.Content)
+			m.finishReasoning()
+		case "tool_calls":
+			for _, c := range r.Calls {
+				call := &agent.ToolCall{ID: c.ID, Name: c.Name, Arguments: json.RawMessage(c.Arguments)}
+				m.handleEvent(agent.Event{Type: agent.EventToolStarted, ToolName: c.Name, Call: call})
+				for _, result := range r.ToolResults {
+					if result.ToolCallID == c.ID {
+						m.handleEvent(agent.Event{Type: agent.EventToolOutput, Call: call, Output: result.Output})
+						m.handleEvent(agent.Event{Type: agent.EventToolCompleted, Call: call, Output: result.Output})
+					}
+				}
+			}
+		}
+	}
 }
 
 func (m *Model) restoreChatBlocks(rt *sessions.Runtime) {
