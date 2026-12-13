@@ -12,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/client"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/tui/layout"
@@ -615,6 +616,30 @@ func TestPaneFocusCyclingAndMouseSelection(t *testing.T) {
 	model.focusAt(1, 19)
 	if model.focus != ChatPaneID {
 		t.Fatalf("mouse focus = %q, want chat", model.focus)
+	}
+}
+
+func TestClientWorkerInteractionQueuedAndFocused(t *testing.T) {
+	m := New(nil)
+	m.executionSession = "session"
+	m.clientPendingByAgent = map[string][]client.Interaction{}
+	pid := layout.ID("worker-a-pane")
+	m.focus = ChatPaneID
+	m.nestedIDs = map[layout.ID]string{pid: "worker-a"}
+	item := client.Interaction{ID: "i-a", SessionID: "session", TurnID: "subagent-worker-a", AgentID: "worker-a", Kind: "approval", ToolName: "shell"}
+	m.showClientInteraction(item)
+	if m.pendingClientInteraction != nil {
+		t.Fatal("worker interaction displayed while chat focused")
+	}
+	m.focus = pid
+	m.panes.Add(Pane{ID: pid, Kind: "subagent"})
+	m.activateFocusedClientInteraction()
+	if m.pendingClientInteraction == nil || m.pendingClientInteraction.ID != "i-a" {
+		t.Fatal("worker approval not restored on focus")
+	}
+	m.focus = ChatPaneID
+	if handled, _ := m.handleClientInteractionKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}}); !handled || m.pendingClientInteraction == nil {
+		t.Fatal("wrong worker response was not rejected")
 	}
 }
 

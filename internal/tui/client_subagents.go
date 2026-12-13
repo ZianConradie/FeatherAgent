@@ -68,6 +68,9 @@ func (m *Model) renderClientSubagents(items []client.Subagent) {
 			delete(m.nestedIDs, pid)
 		}
 	}
+	if m.focus != "" {
+		m.activateFocusedClientInteraction()
+	}
 }
 func (m *Model) clientSubagentAction(id, action, text string) tea.Cmd {
 	api, sid := m.executionAPI, m.executionSession

@@ -93,6 +93,7 @@ type Model struct {
 	lastSequence               uint64
 	clientTurnStarted          bool
 	pendingClientInteraction   *client.Interaction
+	clientPendingByAgent       map[string][]client.Interaction
 	clientSubagentInteractions map[string]client.Interaction
 	clientFocusPane            layout.ID
 	clientTurnID               string
@@ -483,6 +484,23 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 		return nil
 	}
 	if ev.Type == agent.EventInteractionResolved {
+		var wire struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(ev.Data, &wire)
+		for worker, list := range m.clientPendingByAgent {
+			kept := list[:0]
+			for _, item := range list {
+				if item.ID != wire.ID {
+					kept = append(kept, item)
+				}
+			}
+			if len(kept) == 0 {
+				delete(m.clientPendingByAgent, worker)
+			} else {
+				m.clientPendingByAgent[worker] = kept
+			}
+		}
 		return nil
 	}
 	m.handleEvent(ev)
@@ -561,6 +579,26 @@ func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
 }
 
 func (m *Model) showClientInteraction(item client.Interaction) {
+	if item.SessionID != "" && item.SessionID != m.executionSession {
+		return
+	}
+	if item.AgentID != "" {
+		list := m.clientPendingByAgent[item.AgentID]
+		for _, old := range list {
+			if old.ID == item.ID {
+				return
+			}
+		}
+		m.clientPendingByAgent[item.AgentID] = append(list, item)
+		if m.nestedIDs[m.focus] != item.AgentID {
+			return
+		}
+		m.presentClientInteraction(item)
+		return
+	}
+	m.presentClientInteraction(item)
+}
+func (m *Model) presentClientInteraction(item client.Interaction) {
 	m.pendingClientInteraction = &item
 	switch item.Kind {
 	case string(gateway.InteractionApproval):
@@ -581,6 +619,12 @@ func (m *Model) handleClientInteractionKey(msg tea.KeyMsg) (bool, tea.Cmd) {
 	item := m.pendingClientInteraction
 	if item == nil {
 		return false, nil
+	}
+	if item.SessionID != "" && item.SessionID != m.executionSession {
+		return true, nil
+	}
+	if item.AgentID != "" && item.AgentID != m.nestedIDs[m.focus] {
+		return true, nil
 	}
 	answers := []string{}
 	if item.Kind == string(gateway.InteractionApproval) {
@@ -1112,7 +1156,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleMouseEvent(mouseFromMsg(msg))
 	case tea.KeyMsg:
 		if m.pendingClientInteraction != nil {
-			if handled, cmd := m.handleClientInteractionKey(msg); handled {
+			if m.pendingClientInteraction.AgentID != "" && m.pendingClientInteraction.AgentID != m.nestedIDs[m.focus] { /* preserve focused worker ownership */
+			} else if handled, cmd := m.handleClientInteractionKey(msg); handled {
 				return m, cmd
 			}
 		}
@@ -2296,16 +2341,37 @@ func (m *Model) focusNext() {
 	for i, pane := range panes {
 		if pane.ID == m.focus {
 			m.focus = panes[(i+1)%len(panes)].ID
+			m.activateFocusedClientInteraction()
 			return
 		}
 	}
 	m.focus = ChatPaneID
+	m.activateFocusedClientInteraction()
+}
+func (m *Model) activateFocusedClientInteraction() {
+	id := m.nestedIDs[m.focus]
+	if id == "" {
+		if m.pendingClientInteraction != nil && m.pendingClientInteraction.AgentID != "" {
+			m.pendingClientInteraction = nil
+			m.overlay = ""
+			m.clearClarification()
+		}
+		return
+	}
+	list := m.clientPendingByAgent[id]
+	if len(list) == 0 {
+		return
+	}
+	item := list[0]
+	m.pendingClientInteraction = nil
+	m.presentClientInteraction(item)
 }
 
 func (m *Model) focusAt(x, y int) {
 	for _, leaf := range m.panes.Tree.Leaves(m.panes.Width, m.panes.Height) {
 		if x >= leaf.Rect.X && x < leaf.Rect.X+leaf.Rect.Width && y >= leaf.Rect.Y && y < leaf.Rect.Y+leaf.Rect.Height {
 			m.focus = leaf.ID
+			m.activateFocusedClientInteraction()
 			return
 		}
 	}
