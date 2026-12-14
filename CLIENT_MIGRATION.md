@@ -17,3 +17,7 @@ The client contract supports session create/list/resume, snapshots and sequenced
 ## Known scope
 
 The client is currently an in-process API; no network transport or standalone gateway is part of Stage 4. Gateway side-question history is session-memory state and currently does not survive a gateway process restart. Provider editing remains project-scope only in the client overlay. The client worker panel routes message/steer/cancel actions through the API; focused nested interactive-worker approval UI remains a known parity limitation. Legacy runtime references remain intentionally for mock/demo/headless and non-client TUI implementations.
+
+### Desktop recovery qualification note
+
+Frontend recovery-state rendering (disconnect indicator, recovered snapshot, pending interactions, and subsequent live-event deduplication) is tested independently from authenticated network-client/WebSocket recovery tests. The combined real graphical UI plus live socket interruption flow remains manually unverified; graphical integration tests do not currently interrupt an established socket while asserting rendered UI state.

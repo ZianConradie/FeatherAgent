@@ -173,8 +173,14 @@ func redactMessages(in []agent.Message, r redactor) []agent.Message {
 	out := append([]agent.Message(nil), in...)
 	for i := range out {
 		out[i].Content = redactText(out[i].Content, r)
-		for j := range out[i].ToolCalls {
-			out[i].ToolCalls[j].Arguments = json.RawMessage(redactJSON(out[i].ToolCalls[j].Arguments, r))
+		// ToolCalls and RawMessage arguments are nested slices. Clone the call
+		// slice before replacing arguments so redaction never writes through to
+		// a shared runtime event or persisted history value.
+		if len(in[i].ToolCalls) > 0 {
+			out[i].ToolCalls = append([]agent.ToolCall(nil), in[i].ToolCalls...)
+			for j := range out[i].ToolCalls {
+				out[i].ToolCalls[j].Arguments = json.RawMessage(redactJSON(in[i].ToolCalls[j].Arguments, r))
+			}
 		}
 	}
 	return out
