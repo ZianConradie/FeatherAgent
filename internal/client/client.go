@@ -23,6 +23,7 @@ type Session struct {
 type ToolCall struct{ ID, Name, Arguments string }
 type HistoryRecord struct {
 	ID, Type                                     string
+	TurnID                                       string
 	At                                           time.Time
 	Content                                      string
 	Calls                                        []ToolCall
@@ -32,6 +33,7 @@ type HistoryRecord struct {
 }
 type ToolResult struct {
 	ToolCallID, ToolName, Output, Error, AgentID string
+	TurnID                                       string
 	At                                           time.Time
 	Duration                                     time.Duration
 }
@@ -440,21 +442,36 @@ func (a *GatewayAdapter) History(c context.Context, id string) ([]HistoryRecord,
 	}
 	out := make([]HistoryRecord, 0, len(s.Records))
 	results := make([]ToolResult, 0)
+	callTurns := make(map[string]string)
+	turnID := ""
 	var rd gateway.ClientRedactor
 	if a.Gateway != nil {
 		rd = a.Gateway.ClientRedactor(id)
 	}
+	recordTurns := make(map[string]string, len(s.Records))
 	for _, r := range s.Records {
+		if r.Type == "user_message" {
+			turnID = r.ID
+		}
+		recordTurns[r.ID] = turnID
+		if r.Type == "tool_calls" {
+			for _, c := range r.Calls {
+				callTurns[c.ID] = turnID
+			}
+		}
+		if r.Type == "tool_started" && r.Call != nil {
+			callTurns[r.Call.ID] = turnID
+		}
 		if r.Type == "tool_result" {
 			key := r.ToolCallID
 			if key == "" && r.Call != nil {
 				key = r.Call.ID
 			}
-			results = append(results, ToolResult{ToolCallID: key, ToolName: rd.Text(r.ToolName), Output: rd.Text(r.Output), Error: rd.Text(r.Error), AgentID: r.AgentID, At: r.At, Duration: r.Duration})
+			results = append(results, ToolResult{ToolCallID: key, ToolName: rd.Text(r.ToolName), Output: rd.Text(r.Output), Error: rd.Text(r.Error), AgentID: r.AgentID, TurnID: callTurns[key], At: r.At, Duration: r.Duration})
 		}
 	}
 	for _, r := range s.Records {
-		x := HistoryRecord{ID: r.ID, Type: r.Type, At: r.At, Content: rd.Text(r.Content), ToolCallID: r.ToolCallID, ToolName: rd.Text(r.ToolName), Output: rd.Text(r.Output), Error: rd.Text(r.Error), AgentID: r.AgentID, Duration: r.Duration}
+		x := HistoryRecord{ID: r.ID, Type: r.Type, TurnID: recordTurns[r.ID], At: r.At, Content: rd.Text(r.Content), ToolCallID: r.ToolCallID, ToolName: rd.Text(r.ToolName), Output: rd.Text(r.Output), Error: rd.Text(r.Error), AgentID: r.AgentID, Duration: r.Duration}
 		for _, call := range r.Calls {
 			x.Calls = append(x.Calls, ToolCall{call.ID, rd.Text(call.Name), rd.Arguments(call.Arguments)})
 		}

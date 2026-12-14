@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -80,6 +81,16 @@ func TestGatewaySubagentInspectionEventsReconnectAndIsolation(t *testing.T) {
 	case ev := <-sub.Events:
 		if ev.Event.Type != agent.EventSubagent {
 			t.Fatalf("event type %s", ev.Event.Type)
+		}
+		var envelope struct {
+			AgentID string      `json:"agent_id"`
+			Event   agent.Event `json:"event"`
+		}
+		if err := json.Unmarshal(ev.Event.Data, &envelope); err != nil {
+			t.Fatalf("serialized subagent event %s: %v", ev.Event.Data, err)
+		}
+		if envelope.AgentID != w.ID {
+			t.Fatalf("subagent identity %q want %q", envelope.AgentID, w.ID)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("child event not delivered")

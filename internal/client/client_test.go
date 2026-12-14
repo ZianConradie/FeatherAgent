@@ -377,6 +377,34 @@ func TestAttachingPersistedSessionResumesAndGatewayShutdownOwnsCleanup(t *testin
 	}
 }
 
+func TestHistoryAssociatesToolResultsWithTurnIdentity(t *testing.T) {
+	root := t.TempDir()
+	store := sessions.NewStore(root + "/sessions")
+	meta, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := agent.ToolCall{ID: "call-one", Name: "read_file"}
+	for _, r := range []sessions.Record{{Type: "user_message", Content: "first"}, {Type: "tool_calls", Calls: []agent.ToolCall{call}}, {Type: "tool_result", Call: &call, ToolCallID: call.ID, ToolName: call.Name, Output: "first output"}, {Type: "user_message", Content: "second"}, {Type: "tool_calls", Calls: []agent.ToolCall{call}}, {Type: "tool_result", Call: &call, ToolCallID: call.ID, ToolName: call.Name, Output: "second output"}} {
+		if err := store.Append(meta.ID, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, err := (&GatewayAdapter{Store: store}).History(context.Background(), meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, record := range h {
+		for _, result := range record.ToolResults {
+			got[result.Output] = result.TurnID
+		}
+	}
+	if got["first output"] == "" || got["second output"] == "" || got["first output"] == got["second output"] {
+		t.Fatalf("turn mapping=%v", got)
+	}
+}
+
 func TestGatewayResumeReusesLiveRuntimeAndCloseIsExplicit(t *testing.T) {
 	root := t.TempDir()
 	store := sessions.NewStore(root + "/sessions")
