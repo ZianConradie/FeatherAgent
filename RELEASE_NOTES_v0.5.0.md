@@ -21,7 +21,7 @@ FeatherAgent v0.5.0 adds a native graphical desktop client alongside the fullscr
 ## Platform support
 
 - Linux AMD64 — supported. Graphical runtime requires GTK4, WebKitGTK 6, libsoup3, libsecret, graphene and vulkan-icd-loader plus a display session.
-- Windows AMD64 — beta. Graphical runtime requires the WebView2 runtime.
+- Windows AMD64 — beta. Graphical runtime requires the WebView2 runtime. Gateway credentials and identity files are restricted to the current user's Windows DACL; inaccessible or unverifiable gateway processes are left untouched rather than automatically replaced.
 - macOS AMD64 and ARM64 — experimental; native automated checks only, manual macOS qualification unavailable.
 
 Automated CI/packaging tests do not replace interactive manual qualification.
@@ -44,5 +44,5 @@ Release validation covers the full Go test suite, race-enabled suite, `go vet`, 
 ## Release candidate
 
 - Binary: `dist/rc-v0.5.0-graphical/featheragent`
-- SHA-256: `fab270c52a76135fa8341caa393fff00dc195e42c06c8eeb50f3e2d287c2420e`
+- SHA-256: `e47ddd9c64664ba5e36b628d38d7752b5867f0585863eafdf647e39a7b437b19`
 - Linux distribution artifact: `featheragent-linux-amd64.tar.gz` with a matching `.sha256` sidecar (the artifact is rebuilt from the final sources; see its sidecar for the exact checksum).

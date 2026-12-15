@@ -414,6 +414,15 @@ func TestSessionBrowserCancelsOutdatedTranscriptSearchAndRejectsStaleResults(t *
 }
 
 func TestSessionSearchResultNavigationLoadsBoundedContext(t *testing.T) {
+	oldwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Chdir(oldwd); err != nil {
+			t.Errorf("restore working directory: %v", err)
+		}
+	}()
 	m, store := newSessionBrowserModel(t)
 	meta := createSessionWithHistory(t, store, t.TempDir(), "title", "latest reply")
 	var target sessions.Record

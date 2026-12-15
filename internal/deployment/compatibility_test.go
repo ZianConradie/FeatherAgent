@@ -8,9 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -39,8 +37,8 @@ func compatibilityServer(t *testing.T, compatibility int, status int) *httptest.
 
 func writeGatewayIdentity(t *testing.T, pid int, token string) {
 	t.Helper()
-	path := filepath.Join(os.TempDir(), "featheragent-gateway-"+strconv.Itoa(pid)+".identity")
-	if err := os.WriteFile(path, []byte(token), 0600); err != nil {
+	path := identityPath(pid)
+	if err := writeIdentityFile(path, token); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(path) })
@@ -104,7 +102,7 @@ func TestStartRefusesIncompatibleLiveGatewayWithoutTerminatingIt(t *testing.T) {
 	if _, err := m.Start(context.Background()); !errors.Is(err, ErrGatewayIncompatible) {
 		t.Fatalf("Start error = %v, want ErrGatewayIncompatible", err)
 	}
-	if !processAlive(process.Process.Pid) {
+	if checkProcess(process.Process.Pid) != processAlive {
 		t.Fatal("incompatible gateway process was terminated")
 	}
 	stored, err := m.load()
@@ -130,7 +128,7 @@ func TestConnectionErrorsExplainIncompatibleGatewayWithoutRestart(t *testing.T) 
 	if !strings.Contains(err.Error(), "left running") {
 		t.Fatalf("error is not actionable: %v", err)
 	}
-	if !processAlive(process.Process.Pid) {
+	if checkProcess(process.Process.Pid) != processAlive {
 		t.Fatal("incompatible gateway process was terminated")
 	}
 }

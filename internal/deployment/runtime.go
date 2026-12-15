@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"github.com/featheragent/featheragent/internal/client"
 	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/sessions"
@@ -15,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -57,7 +55,7 @@ func serveRuntime(addr, token string) error {
 	go func() { done <- httpSrv.Serve(ln) }()
 	select {
 	case <-ctx.Done():
-		cleanupIdentity := filepath.Join(os.TempDir(), fmt.Sprintf("featheragent-gateway-%d.identity", os.Getpid()))
+		cleanupIdentity := identityPath(os.Getpid())
 		defer os.Remove(cleanupIdentity)
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -98,8 +96,8 @@ func RunGatewayGenerated() error {
 	if e = m.write(info); e != nil {
 		return e
 	}
-	identity := filepath.Join(os.TempDir(), fmt.Sprintf("featheragent-gateway-%d.identity", os.Getpid()))
-	if e = os.WriteFile(identity, []byte(token), 0600); e != nil {
+	identity := identityPath(os.Getpid())
+	if e = writeIdentityFile(identity, token); e != nil {
 		return e
 	}
 	defer os.Remove(identity)

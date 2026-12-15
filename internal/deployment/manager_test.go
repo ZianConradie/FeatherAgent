@@ -103,8 +103,19 @@ func TestConnectionCredentialPermissions(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if st.Mode().Perm() != 0600 {
-		t.Fatalf("credential mode %o", st.Mode().Perm())
+	if _, e = m.load(); e != nil {
+		t.Fatalf("valid credential file rejected: %v", e)
+	}
+	if runtime.GOOS != "windows" {
+		if st.Mode().Perm() != 0600 {
+			t.Fatalf("credential mode %o", st.Mode().Perm())
+		}
+		if e = os.Chmod(p, 0644); e != nil {
+			t.Fatal(e)
+		}
+		if _, e = m.load(); e == nil {
+			t.Fatal("broad credential file permissions were accepted")
+		}
 	}
 }
 

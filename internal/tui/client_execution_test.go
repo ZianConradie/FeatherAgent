@@ -55,6 +55,7 @@ func (p tuiClientProvider) Stream(ctx context.Context, _ agent.Request) (<-chan 
 func clientModelFixture(t *testing.T) (*Model, client.API, *gateway.Gateway, string) {
 	t.Helper()
 	root := t.TempDir()
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "config-home"))
 	store := sessions.NewStore(root + "/sessions")
 	g, err := gateway.New(gateway.Options{Store: store, UsageStore: usage.NewStore(root + "/usage.jsonl")})
 	if err != nil {
@@ -459,7 +460,7 @@ func TestClientModelSelectionUpdatesSessionAndAttachedClients(t *testing.T) {
 	}
 	defer attached.CloseClient()
 	m.openModelOverlay()
-	if len(m.overlayOptions) != 2 || m.overlayOptions[0] != "default" {
+	if len(m.overlayOptions) != 1 || m.overlayOptions[0] != "default" {
 		t.Fatalf("unexpected selector options: %v", m.overlayOptions)
 	}
 	m.overlayApply(0)

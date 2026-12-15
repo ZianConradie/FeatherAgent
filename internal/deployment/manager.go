@@ -14,13 +14,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/featheragent/featheragent/internal/config"
@@ -60,6 +57,39 @@ type Manager struct {
 	lock         sync.Mutex
 }
 
+type processStatus int
+
+const (
+	processDead processStatus = iota
+	processAlive
+	processUnverifiable
+)
+
+type processMatchState int
+
+const (
+	processMatchConfirmed processMatchState = iota
+	processMatchAbsent
+	processMatchUnverified
+)
+
+var inspectProcess = checkProcess
+
+func identityPath(pid int) string {
+	return filepath.Join(os.TempDir(), "featheragent-gateway-"+strconv.Itoa(pid)+".identity")
+}
+
+func writeIdentityFile(path, token string) error {
+	if err := os.WriteFile(path, []byte(token), 0600); err != nil {
+		return err
+	}
+	if err := securePrivateFile(path); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
+}
+
 func New() (*Manager, error) {
 	d, e := config.UserConfigDir()
 	if e != nil {
@@ -76,16 +106,8 @@ func (m *Manager) load() (Info, error) {
 	p, _, _ := m.paths()
 	st, se := os.Stat(p)
 	if se == nil {
-		if st.Mode().Perm()&0077 != 0 {
-			return Info{}, errors.New("gateway credential file permissions are too broad")
-		}
-		if runtime.GOOS != "windows" {
-			u, ue := user.Current()
-			if ue == nil {
-				if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != atoi(u.Uid) {
-					return Info{}, errors.New("gateway credentials belong to another user")
-				}
-			}
+		if err := validateCredentialFile(p, st); err != nil {
+			return Info{}, err
 		}
 	}
 	b, e := os.ReadFile(p)
@@ -163,7 +185,11 @@ func (m *Manager) Status() (Status, error) {
 		}
 		return Status{}, e
 	}
-	if !processMatches(i) {
+	state, matchErr := processMatches(i)
+	switch state {
+	case processMatchUnverified:
+		return Status{URL: i.URL, Started: i.Started, PID: i.PID}, matchErr
+	case processMatchAbsent:
 		p, _, _ := m.paths()
 		_ = os.Remove(p)
 		return Status{}, nil
@@ -179,7 +205,7 @@ func (m *Manager) Start(ctx context.Context) (Info, error) {
 	if e := m.ensure(); e != nil {
 		return Info{}, e
 	}
-	if _, e := os.Stat(filepath.Join(os.TempDir(), "featheragent-gateway-"+strconv.Itoa(os.Getpid())+".identity")); e == nil {
+	if _, e := os.Stat(identityPath(os.Getpid())); e == nil {
 		return Info{}, errors.New("this process is already registered as a gateway")
 	}
 	unlock, err := m.acquireLock(ctx)
@@ -188,15 +214,20 @@ func (m *Manager) Start(ctx context.Context) (Info, error) {
 	}
 	defer unlock()
 	if i, e := m.load(); e == nil {
-		if processMatches(i) {
+		state, matchErr := processMatches(i)
+		switch state {
+		case processMatchConfirmed:
 			if e := m.probe(i); e == nil {
 				return i, nil
 			} else {
 				return Info{}, fmt.Errorf("refusing to replace a live gateway: %w", e)
 			}
+		case processMatchUnverified:
+			return Info{}, fmt.Errorf("refusing to replace a potentially live gateway: %w", matchErr)
+		case processMatchAbsent:
+			p, _, _ := m.paths()
+			_ = os.Remove(p)
 		}
-		p, _, _ := m.paths()
-		_ = os.Remove(p)
 	} else if !errors.Is(e, os.ErrNotExist) {
 		p, _, _ := m.paths()
 		return Info{}, fmt.Errorf("gateway connection metadata is invalid; inspect %s and remove it only when no gateway is running: %w", p, e)
@@ -237,8 +268,8 @@ func (m *Manager) Start(ctx context.Context) (Info, error) {
 		return Info{}, e
 	}
 	_ = lf.Close()
-	identity := filepath.Join(os.TempDir(), "featheragent-gateway-"+strconv.Itoa(cmd.Process.Pid)+".identity")
-	if e = os.WriteFile(identity, []byte(token), 0600); e != nil {
+	identity := identityPath(cmd.Process.Pid)
+	if e = writeIdentityFile(identity, token); e != nil {
 		_ = killProcess(cmd.Process.Pid)
 		return Info{}, e
 	}
@@ -249,19 +280,19 @@ func (m *Manager) Start(ctx context.Context) (Info, error) {
 		if e = m.write(info); e == nil && m.probe(info) == nil {
 			return info, nil
 		}
-		if !processMatches(info) {
+		if state, _ := processMatches(info); state == processMatchAbsent {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			if processMatches(info) {
+			if state, _ := processMatches(info); state != processMatchAbsent {
 				_ = killProcess(info.PID)
 			}
 			return Info{}, ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	if processMatches(info) {
+	if state, _ := processMatches(info); state != processMatchAbsent {
 		_ = killProcess(info.PID)
 	}
 	return Info{}, errors.New("local gateway did not become ready; inspect the private gateway log")
@@ -277,6 +308,10 @@ func (m *Manager) write(i Info) error {
 	}
 	tmp := p + ".tmp"
 	if e = os.WriteFile(tmp, b, 0600); e != nil {
+		return e
+	}
+	if e = securePrivateFile(tmp); e != nil {
+		_ = os.Remove(tmp)
 		return e
 	}
 	return os.Rename(tmp, p)
@@ -296,20 +331,32 @@ func (m *Manager) Stop(ctx context.Context) error {
 		}
 		return e
 	}
-	if !processMatches(i) {
+	state, matchErr := processMatches(i)
+	switch state {
+	case processMatchUnverified:
+		return fmt.Errorf("refusing to stop or remove a potentially live gateway: %w", matchErr)
+	case processMatchAbsent:
 		p, _, _ := m.paths()
 		return os.Remove(p)
 	}
 	_ = killProcess(i.PID)
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && processMatches(i) {
+	for time.Now().Before(deadline) {
+		state, _ = processMatches(i)
+		if state == processMatchAbsent {
+			break
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	if processMatches(i) {
+	state, matchErr = processMatches(i)
+	if state != processMatchAbsent {
+		if matchErr != nil {
+			return fmt.Errorf("gateway process did not stop: %w", matchErr)
+		}
 		return errors.New("gateway process did not stop")
 	}
 	p, _, _ := m.paths()
@@ -330,7 +377,11 @@ func (m *Manager) Connection() (Info, error) {
 		p, _, _ := m.paths()
 		return Info{}, fmt.Errorf("%w: connection metadata at %s is invalid; remove it only when no gateway is running: %v", ErrGatewayUnavailable, p, e)
 	}
-	if !processMatches(i) {
+	state, matchErr := processMatches(i)
+	switch state {
+	case processMatchUnverified:
+		return Info{}, fmt.Errorf("%w; it was left running because it may still have active work: %v", ErrGatewayUnavailable, matchErr)
+	case processMatchAbsent:
 		p, _, _ := m.paths()
 		_ = os.Remove(p)
 		return Info{}, fmt.Errorf("%w: start it with `featheragent gateway start`", ErrGatewayNotRunning)
@@ -342,39 +393,6 @@ func (m *Manager) Connection() (Info, error) {
 		return Info{}, fmt.Errorf("%w; it was left running because it may still have active work", e)
 	}
 	return i, nil
-}
-func processAlive(pid int) bool {
-	if pid < 1 {
-		return false
-	}
-	p, e := os.FindProcess(pid)
-	if e != nil {
-		return false
-	}
-	if runtime.GOOS == "windows" {
-		return true
-	}
-	return p.Signal(syscall.Signal(0)) == nil
-}
-func killProcess(pid int) error {
-	p, e := os.FindProcess(pid)
-	if e != nil {
-		return e
-	}
-	if runtime.GOOS == "windows" {
-		return p.Kill()
-	}
-	e = p.Signal(syscall.SIGTERM)
-	if e != nil {
-		return e
-	}
-	return nil
-}
-func detachedSysProcAttr() *syscall.SysProcAttr {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	return &syscall.SysProcAttr{Setsid: true}
 }
 func GenerateInternalToken() string {
 	b := make([]byte, 32)
@@ -394,12 +412,35 @@ func runInternal(addr, token string) error { return serveRuntime(addr, token) }
 
 func urlParse(v string) (*url.URL, error) { return url.Parse(v) }
 
-func processMatches(i Info) bool {
-	if !processAlive(i.PID) {
-		return false
+func processMatches(i Info) (processMatchState, error) {
+	switch inspectProcess(i.PID) {
+	case processDead:
+		return processMatchAbsent, nil
+	case processUnverifiable:
+		return processMatchUnverified, fmt.Errorf("%w: gateway process %d could not be verified", ErrGatewayUnavailable, i.PID)
+	case processAlive:
+	default:
+		return processMatchUnverified, fmt.Errorf("%w: gateway process %d liveness could not be determined", ErrGatewayUnavailable, i.PID)
 	}
-	b, e := os.ReadFile(filepath.Join(os.TempDir(), "featheragent-gateway-"+strconv.Itoa(i.PID)+".identity"))
-	return e == nil && strings.TrimSpace(string(b)) == i.Token
+	path := identityPath(i.PID)
+	st, e := os.Stat(path)
+	if e != nil {
+		if errors.Is(e, os.ErrNotExist) {
+			return processMatchUnverified, fmt.Errorf("%w: gateway process %d has no identity file", ErrGatewayUnavailable, i.PID)
+		}
+		return processMatchUnverified, fmt.Errorf("%w: inspect gateway identity: %v", ErrGatewayUnavailable, e)
+	}
+	if e = validateIdentityFile(path, st); e != nil {
+		return processMatchUnverified, fmt.Errorf("%w: %v", ErrGatewayUnavailable, e)
+	}
+	b, e := os.ReadFile(path)
+	if e != nil {
+		return processMatchUnverified, fmt.Errorf("%w: read gateway identity: %v", ErrGatewayUnavailable, e)
+	}
+	if strings.TrimSpace(string(b)) != i.Token {
+		return processMatchUnverified, fmt.Errorf("%w: gateway process %d identity does not match connection credentials", ErrGatewayUnavailable, i.PID)
+	}
+	return processMatchConfirmed, nil
 }
 
 func (m *Manager) acquireLock(ctx context.Context) (func(), error) {
@@ -417,7 +458,7 @@ func (m *Manager) acquireLock(ctx context.Context) (func(), error) {
 		}
 		b, _ := os.ReadFile(path)
 		pid, _ := strconv.Atoi(string(b))
-		if pid > 0 && !processAlive(pid) {
+		if pid > 0 && inspectProcess(pid) == processDead {
 			_ = os.Remove(path)
 			continue
 		}
@@ -431,5 +472,3 @@ func (m *Manager) acquireLock(ctx context.Context) (func(), error) {
 		}
 	}
 }
-
-func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
