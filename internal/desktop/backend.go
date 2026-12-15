@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/creack/pty"
 	"github.com/featheragent/featheragent/internal/client"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/deployment"
@@ -14,7 +13,6 @@ import (
 	"github.com/featheragent/featheragent/internal/tui"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -44,8 +42,7 @@ type ViewState struct {
 }
 
 type personalTerminal struct {
-	cmd  *exec.Cmd
-	file *os.File
+	proc terminalProcess
 	done chan struct{}
 }
 
@@ -61,18 +58,12 @@ func (b *Backend) StartPersonalTerminal(cols, rows int) (string, error) {
 	if e := b.ValidateDirectory(dir); e != nil {
 		dir = "."
 	}
-	shell := os.Getenv("SHELL")
-	if shell == "" {
-		shell = "/bin/sh"
-	}
-	cmd := exec.Command(shell)
-	cmd.Dir = dir
-	f, e := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(clampTerminal(cols)), Rows: uint16(clampTerminal(rows))})
+	proc, e := startPersonalTerminalProcess(personalTerminalShell(), dir, clampTerminal(cols), clampTerminal(rows))
 	if e != nil {
 		return "", e
 	}
 	id := fmt.Sprintf("personal-%d", time.Now().UnixNano())
-	term := &personalTerminal{cmd: cmd, file: f, done: make(chan struct{})}
+	term := &personalTerminal{proc: proc, done: make(chan struct{})}
 	b.mu.Lock()
 	if b.terminals == nil {
 		b.terminals = map[string]*personalTerminal{}
@@ -82,7 +73,7 @@ func (b *Backend) StartPersonalTerminal(cols, rows int) (string, error) {
 	go func() {
 		buf := make([]byte, 4096)
 		for {
-			n, er := f.Read(buf)
+			n, er := proc.Read(buf)
 			if n > 0 {
 				b.emit("desktop:terminal:data", map[string]string{"id": id, "data": string(buf[:n])})
 			}
@@ -90,10 +81,11 @@ func (b *Backend) StartPersonalTerminal(cols, rows int) (string, error) {
 				break
 			}
 		}
-		close(term.done)
+		_ = proc.Close()
 		b.mu.Lock()
 		delete(b.terminals, id)
 		b.mu.Unlock()
+		close(term.done)
 		b.emit("desktop:terminal:exit", map[string]string{"id": id})
 	}()
 	return id, nil
@@ -114,7 +106,7 @@ func (b *Backend) WritePersonalTerminal(id, data string) error {
 	if t == nil {
 		return errors.New("terminal is closed")
 	}
-	_, e := t.file.Write([]byte(data))
+	_, e := t.proc.Write([]byte(data))
 	return e
 }
 func (b *Backend) ResizePersonalTerminal(id string, cols, rows int) error {
@@ -124,7 +116,7 @@ func (b *Backend) ResizePersonalTerminal(id string, cols, rows int) error {
 	if t == nil {
 		return errors.New("terminal is closed")
 	}
-	return pty.Setsize(t.file, &pty.Winsize{Cols: uint16(clampTerminal(cols)), Rows: uint16(clampTerminal(rows))})
+	return t.proc.Resize(clampTerminal(cols), clampTerminal(rows))
 }
 func (b *Backend) StopPersonalTerminal(id string) error {
 	b.mu.Lock()
@@ -136,15 +128,16 @@ func (b *Backend) StopPersonalTerminal(id string) error {
 	if t == nil {
 		return nil
 	}
-	_ = t.file.Close()
-	if t.cmd.Process != nil {
-		_ = t.cmd.Process.Kill()
-	}
+	closeErr := t.proc.Close()
 	select {
 	case <-t.done:
+		return closeErr
 	case <-time.After(2 * time.Second):
+		if closeErr != nil {
+			return fmt.Errorf("terminal did not stop: %w", closeErr)
+		}
+		return errors.New("terminal did not stop")
 	}
-	return nil
 }
 
 func NewBackend() (*Backend, error) {

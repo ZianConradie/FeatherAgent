@@ -21,18 +21,69 @@ func validateIdentityFile(path string, st os.FileInfo) error {
 	return validatePrivateFile(path, st, "gateway identity")
 }
 
-func validatePrivateFile(path string, st os.FileInfo, kind string) error {
-	if !st.Mode().IsRegular() {
-		return fmt.Errorf("%s must be a regular file", kind)
-	}
+// currentTokenSIDs returns both the token's user SID and its default owner
+// SID. Elevated Windows tokens (including GitHub Actions runners) commonly use
+// BUILTIN\Administrators as their default owner while the token user remains
+// the individual account. New files inherit the default owner SID, so ownership
+// validation must recognize both identities.
+func currentTokenSIDs() (userSID, defaultOwnerSID *windows.SID, err error) {
 	token, err := windows.OpenCurrentProcessToken()
 	if err != nil {
-		return fmt.Errorf("inspect current user: %w", err)
+		return nil, nil, fmt.Errorf("inspect current user: %w", err)
 	}
 	defer token.Close()
 	user, err := token.GetTokenUser()
 	if err != nil {
-		return fmt.Errorf("inspect current user: %w", err)
+		return nil, nil, fmt.Errorf("inspect current user: %w", err)
+	}
+	if user.User.Sid == nil || !user.User.Sid.IsValid() {
+		return nil, nil, fmt.Errorf("current user has no valid SID")
+	}
+	userSID, err = user.User.Sid.Copy()
+	if err != nil {
+		return nil, nil, fmt.Errorf("copy current user SID: %w", err)
+	}
+	defaultOwnerSID, err = tokenDefaultOwnerSID(token)
+	if err != nil {
+		return nil, nil, err
+	}
+	return userSID, defaultOwnerSID, nil
+}
+
+func tokenDefaultOwnerSID(token windows.Token) (*windows.SID, error) {
+	var needed uint32
+	err := windows.GetTokenInformation(token, windows.TokenOwner, nil, 0, &needed)
+	if err != nil && !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) {
+		return nil, fmt.Errorf("inspect default file owner: %w", err)
+	}
+	if needed == 0 {
+		return nil, fmt.Errorf("default file owner is unavailable")
+	}
+	buf := make([]byte, needed)
+	if err := windows.GetTokenInformation(token, windows.TokenOwner, &buf[0], needed, &needed); err != nil {
+		return nil, fmt.Errorf("inspect default file owner: %w", err)
+	}
+	owner := *(**windows.SID)(unsafe.Pointer(&buf[0]))
+	if owner == nil || !owner.IsValid() {
+		return nil, fmt.Errorf("default file owner is invalid")
+	}
+	return owner.Copy()
+}
+
+func gatewayOwnerIsTrusted(owner, userSID, defaultOwnerSID *windows.SID) bool {
+	if owner == nil || !owner.IsValid() || userSID == nil || defaultOwnerSID == nil {
+		return false
+	}
+	return owner.Equals(userSID) || owner.Equals(defaultOwnerSID)
+}
+
+func validatePrivateFile(path string, st os.FileInfo, kind string) error {
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("%s must be a regular file", kind)
+	}
+	userSID, defaultOwnerSID, err := currentTokenSIDs()
+	if err != nil {
+		return err
 	}
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -45,7 +96,7 @@ func validatePrivateFile(path string, st os.FileInfo, kind string) error {
 	if err != nil || owner == nil {
 		return fmt.Errorf("%s has no owner", kind)
 	}
-	if !owner.Equals(user.User.Sid) {
+	if !gatewayOwnerIsTrusted(owner, userSID, defaultOwnerSID) {
 		return fmt.Errorf("%s belongs to another user", kind)
 	}
 	dacl, _, err := sd.DACL()
@@ -64,7 +115,7 @@ func validatePrivateFile(path string, st os.FileInfo, kind string) error {
 			return fmt.Errorf("%s permissions grant access to another user or group", kind)
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-		if !sid.IsValid() || !sid.Equals(user.User.Sid) {
+		if !sid.IsValid() || !sid.Equals(userSID) {
 			return fmt.Errorf("%s permissions grant access to another user or group", kind)
 		}
 	}
@@ -72,17 +123,12 @@ func validatePrivateFile(path string, st os.FileInfo, kind string) error {
 }
 
 func securePrivateFile(path string) error {
-	token, err := windows.OpenCurrentProcessToken()
+	userSID, _, err := currentTokenSIDs()
 	if err != nil {
-		return fmt.Errorf("inspect current user: %w", err)
-	}
-	defer token.Close()
-	user, err := token.GetTokenUser()
-	if err != nil {
-		return fmt.Errorf("inspect current user: %w", err)
+		return err
 	}
 	var pinner runtime.Pinner
-	pinner.Pin(user.User.Sid)
+	pinner.Pin(userSID)
 	defer pinner.Unpin()
 	entries := []windows.EXPLICIT_ACCESS{{
 		AccessPermissions: windows.GENERIC_ALL,
@@ -91,7 +137,7 @@ func securePrivateFile(path string) error {
 		Trustee: windows.TRUSTEE{
 			TrusteeForm:  windows.TRUSTEE_IS_SID,
 			TrusteeType:  windows.TRUSTEE_IS_USER,
-			TrusteeValue: windows.TrusteeValueFromSID(user.User.Sid),
+			TrusteeValue: windows.TrusteeValueFromSID(userSID),
 		},
 	}}
 	acl, err := windows.ACLFromEntries(entries, nil)

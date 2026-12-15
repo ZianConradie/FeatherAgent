@@ -7,6 +7,7 @@ import (
 
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -220,6 +221,9 @@ func TestLiveTUIRoutesNetworkClient(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "config"))
 	built := filepath.Join(root, "featheragent-test")
+	if runtime.GOOS == "windows" {
+		built += ".exe"
+	}
 	cmd := exec.Command("go", "build", "-o", built, "./cmd/featheragent")
 	cmd.Dir = filepath.Join("..", "..")
 	if b, e := cmd.CombinedOutput(); e != nil {

@@ -3,16 +3,33 @@ package desktop
 import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
+func personalTerminalTestShellAndCommand(t *testing.T) (string, string) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return "/bin/sh", "printf 'pty-ready\\n'\n"
+	}
+	shell, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		shell = filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+		if _, statErr := os.Stat(shell); statErr != nil {
+			t.Fatalf("PowerShell not found: %v", err)
+		}
+	}
+	return shell, "[Console]::WriteLine('pty-ready')\r\n"
+}
+
 func TestPersonalTerminalPTYLifecycle(t *testing.T) {
-	old := os.Getenv("SHELL")
-	_ = os.Setenv("SHELL", "/bin/sh")
-	defer os.Setenv("SHELL", old)
+	shell, command := personalTerminalTestShellAndCommand(t)
+	t.Setenv("SHELL", shell)
 	b := NewBackendWithAPI(nil)
 	app := application.New(application.Options{Services: []application.Service{application.NewService(b)}})
 	b.setApp(app)
@@ -30,10 +47,10 @@ func TestPersonalTerminalPTYLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = b.WritePersonalTerminal(id, "printf 'pty-ready\\n'\n"); err != nil {
+	if err = b.WritePersonalTerminal(id, command); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		ok := strings.Contains(output.String(), "pty-ready")

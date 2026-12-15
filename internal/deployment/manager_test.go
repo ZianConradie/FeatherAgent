@@ -25,6 +25,9 @@ func testBinary(t *testing.T) string {
 		t.Fatal(e)
 	}
 	out := filepath.Join(t.TempDir(), "featheragent-test")
+	if runtime.GOOS == "windows" {
+		out += ".exe"
+	}
 	cmd := exec.Command("go", "build", "-o", out, "./cmd/featheragent")
 	cmd.Dir = root
 	if b, e := cmd.CombinedOutput(); e != nil {

@@ -94,6 +94,29 @@ func TestWindowsGatewayWritersApplyRestrictedDACL(t *testing.T) {
 	}
 }
 
+func TestWindowsOwnerValidationAllowsTokenDefaultOwner(t *testing.T) {
+	userSID, defaultOwnerSID, err := currentTokenSIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gatewayOwnerIsTrusted(userSID, userSID, defaultOwnerSID) {
+		t.Fatal("token user SID was not trusted as file owner")
+	}
+	if !gatewayOwnerIsTrusted(defaultOwnerSID, userSID, defaultOwnerSID) {
+		t.Fatal("token default owner SID was not trusted as file owner")
+	}
+	other, err := windows.CreateWellKnownSid(windows.WinWorldSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gatewayOwnerIsTrusted(other, userSID, defaultOwnerSID) {
+		t.Fatal("unrelated SID was accepted as file owner")
+	}
+	if gatewayOwnerIsTrusted(nil, userSID, defaultOwnerSID) {
+		t.Fatal("missing owner SID was accepted")
+	}
+}
+
 func TestWindowsProcessStatusClassification(t *testing.T) {
 	if got := checkProcess(os.Getpid()); got != processAlive {
 		t.Fatalf("current process status = %v, want alive", got)
