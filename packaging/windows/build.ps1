@@ -25,6 +25,11 @@ Copy-Item (Join-Path $root 'integrations/ddgs/ddgs_bridge.py') (Join-Path $paylo
 Copy-Item (Join-Path $root 'integrations/ddgs/requirements.lock') (Join-Path $payload 'integrations/ddgs/')
 Copy-Item (Join-Path $PSScriptRoot 'setup-ddgs.ps1') (Join-Path $payload 'integrations/ddgs/setup.ps1')
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $payload 'LICENSE')
+Copy-Item (Join-Path $root 'README.md') (Join-Path $payload 'README.md')
+Copy-Item (Join-Path $root 'SERVICE.md') (Join-Path $payload 'SERVICE.md')
+Copy-Item (Join-Path $root 'PROTOCOL.md') (Join-Path $payload 'PROTOCOL.md')
+Copy-Item (Join-Path $root 'CHANGELOG.md') (Join-Path $payload 'CHANGELOG.md')
+Get-ChildItem -Path $root -Filter 'RELEASE_NOTES_v*.md' | ForEach-Object { Copy-Item $_.FullName (Join-Path $payload $_.Name) }
 Copy-Item (Join-Path $root 'integrations/rtk/LICENSE') (Join-Path $payload 'LICENSE-RTK')
 Copy-Item (Join-Path $root 'integrations/rtk/ATTRIBUTION.md') (Join-Path $payload 'RTK-ATTRIBUTION.md')
 Copy-Item (Join-Path $PSScriptRoot 'install.ps1') (Join-Path $payload 'install.ps1')

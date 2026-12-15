@@ -227,9 +227,15 @@ export class Question {
 export const QueueState = gateway$0.QueueState;
 export type QueueState = gateway$0.QueueState;
 
+export class Usage {
+ SessionID=''; Category=''; Type=''; InputTokens=0; OutputTokens=0; CachedTokens=0; ReasoningTokens=0; CachedKnown=false; ReasoningKnown=false; CostUSD?:number; CostKnown=false; SavedTokens=0; At='';
+ static createFrom(source:any={}):Usage{return Object.assign(new Usage(),source)}
+}
+
 export class Session {
     "ID": string;
     "WorkingDir": string;
+    "Title": string;
     "CreatedAt": string;
 
     /** Creates a new Session instance. */
@@ -240,6 +246,7 @@ export class Session {
         if (!("WorkingDir" in $$source)) {
             this["WorkingDir"] = "";
         }
+        if (!("Title" in $$source)) { this["Title"] = ""; }
         if (!("CreatedAt" in $$source)) {
             this["CreatedAt"] = "0001-01-01T00:00:00.000Z";
         }
@@ -470,3 +477,5 @@ const $$createType20 = Interaction.createFrom;
 const $$createType21 = $Create.Array($$createType20);
 const $$createType22 = gateway$0.ConfigView.createFrom;
 const $$createType23 = $Create.Nullable($$createType22);
+
+export class HistoryPage { Records:HistoryRecord[]=[];Offset=0;Total=0;HasMore=false;constructor(s:Partial<HistoryPage>={}){Object.assign(this,s)}static createFrom(s:any={}){if(typeof s==='string')s=JSON.parse(s);return new HistoryPage({...s,Records:(s.Records||[]).map((r:any)=>HistoryRecord.createFrom(r))})}}

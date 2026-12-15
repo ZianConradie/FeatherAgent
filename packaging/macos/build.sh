@@ -22,6 +22,11 @@ mkdir -p "$stage/bin" "$stage/share/ddgs"
 cp "$root/integrations/rtk/target/release/feather-rtk" "$stage/bin/feather-rtk"
 cp "$root/integrations/ddgs/ddgs_bridge.py" "$root/integrations/ddgs/requirements.txt" "$root/integrations/ddgs/requirements.lock" "$root/integrations/ddgs/setup.sh" "$stage/share/ddgs/"
 cp "$root/LICENSE" "$stage/LICENSE"
+cp "$root/README.md" "$stage/README.md"
+cp "$root/SERVICE.md" "$stage/SERVICE.md"
+cp "$root/PROTOCOL.md" "$stage/PROTOCOL.md"
+cp "$root/CHANGELOG.md" "$stage/CHANGELOG.md"
+cp "$root"/RELEASE_NOTES_v*.md "$stage/"
 cp "$root/integrations/rtk/LICENSE" "$stage/LICENSE-rtk"
 cp "$root/integrations/rtk/ATTRIBUTION.md" "$stage/rtk-ATTRIBUTION.md"
 chmod 755 "$stage/bin/featheragent" "$stage/bin/feather-rtk"
@@ -40,7 +45,8 @@ for name in config credentials.json memory sessions usage .featheragent; do
   if [ -e "$lib/$name" ]; then mkdir -p "$stage/$name.parent"; mv "$lib/$name" "$stage/$name.parent/$name"; fi
 done
 cp -R "$here/bin" "$here/share" "$lib/"
-cp "$here/LICENSE" "$lib/"
+cp "$here/LICENSE" "$here/README.md" "$here/SERVICE.md" "$here/PROTOCOL.md" "$here/CHANGELOG.md" "$lib/"
+cp "$here"/RELEASE_NOTES_v*.md "$lib/"
 [ ! -f "$here/LICENSE-rtk" ] || cp "$here/LICENSE-rtk" "$lib/"
 [ ! -f "$here/rtk-ATTRIBUTION.md" ] || cp "$here/rtk-ATTRIBUTION.md" "$lib/"
 for name in config credentials.json memory sessions usage .featheragent; do
@@ -88,6 +94,8 @@ FeatherAgent for macOS (native architecture)
 Run ./install.sh; default install is ~/.local, no sudo or developer tools required.
 Optional FEATHERAGENT_PREFIX changes that prefix. Add ~/.local/bin (or the prefix/bin)
 to PATH by adding the printed export line to your shell profile; installer never edits it.
+Run featheragent desktop for the graphical interface (uses the system WKWebView and a
+logged-in graphical session); featheragent launches the terminal interface.
 DDGS web search is optional. Run share/ddgs/setup.sh with Python 3.10+ to enable it.
 Upgrade by rerunning the installer; it preserves config, credentials, sessions and memory.
 Run ./uninstall.sh to remove installed app files; back up anything stored inside the

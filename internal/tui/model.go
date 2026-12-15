@@ -42,36 +42,45 @@ type clientInteractionMsg struct{ item client.Interaction }
 type clientStreamClosedMsg struct {
 	subscription *client.Subscription
 }
-type clientSteerMsg struct{ err error }
+type clientSteerMsg struct {
+	session string
+	err     error
+}
 type clientResultMsg struct {
 	session string
 	result  agent.Result
 }
 type clientQueueActionMsg struct {
-	action string
-	err    error
+	session string
+	action  string
+	err     error
 }
 type clientUsageRefreshMsg struct {
+	session string
 	records []client.Usage
 	err     error
 }
 type clientUsageMsg struct {
+	session string
 	records []client.Usage
 	err     error
 }
 type clientRefreshMsg struct {
+	session  string
 	snapshot client.Snapshot
 	err      error
 }
 type clientSkillMsg struct {
-	list   []client.Skill
-	skills []client.SkillContent
-	err    error
+	session string
+	list    []client.Skill
+	skills  []client.SkillContent
+	err     error
 }
 type clientSkillInvokeMsg struct {
-	name string
-	turn client.Turn
-	err  error
+	session string
+	name    string
+	turn    client.Turn
+	err     error
 }
 type eventClosedMsg struct{}
 type resultMsg struct{ result agent.Result }
@@ -85,12 +94,14 @@ type compactMsg struct {
 	err    error
 }
 type clientCompactionStartedMsg struct {
-	handle client.Compaction
-	err    error
+	session string
+	handle  client.Compaction
+	err     error
 }
 type clientCompactionDoneMsg struct {
-	result agent.CompactionResult
-	err    error
+	session string
+	result  agent.CompactionResult
+	err     error
 }
 type approvalRequestMsg struct{ approval *permissions.Approval }
 type approvalClosedMsg struct{}
@@ -114,6 +125,9 @@ type Model struct {
 	clientFocusPane            layout.ID
 	clientTurnID               string
 	clientPermissionMode       string
+	clientModel                string
+	clientExecutionMode        string
+	clientUsageCost            string
 	input                      textarea.Model
 	panes                      *PaneManager
 	focus                      layout.ID
@@ -129,6 +143,18 @@ type Model struct {
 	turnEvents                 <-chan agent.Event
 	turnResult                 <-chan agent.Result
 	snapshot                   []agent.Message
+	// clientHistory tracks the bounded transcript window restored at attach
+	// time. Older records stay reachable through loadOlderClientHistory, which
+	// pages backwards through HistoryPage instead of ever materializing the
+	// full transcript in memory. The generation counter plus session name
+	// guard against a page fetched for one attachment being applied after the
+	// user switched sessions.
+	clientHistoryOffset  int
+	clientHistoryTotal   int
+	clientHistoryWindow  int
+	clientHistoryBusy    bool
+	clientHistoryGen     uint64
+	clientHistorySession string
 	// contextTokens caches the estimated prompt/context token count so status
 	// refreshes do not re-tokenize the whole conversation.
 	contextTokens      int
@@ -145,11 +171,12 @@ type Model struct {
 	// form is the inline editor used by the interactive configuration menus.
 	form *overlayForm
 	// browser is the searchable session list opened by /sessions.
-	browser      *sessionBrowser
-	usageScroll  int
-	usageLines   []string
-	agentState   string
-	spinnerFrame int
+	browser            *sessionBrowser
+	pendingSearchMatch *client.SearchMatch
+	usageScroll        int
+	usageLines         []string
+	agentState         string
+	spinnerFrame       int
 	// todoLastUpdate tracks checklist activity for this client (the parent or
 	// one nested subagent). Idle todo panes are hidden independently.
 	todoLastUpdate time.Time
@@ -315,7 +342,7 @@ func (m *Model) attachClientSession() error {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	sub, err := m.executionAPI.Subscribe(ctx, m.executionSession, 0)
+	sub, err := client.SubscribePresentation(ctx, m.executionAPI, m.executionSession, 0)
 	if err != nil {
 		cancel()
 		return err
@@ -324,6 +351,14 @@ func (m *Model) attachClientSession() error {
 	m.clientAttachmentCancel = cancel
 	m.attachment = sub
 	m.lastSequence = sub.Snapshot.Sequence
+	m.clientContext = sub.Snapshot.ContextUsage
+	m.contextTokensValid = false
+	m.clientModel, m.clientExecutionMode, m.clientPermissionMode, m.clientUsageCost = "unknown", "gateway", "unknown", "unknown"
+	if cfg := sub.Snapshot.Configuration; cfg != nil {
+		m.clientModel = cfg.SessionModel
+		m.clientPermissionMode = cfg.SessionPermission
+		m.clientExecutionMode = "gateway"
+	}
 	for _, replay := range sub.Replay {
 		m.consumeClientEvent(replay)
 	}
@@ -336,10 +371,13 @@ func (m *Model) attachClientSession() error {
 		messages = append(messages, x)
 	}
 	m.setSnapshot(messages)
-	m.restoreClientChat(messages)
 	m.clientQueue = append([]gateway.QueuedMessage(nil), sub.Snapshot.Queue.Messages...)
 	m.clientQueuePaused = sub.Snapshot.Queue.Paused
-	history, historyErr := m.executionAPI.History(context.Background(), m.executionSession)
+	m.applyExecutionSnapshot(client.Snapshot{ActiveTurnID: sub.Snapshot.ActiveTurnID, ExecutionState: sub.Snapshot.ExecutionState})
+	// Restore only a bounded tail of the transcript. Older records stay
+	// reachable through loadOlderClientHistory paging; the full history is
+	// never materialized in client memory.
+	history, historyErr := m.boundedClientHistoryTail(context.Background())
 	if historyErr == nil {
 		p := m.panes.Panes[ChatPaneID]
 		p.Blocks = nil
@@ -350,6 +388,12 @@ func (m *Model) attachClientSession() error {
 		}
 		restoreChatRecords(p, records)
 		m.restoreClientHistory(history)
+	} else {
+		m.restoreClientChat(messages[max(0, len(messages)-clientHistoryPageSize):])
+	}
+	if records, usageErr := m.executionAPI.Usage(context.Background(), m.executionSession); usageErr == nil {
+		m.clientUsage = records
+		m.updateClientUsageCost(records)
 	}
 	pending, err := m.executionAPI.PendingInteractions(context.Background(), m.executionSession)
 	if err != nil {
@@ -379,6 +423,9 @@ func (m *Model) restoreClientChat(messages []agent.Message) {
 	}
 	m.panes.Panes[ChatPaneID].Blocks = nil
 	for _, msg := range messages {
+		if strings.EqualFold(strings.TrimSpace(msg.Role), "system") {
+			continue
+		}
 		role := msg.Role
 		if role == "tool" {
 			role = "notice"
@@ -444,6 +491,10 @@ func (m *Model) startClientTurn(text string) tea.Cmd {
 	}
 }
 
+func (m *Model) staleClientSession(session string) bool {
+	return session != "" && session != m.executionSession
+}
+
 func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 	if wrapped.SessionID != m.executionSession || wrapped.Sequence <= m.lastSequence {
 		return nil
@@ -463,6 +514,10 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 		m.status = "cancelling"
 	}
 	ev := wrapped.Event
+	if ev.ContextUsage != nil {
+		m.clientContext = *ev.ContextUsage
+		m.contextTokensValid = false
+	}
 	if ev.Type == agent.EventSubagent && m.executionAPI != nil {
 		m.handleClientSubagentEvent(wrapped)
 		return nil
@@ -485,9 +540,6 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 		}
 	}
 	if ev.Type == agent.EventContextCompacted {
-		if ev.ContextUsage != nil {
-			m.clientContext = *ev.ContextUsage
-		}
 		m.setSnapshot(ev.Messages)
 		m.restoreClientChat(ev.Messages)
 		m.contextTokensValid = false
@@ -504,7 +556,7 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 		api, id := m.executionAPI, m.executionSession
 		return func() tea.Msg {
 			u, e := api.Usage(context.Background(), id)
-			return clientUsageRefreshMsg{records: u, err: e}
+			return clientUsageRefreshMsg{session: id, records: u, err: e}
 		}
 	}
 	if ev.Type == "mcp.changed" && m.executionAPI != nil {
@@ -512,8 +564,23 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 			m.overlay = mcpClientOverlay(statuses)
 		}
 	}
+	if ev.Type == agent.EventCancelled || ev.Type == agent.EventFailed {
+		reason := "turn cancelled"
+		if ev.Type == agent.EventFailed {
+			reason = "tool interrupted: turn failed"
+		}
+		m.panes.FailRunning(reason)
+		m.turnActive, m.clientTurnStarted, m.clientTurnID = false, false, ""
+		m.agentState, m.status = "CANCELLED", reason
+		if ev.Type == agent.EventCancelled && m.executionAPI != nil {
+			m.clientQueuePaused = true
+		}
+	} else if ev.Type == agent.EventCompleted {
+		m.turnActive, m.clientTurnStarted, m.clientTurnID = false, false, ""
+		m.agentState, m.status = "COMPLETED", "ready"
+	}
 	if ev.Type == agent.EventConfigChanged && m.executionAPI != nil {
-		m.refreshClientPermissionMode()
+		m.refreshClientConfiguration()
 	}
 	if ev.Type == agent.EventStarted {
 		m.turnActive = true
@@ -587,16 +654,47 @@ func (m *Model) applyExecutionSnapshot(snapshot client.Snapshot) {
 }
 
 func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
+	m.applyClientSnapshotState(snapshot, true)
+}
+
+func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistory bool) {
 	m.overlay = mcpClientOverlay(snapshot.MCP)
 	m.clientContext = snapshot.ContextUsage
+	m.contextTokensValid = false
 	if snapshot.Todo != nil {
 		m.renderTodo(*snapshot.Todo)
 	}
 	m.renderClientSubagents(snapshot.Subagents)
+	m.clientModel, m.clientExecutionMode, m.clientPermissionMode, m.clientUsageCost = "unknown", "gateway", "unknown", "unknown"
 	if snapshot.Configuration != nil {
+		m.clientExecutionMode = "gateway"
 		m.clientPermissionMode = snapshot.Configuration.SessionPermission
+		m.clientModel = snapshot.Configuration.SessionModel
+		m.clientExecutionMode = "gateway"
 	}
-	m.lastSequence = snapshot.Sequence
+	m.clientUsageCost = "unknown"
+	if m.executionAPI != nil {
+		if records, err := m.executionAPI.Usage(context.Background(), m.executionSession); err == nil {
+			m.clientUsage = records
+			var total float64
+			known := false
+			for _, record := range records {
+				if record.CostKnown && record.CostUSD != nil {
+					total += *record.CostUSD
+					known = true
+				}
+			}
+			if known {
+				m.clientUsageCost = fmt.Sprintf("$%.4f", total)
+			}
+		}
+	}
+	if m.executionAPI == nil {
+		m.clientModel, m.clientPermissionMode, m.clientExecutionMode, m.clientUsageCost = "unknown", "unknown", "unknown", "unknown"
+	}
+	if restoreHistory {
+		m.lastSequence = snapshot.Sequence
+	}
 	var messages []agent.Message
 	for _, msg := range snapshot.Messages {
 		x := agent.Message{Role: msg.Role, Content: msg.Content, ToolCallID: msg.ToolCallID}
@@ -606,7 +704,31 @@ func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
 		messages = append(messages, x)
 	}
 	m.setSnapshot(messages)
-	m.restoreClientChat(messages)
+	if restoreHistory && m.executionAPI != nil {
+		m.clientHistoryGen++
+		m.clientHistoryBusy = false
+
+		oldOffset, oldTotal := m.clientHistoryOffset, m.clientHistoryTotal
+		history, err := m.boundedClientHistoryTail(context.Background())
+		if err == nil {
+			p := m.panes.Panes[ChatPaneID]
+			p.Blocks = nil
+			p.Content = ""
+			p.renderCache = nil
+
+			records := make([]sessions.Record, 0, len(history))
+			for _, r := range history {
+				records = append(records, sessions.Record{Type: r.Type, Content: r.Content})
+			}
+			restoreChatRecords(p, records)
+			m.restoreClientHistory(history)
+		} else {
+			m.clientHistoryOffset, m.clientHistoryTotal = oldOffset, oldTotal
+			if len(m.panes.Panes[ChatPaneID].Blocks) == 0 {
+				m.restoreClientChat(messages[max(0, len(messages)-clientHistoryPageSize):])
+			}
+		}
+	}
 	m.applyExecutionSnapshot(snapshot)
 	m.clientQueue = append([]gateway.QueuedMessage(nil), snapshot.Queue.Messages...)
 	m.clientQueuePaused = snapshot.Queue.Paused
@@ -759,12 +881,12 @@ func (m *Model) clientStreamEnded() {
 func (m *Model) refreshClientSnapshot() tea.Cmd {
 	api, id := m.executionAPI, m.executionSession
 	return func() tea.Msg {
-		sub, err := api.Subscribe(context.Background(), id, 0)
+		sub, err := client.SubscribePresentation(context.Background(), api, id, 0)
 		if err != nil {
-			return clientRefreshMsg{err: err}
+			return clientRefreshMsg{session: id, err: err}
 		}
 		defer sub.Close()
-		return clientRefreshMsg{snapshot: sub.Snapshot}
+		return clientRefreshMsg{session: id, snapshot: sub.Snapshot}
 	}
 }
 func (m *Model) reattachClient() tea.Cmd {
@@ -788,7 +910,7 @@ func (m *Model) reattachClient() tea.Cmd {
 
 	return func() tea.Msg {
 		for ctx.Err() == nil {
-			sub, err := api.Subscribe(ctx, id, 0)
+			sub, err := client.SubscribePresentation(ctx, api, id, 0)
 			if err == nil {
 				if ctx.Err() != nil {
 					sub.Close()
@@ -955,6 +1077,58 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			child.startClarification(msg.request)
 		}
 		return m, m.waitNestedClarification(msg.id)
+	case sessionSearchMsg:
+		if m.browser == nil || msg.generation != m.browser.generation || msg.query != m.browser.query {
+			return m, nil
+		}
+		m.browser.matches = msg.matches
+		if msg.err != nil {
+			m.browser.notice = msg.err.Error()
+		} else if len(msg.matches) > 0 {
+			m.browser.notice = fmt.Sprintf("%d transcript matches · select a result and press Enter", len(msg.matches))
+		} else {
+			m.browser.notice = "No transcript matches"
+		}
+		m.renderSessionsBrowser()
+		return m, nil
+	case sessionHistoryMsg:
+		if m.browser == nil || msg.generation != m.browser.generation {
+			return m, nil
+		}
+		for _, loaded := range msg.entries {
+			for i := range m.browser.entries {
+				if m.browser.entries[i].ID == loaded.ID {
+					m.browser.entries[i].Preview = loaded.Preview
+					if m.browser.entries[i].Title == m.browser.entries[i].ID && loaded.Title != "" {
+						m.browser.entries[i].Title = loaded.Title
+					}
+					break
+				}
+			}
+		}
+		m.renderSessionsBrowser()
+		return m, nil
+	case sessionPreviewMsg:
+		if m.browser == nil || msg.generation != m.browser.previewGeneration {
+			return m, nil
+		}
+		for i := range m.browser.entries {
+			if m.browser.entries[i].ID == msg.entry.ID {
+				m.browser.entries[i].Preview = msg.entry.Preview
+				if m.browser.entries[i].Title == m.browser.entries[i].ID {
+					m.browser.entries[i].Title = msg.entry.Title
+				}
+				break
+			}
+		}
+		m.renderSessionsBrowser()
+		return m, nil
+	case sessionSearchAroundMsg:
+		if msg.generation != browserGeneration.Load() {
+			return m, nil
+		}
+		m.jumpToSearchMatch(msg)
+		return m, nil
 	case clientEventMsg:
 		if msg.subscription == nil || msg.subscription != m.attachment {
 			return m, nil
@@ -965,6 +1139,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.showClientInteraction(msg.item)
 		return m, nil
 	case clientSubagentsMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.status = msg.err.Error()
 		} else {
@@ -972,6 +1149,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case clientSubagentActionMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.status = msg.err.Error()
 		} else {
@@ -979,8 +1159,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case clientUsageRefreshMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
 		if msg.err == nil {
 			m.clientUsage = msg.records
+			m.updateClientUsageCost(msg.records)
 			if m.usageLines != nil {
 				m.usageLines = strings.Split(clientUsageOverlay(msg.records, m.executionSession, m.clientContext), "\n")
 				m.renderUsageOverlay()
@@ -988,15 +1172,22 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case clientUsageMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.status = "usage query failed: " + msg.err.Error()
 		} else {
 			m.clientUsage = msg.records
+			m.updateClientUsageCost(msg.records)
 			m.usageLines = strings.Split(clientUsageOverlay(msg.records, m.executionSession, m.clientContext), "\n")
 			m.renderUsageOverlay()
 		}
 		return m, nil
 	case clientMCPMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.status = msg.err.Error()
 		} else {
@@ -1004,12 +1195,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case clientMCPSetMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.status = msg.err.Error()
 			return m, nil
 		}
 		return m, m.clientMCPStatus()
 	case clientSkillMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.status = msg.err.Error()
 			return m, nil
@@ -1035,6 +1232,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.overlay = body.String()
 		return m, nil
 	case clientSkillInvokeMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.status = msg.err.Error()
 			return m, nil
@@ -1063,6 +1263,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case clientSteerMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.status = "steering failed: " + msg.err.Error()
 		} else {
@@ -1070,6 +1273,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case clientQueueActionMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.status = msg.err.Error()
 		} else {
@@ -1077,10 +1283,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.refreshClientSnapshot()
 	case clientRefreshMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.status = "snapshot refresh failed: " + msg.err.Error()
 		} else {
-			m.applyClientSnapshot(msg.snapshot)
+			if msg.snapshot.Sequence >= m.lastSequence {
+				m.applyClientSnapshotState(msg.snapshot, false)
+			}
 		}
 		return m, nil
 	case clientReconnectMsg:
@@ -1102,6 +1313,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.clientStreamEnded()
 		return m, m.reattachClient()
+	case clientOlderHistoryMsg:
+		m.applyClientOlderHistory(msg)
+		return m, nil
 	case eventMsg:
 		m.handleEvent(msg.event)
 		if m.turnEvents != nil {
@@ -1169,6 +1383,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case clientCompactionStartedMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.overlay = "Compaction failed; context was preserved: " + msg.err.Error()
 			return m, nil
@@ -1176,16 +1393,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = "compacting context"
 		m.overlay = "Compacting context…"
 		m.turnActive = true
+		session := m.executionSession
 		return m, func() tea.Msg {
 			for range msg.handle.Events {
 			}
 			if msg.handle.Result == nil {
-				return clientCompactionDoneMsg{}
+				return clientCompactionDoneMsg{session: session}
 			}
 			r := <-msg.handle.Result
-			return clientCompactionDoneMsg{err: r.Err}
+			return clientCompactionDoneMsg{session: session, err: r.Err}
 		}
 	case clientCompactionDoneMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
 		m.turnActive = false
 		m.clientTurnStarted = false
 		if msg.err != nil {
@@ -1402,8 +1623,7 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
 			return m.handleOverlayOptionsKey(msg)
 		}
 		if pane := m.panes.Panes[m.focus]; pane != nil && pane.ID != ChatPaneID {
-			m.scrollPane(pane, -1)
-			return nil
+			return m.scrollPane(pane, -1)
 		}
 		if m.input.Value() == "" && len(m.history) > 0 {
 			if m.historyAt < 0 {
@@ -1419,8 +1639,7 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
 			return m.handleOverlayOptionsKey(msg)
 		}
 		if pane := m.panes.Panes[m.focus]; pane != nil && pane.ID != ChatPaneID {
-			m.scrollPane(pane, 1)
-			return nil
+			return m.scrollPane(pane, 1)
 		}
 		if m.historyAt >= 0 {
 			m.historyAt++
@@ -1433,12 +1652,12 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
 		}
 	case "pgup", "ctrl+up":
 		if pane := m.panes.Panes[m.focus]; pane != nil {
-			m.scrollPanePage(pane, -1)
+			return m.scrollPanePage(pane, -1)
 		}
 		return nil
 	case "pgdown", "ctrl+down":
 		if pane := m.panes.Panes[m.focus]; pane != nil {
-			m.scrollPanePage(pane, 1)
+			return m.scrollPanePage(pane, 1)
 		}
 		return nil
 	}
@@ -1520,7 +1739,7 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		m.status = "no assistant message to copy"
 		return nil
 	case text == "/help":
-		m.overlay = "Commands: /new · /sessions · /model · /providers · /settings · /clear · /btw <prompt> · /steer <prompt> · /permissions [plan|manual|auto|bypass] · /compact · /usage · /mcp · /skills [name] · /cancel · /quit\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
+		m.overlay = commandHelpText()
 	case text == "/new":
 		if m.executionAPI != nil {
 			previous := m.attachment
@@ -1532,7 +1751,7 @@ func (m *Model) handleInput(text string) tea.Cmd {
 			m.startNewSession()
 		}
 	case text == "/sessions":
-		m.openSessionsOverlay()
+		return m.openSessionsOverlay()
 	case text == "/model":
 		m.openModelOverlay()
 	case text == "/providers":
@@ -1604,7 +1823,7 @@ func (m *Model) handleInput(text string) tea.Cmd {
 				api, id := m.executionAPI, m.executionSession
 				return func() tea.Msg {
 					c, e := api.Compact(context.Background(), id)
-					return clientCompactionStartedMsg{handle: c, err: e}
+					return clientCompactionStartedMsg{session: id, handle: c, err: e}
 				}
 			}
 		} else if m.turnActive {
@@ -1618,7 +1837,10 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		m.usageScroll = 0
 		if m.executionAPI != nil {
 			api, id := m.executionAPI, m.executionSession
-			return func() tea.Msg { u, e := api.Usage(context.Background(), id); return clientUsageMsg{records: u, err: e} }
+			return func() tea.Msg {
+				u, e := api.Usage(context.Background(), id)
+				return clientUsageMsg{session: id, records: u, err: e}
+			}
 		} else {
 			m.usageLines = strings.Split(usageOverlay(m.runtimeUsage(), m.sessionID(), m.contextTokenCount(), m.contextWindow()), "\n")
 		}
@@ -1669,7 +1891,9 @@ func (m *Model) handleInput(text string) tea.Cmd {
 			} else {
 				api, id := m.executionAPI, m.executionSession
 				m.status = "sending steering guidance"
-				return func() tea.Msg { return clientSteerMsg{err: api.Steer(context.Background(), id, guidance)} }
+				return func() tea.Msg {
+					return clientSteerMsg{session: id, err: api.Steer(context.Background(), id, guidance)}
+				}
 			}
 		} else if m.attached != nil && guidance != "" {
 			m.steerAttached(guidance)
@@ -1703,7 +1927,7 @@ func (m *Model) handleInput(text string) tea.Cmd {
 			api, id := m.executionAPI, m.executionSession
 			m.status = "submitting message to gateway queue"
 			return func() tea.Msg {
-				return clientQueueActionMsg{action: "submit", err: api.Queue(context.Background(), id, text)}
+				return clientQueueActionMsg{session: id, action: "submit", err: api.Queue(context.Background(), id, text)}
 			}
 		}
 		if m.turnActive {
@@ -1728,7 +1952,7 @@ func (m *Model) clientQueueAction(action string) tea.Cmd {
 		case "clear":
 			err = api.ClearQueue(context.Background(), id)
 		}
-		return clientQueueActionMsg{action: action, err: err}
+		return clientQueueActionMsg{session: id, action: action, err: err}
 	}
 }
 
@@ -2069,6 +2293,112 @@ func (m *Model) restoreClientHistory(records []client.HistoryRecord) {
 	}
 }
 
+// clientHistoryPageSize bounds each transcript page fetched for the chat pane.
+const clientHistoryPageSize = 500
+
+// boundedClientHistoryTail loads the newest clientHistoryPageSize records of
+// the attached session without ever materializing the full transcript. It
+// prefers the paged API and falls back to the bounded preview API.
+func (m *Model) boundedClientHistoryTail(ctx context.Context) ([]client.HistoryRecord, error) {
+	api := m.executionAPI
+	id := m.executionSession
+	m.clientHistoryWindow = clientHistoryPageSize
+	if paged, ok := api.(client.PagedHistoryAPI); ok {
+		first, err := paged.HistoryPage(ctx, id, 0, 1)
+		if err != nil {
+			return nil, err
+		}
+		m.clientHistoryTotal = first.Total
+		page, err := client.HistoryBefore(ctx, paged, id, first.Total, clientHistoryPageSize)
+		if err != nil {
+			return nil, err
+		}
+		m.clientHistoryOffset = page.Offset
+		m.clientHistoryTotal = page.Total
+		return page.Records, nil
+	}
+	if preview, ok := api.(client.TranscriptPreviewAPI); ok {
+		records, err := preview.TranscriptPreview(ctx, id, clientHistoryPageSize)
+		if err != nil {
+			return nil, err
+		}
+		m.clientHistoryOffset, m.clientHistoryTotal = 0, len(records)
+		return records, nil
+	}
+	return nil, errors.New("bounded history unavailable")
+}
+
+// clientOlderHistoryMsg delivers a page of older records fetched in a tea.Cmd.
+type clientOlderHistoryMsg struct {
+	records []client.HistoryRecord
+	offset  int
+	total   int
+	gen     uint64
+	session string
+	err     error
+}
+
+// loadOlderClientHistory pages backwards through the transcript when the
+// visible chat window reaches its top. Only one request may be in flight at a
+// time; the response is discarded if the attachment changed while fetching.
+func (m *Model) loadOlderClientHistory() tea.Cmd {
+	api := m.executionAPI
+	if api == nil || m.clientHistoryBusy {
+		return nil
+	}
+	offset := m.clientHistoryOffset
+	if offset <= 0 {
+		return nil
+	}
+	paged, ok := api.(client.PagedHistoryAPI)
+	if !ok {
+		return nil
+	}
+	id := m.executionSession
+	gen := m.clientHistoryGen
+	m.clientHistoryGen++
+	m.clientHistoryBusy = true
+	return func() tea.Msg {
+		page, err := client.HistoryBefore(context.Background(), paged, id, offset, clientHistoryPageSize)
+		return clientOlderHistoryMsg{records: page.Records, offset: page.Offset, total: page.Total, gen: gen, session: id, err: err}
+	}
+}
+
+func (m *Model) applyClientOlderHistory(msg clientOlderHistoryMsg) {
+	if msg.session != m.executionSession {
+		return
+	}
+	if msg.gen != m.clientHistoryGen-1 && msg.gen != m.clientHistoryGen {
+		return
+	}
+	m.clientHistoryBusy = false
+	if msg.err != nil {
+		return
+	}
+	if len(msg.records) == 0 {
+		return
+	}
+	p := m.panes.Panes[ChatPaneID]
+	records := make([]sessions.Record, 0, len(msg.records))
+	for _, r := range msg.records {
+		records = append(records, sessions.Record{Type: r.Type, Content: r.Content})
+	}
+	old := p.Blocks
+	p.Blocks = nil
+	p.renderCache = nil
+	restoreChatRecords(p, records)
+	// Tool-call records reconstructed older panes; re-run them for tool pane
+	// restoration but avoid duplicating chat blocks already restored above.
+	m.restoreClientHistory(msg.records)
+	if len(p.Blocks) > 0 && len(old) > 0 {
+		p.Blocks = append(p.Blocks, old...)
+	} else if len(old) > 0 && len(p.Blocks) == 0 {
+		p.Blocks = old
+	}
+	m.clientHistoryOffset = msg.offset
+	m.clientHistoryTotal = msg.total
+}
+
 func (m *Model) restoreChatBlocks(rt *sessions.Runtime) {
 	p := m.panes.Panes[ChatPaneID]
 	if p == nil {
@@ -2091,6 +2421,9 @@ func (m *Model) restoreChatBlocks(rt *sessions.Runtime) {
 	// Sessions without persisted display records fall back to the runtime
 	// history so an in-memory session is still visible.
 	for _, message := range rt.Agent.History {
+		if strings.EqualFold(strings.TrimSpace(message.Role), "system") {
+			continue
+		}
 		if message.Role == "user" || message.Role == "assistant" {
 			p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: message.Role, Content: message.Content})
 		}
@@ -2104,6 +2437,8 @@ func restoreChatRecords(p *Pane, records []sessions.Record) bool {
 	found := false
 	for _, r := range records {
 		switch r.Type {
+		case "system_message", "system_instruction":
+			continue
 		case "user_message", "steering_message", "agent_message":
 			found = true
 			p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: "user", Content: r.Content})
@@ -2411,16 +2746,16 @@ func failedToolContent(output string, err error) string {
 	return detail + "\n\nerror: " + message
 }
 
-func (m *Model) scrollPane(pane *Pane, direction int) {
-	m.scrollPaneBy(pane, direction, 1)
+func (m *Model) scrollPane(pane *Pane, direction int) tea.Cmd {
+	return m.scrollPaneBy(pane, direction, 1)
 }
 
-func (m *Model) scrollPanePage(pane *Pane, direction int) {
+func (m *Model) scrollPanePage(pane *Pane, direction int) tea.Cmd {
 	_, bodyHeight, _ := m.paneMetrics(pane)
-	m.scrollPaneBy(pane, direction, max(1, bodyHeight-1))
+	return m.scrollPaneBy(pane, direction, max(1, bodyHeight-1))
 }
 
-func (m *Model) scrollPaneBy(pane *Pane, direction, step int) {
+func (m *Model) scrollPaneBy(pane *Pane, direction, step int) tea.Cmd {
 	maxScroll := m.paneMaxScroll(pane)
 	if pane.Scroll < 0 {
 		pane.Scroll = maxScroll
@@ -2432,6 +2767,10 @@ func (m *Model) scrollPaneBy(pane *Pane, direction, step int) {
 	if pane.Scroll == maxScroll {
 		pane.Scroll = -1
 	}
+	if pane.ID == ChatPaneID && pane.Scroll == 0 && m.clientHistoryOffset > 0 {
+		return m.loadOlderClientHistory()
+	}
+	return nil
 }
 
 func (m *Model) paneMaxScroll(pane *Pane) int {
@@ -2528,25 +2867,41 @@ func (m *Model) View() string {
 		}
 		screen.WriteByte('\n')
 	}
-	modelName, mode := "mock", "mock"
-	if m.runtime != nil {
+	modelName, mode, permissionMode := "unknown", "unknown", "unknown"
+	if m.executionAPI != nil {
+		if m.clientModel != "" {
+			modelName = m.clientModel
+		}
+		if m.clientExecutionMode != "" {
+			mode = m.clientExecutionMode
+		}
+		if m.clientPermissionMode != "" {
+			permissionMode = m.clientPermissionMode
+		}
+	} else if m.runtime != nil {
 		if m.runtime.Agent.Model != "" {
 			modelName = m.runtime.Agent.Model
 		}
-		switch modelName {
-		case "demo":
-			mode = "demo"
-		case "mock":
-			mode = "mock"
-		default:
-			mode = "live"
+		if m.runtime.Agent.Provider != nil {
+			switch {
+			case strings.EqualFold(m.runtime.Agent.Model, "mock"):
+				mode = "mock"
+			case strings.EqualFold(m.runtime.Agent.Model, "demo"):
+				mode = "demo"
+			default:
+				mode = "live"
+			}
+		} else {
+			mode = "unknown"
+		}
+		if m.permissions != nil {
+			permissionMode = m.permissions.Mode().String()
 		}
 	}
-	permissionMode := "unrestricted"
-	if m.permissions != nil {
-		permissionMode = m.permissions.Mode().String()
-	}
 	cost := "cost unknown"
+	if m.executionAPI != nil && m.clientUsageCost != "unknown" && m.clientUsageCost != "" {
+		cost = "cost " + m.clientUsageCost
+	}
 	if tracker := m.runtimeUsage(); tracker != nil {
 		totals := tracker.Snapshot(time.Now()).Session
 		if totals.Calls > 0 && totals.CostKnown {
@@ -2586,6 +2941,21 @@ func (m *Model) View() string {
 	final := lipgloss.JoinVertical(lipgloss.Left, strings.TrimRight(screen.String(), "\n"), status, input)
 	m.recordInputBlock(final)
 	return final
+}
+
+func (m *Model) updateClientUsageCost(records []client.Usage) {
+	m.clientUsageCost = "unknown"
+	total := 0.0
+	known := false
+	for _, r := range records {
+		if r.CostKnown && r.CostUSD != nil {
+			total += *r.CostUSD
+			known = true
+		}
+	}
+	if known {
+		m.clientUsageCost = fmt.Sprintf("$%.4f", total)
+	}
 }
 
 func (m *Model) queueCount() int {

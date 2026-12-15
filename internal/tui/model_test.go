@@ -112,6 +112,15 @@ func TestNewRestoresHistoryIntoChatPane(t *testing.T) {
 	}
 }
 
+func TestMockRuntimeStatusShowsMockMode(t *testing.T) {
+	model := New(&sessions.Runtime{Agent: agent.Runtime{Provider: completedWorkerProvider{}, Model: "mock"}})
+	model.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	view := ansi.Strip(model.View())
+	if !strings.Contains(view, "mock · mode mock") {
+		t.Fatalf("mock runtime status did not report mock mode: %q", view)
+	}
+}
+
 func TestContextUsageLabelReportsTokensAndPercent(t *testing.T) {
 	model := New(&sessions.Runtime{Agent: agent.Runtime{ContextWindow: 128000, Tokens: staticTokenCounter(32000)}})
 	label := model.contextUsageLabel()
@@ -224,7 +233,8 @@ func TestModelSessionsOverlayTitlesTimestampsAndCurrentSelection(t *testing.T) {
 		Session: sessions.Metadata{ID: first.ID},
 		Store:   store,
 	}
-	model.openSessionsOverlay()
+	openSessionsAndWait(model)
+	loadAllTestPreviews(model)
 	if !strings.Contains(model.overlay, "first user message") {
 		t.Fatalf("overlay missing first session title: %q", model.overlay)
 	}
@@ -284,7 +294,7 @@ func TestModelSessionsOverlayEmptyWhenNoSessions(t *testing.T) {
 		Session: sessions.Metadata{ID: ""},
 		Store:   store,
 	}
-	model.openSessionsOverlay()
+	openSessionsAndWait(model)
 
 	if model.overlay == "" {
 		t.Fatal("overlay should still have some content when there are no sessions")
@@ -321,7 +331,7 @@ func TestModelRendersStatusAndStreamsChatText(t *testing.T) {
 	model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	model.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: "**hello**"})
 	view := model.View()
-	for _, text := range []string{"hello", "mock", "context 0 tokens", "cost unknown", "● READY", fmt.Sprintf("panes 1/%d (0 tools)", model.panes.capacityLimit())} {
+	for _, text := range []string{"hello", "unknown · mode unknown · permissions unknown", "context 0 tokens", "cost unknown", "● READY", fmt.Sprintf("panes 1/%d (0 tools)", model.panes.capacityLimit())} {
 		if !strings.Contains(view, text) {
 			t.Fatalf("view missing %q: %q", text, view)
 		}

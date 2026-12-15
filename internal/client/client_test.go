@@ -403,6 +403,15 @@ func TestHistoryAssociatesToolResultsWithTurnIdentity(t *testing.T) {
 	if got["first output"] == "" || got["second output"] == "" || got["first output"] == got["second output"] {
 		t.Fatalf("turn mapping=%v", got)
 	}
+	owners := map[string]int{}
+	for _, record := range h {
+		for _, result := range record.ToolResults {
+			owners[result.Output]++
+		}
+	}
+	if owners["first output"] != 1 || owners["second output"] != 1 {
+		t.Fatalf("tool results attached to unrelated records: %#v", owners)
+	}
 }
 
 func TestGatewayResumeReusesLiveRuntimeAndCloseIsExplicit(t *testing.T) {

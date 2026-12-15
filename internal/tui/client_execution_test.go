@@ -80,6 +80,55 @@ func clientModelFixture(t *testing.T) (*Model, client.API, *gateway.Gateway, str
 	return m, api, g, runtime.Session.ID
 }
 
+func TestGatewayStatusUsesActualConfigurationAndFiltersSystemInstructions(t *testing.T) {
+	m, api, g, id := clientModelFixture(t)
+	m.width, m.height = 100, 36
+	rt, err := g.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Agent.Model = "real-model-x"
+	rt.Agent.History = []agent.Message{{Role: "system", Content: "PRIVATE_SYSTEM_RULE_7a9"}, {Role: "user", Content: "visible question"}, {Role: "assistant", Content: "visible answer"}}
+	m.setSnapshot(rt.Agent.History)
+	m.restoreClientChat(rt.Agent.History)
+	if err := rt.Store.Append(id, sessions.Record{Type: "user_message", Content: "visible question"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Store.Append(id, sessions.Record{Type: "assistant_delta", Content: "visible answer"}); err != nil {
+		t.Fatal(err)
+	}
+	mode := "plan"
+	if err := api.UpdateConfig(context.Background(), id, client.ConfigUpdate{Scope: gateway.ConfigSession, SessionPermission: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.attachClientSession(); err != nil {
+		t.Fatal(err)
+	}
+	view := m.View()
+	for _, want := range []string{"real-model-x", "mode gateway", "permissions plan"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("status missing %q: %s", want, view)
+		}
+	}
+	if strings.Contains(view, "mock · mode mock") || strings.Contains(view, "unrestricted") {
+		t.Fatalf("misleading fallback status: %s", view)
+	}
+	if strings.Contains(view, "PRIVATE_SYSTEM_RULE_7a9") {
+		t.Fatal("system instruction exposed in rendered conversation")
+	}
+	if len(m.snapshot) != 3 || m.snapshot[0].Role != "system" {
+		t.Fatalf("model context altered by display filtering: %+v", m.snapshot)
+	}
+	// Persisted records are restored separately from the snapshot and must also
+	// never display system-role history records.
+	p := m.panes.Panes[ChatPaneID]
+	p.Blocks = nil
+	restoreChatRecords(p, []sessions.Record{{Type: "system_message", Content: "PRIVATE_SYSTEM_RULE_7a9"}, {Type: "user_message", Content: "visible question"}})
+	if strings.Contains(paneBody(p, 70, 20, -1), "PRIVATE_SYSTEM_RULE_7a9") {
+		t.Fatal("system instruction exposed by restored history")
+	}
+}
+
 func TestClientSessionLifecycleAndDetachedExecution(t *testing.T) {
 	m, api, g, id := clientModelFixture(t)
 	m.width, m.height = 100, 36

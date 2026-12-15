@@ -293,12 +293,15 @@ func (g *Gateway) persistedSubagents(e *entry) []SubagentInfo {
 	if e.session.Store == nil {
 		return nil
 	}
-	loaded, err := e.session.Store.Load(e.session.Session.ID)
+	// Stream only subagent records instead of loading the whole transcript:
+	// a resumed 50k-record session must not materialize its entire JSONL on
+	// every subscribe.
+	records, err := e.session.Store.ScanSubagentRecords(e.session.Session.ID)
 	if err != nil {
 		return nil
 	}
 	infos := map[string]*SubagentInfo{}
-	for _, record := range loaded.Records {
+	for _, record := range records {
 		if record.AgentID == "" || !strings.HasPrefix(record.Type, "subagent_") {
 			continue
 		}

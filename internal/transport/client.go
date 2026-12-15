@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -24,6 +25,10 @@ import (
 )
 
 var ErrProtocolVersion = errors.New("unsupported FeatherAgent protocol version")
+var ErrResponseTooLarge = errors.New("gateway response exceeds configured limit")
+var ErrRequestTooLarge = errors.New("gateway request exceeds configured limit")
+var ErrWebSocketMessageTooLarge = errors.New("gateway WebSocket message exceeds configured limit")
+var ErrSnapshotTooLarge = errors.New("gateway snapshot exceeds configured limit; bounded history recovery required")
 
 type NetworkClient struct {
 	BaseURL, Token string
@@ -55,6 +60,9 @@ func (n *NetworkClient) rpc(ctx context.Context, op string, a any, out any) erro
 	if e != nil {
 		return e
 	}
+	if len(body) > MaxRequestBytes {
+		return ErrRequestTooLarge
+	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodPost, n.BaseURL+"/v1/rpc", bytes.NewReader(body))
 	if e != nil {
 		return e
@@ -67,13 +75,23 @@ func (n *NetworkClient) rpc(ctx context.Context, op string, a any, out any) erro
 	}
 	defer resp.Body.Close()
 	var v response
-	if e = json.NewDecoder(resp.Body).Decode(&v); e != nil {
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
+	if readErr != nil {
+		return readErr
+	}
+	if len(data) > MaxResponseBytes {
+		return ErrResponseTooLarge
+	}
+	if e = json.Unmarshal(data, &v); e != nil {
 		return e
 	}
 	if v.Version != Version || resp.StatusCode == http.StatusUpgradeRequired {
 		return ErrProtocolVersion
 	}
 	if v.Error != nil {
+		if v.Error.Code == "response_too_large" {
+			return fmt.Errorf("%w: %s", ErrResponseTooLarge, v.Error.Message)
+		}
 		return fmt.Errorf("%s: %s", v.Error.Code, v.Error.Message)
 	}
 	if out != nil {
@@ -85,19 +103,28 @@ func (n *NetworkClient) rpc(ctx context.Context, op string, a any, out any) erro
 func mustJSON(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
 
 type rpcArgs struct {
-	Session     string              `json:"session,omitempty"`
-	Dir         string              `json:"dir,omitempty"`
-	Input       string              `json:"input,omitempty"`
-	After       uint64              `json:"after,omitempty"`
-	Turn        string              `json:"turn,omitempty"`
-	Interaction string              `json:"interaction,omitempty"`
-	Answers     []string            `json:"answers,omitempty"`
-	Scope       gateway.ConfigScope `json:"scope,omitempty"`
-	Update      client.ConfigUpdate `json:"update,omitempty"`
-	Name        string              `json:"name,omitempty"`
-	File        string              `json:"file,omitempty"`
-	Worker      string              `json:"worker,omitempty"`
-	Enabled     bool                `json:"enabled,omitempty"`
+	Session        string              `json:"session,omitempty"`
+	Dir            string              `json:"dir,omitempty"`
+	Input          string              `json:"input,omitempty"`
+	Title          string              `json:"title,omitempty"`
+	After          uint64              `json:"after,omitempty"`
+	Turn           string              `json:"turn,omitempty"`
+	Interaction    string              `json:"interaction,omitempty"`
+	Answers        []string            `json:"answers,omitempty"`
+	Scope          gateway.ConfigScope `json:"scope,omitempty"`
+	Update         client.ConfigUpdate `json:"update,omitempty"`
+	Name           string              `json:"name,omitempty"`
+	File           string              `json:"file,omitempty"`
+	Worker         string              `json:"worker,omitempty"`
+	Enabled        bool                `json:"enabled,omitempty"`
+	Offset         int                 `json:"offset,omitempty"`
+	Limit          int                 `json:"limit,omitempty"`
+	SearchScope    string              `json:"search_scope,omitempty"`
+	CurrentSession string              `json:"current_session,omitempty"`
+	ProjectDir     string              `json:"project_dir,omitempty"`
+	SessionID      string              `json:"session_id,omitempty"`
+	Around         string              `json:"around,omitempty"`
+	Window         int                 `json:"window,omitempty"`
 }
 
 func (n *NetworkClient) call(c context.Context, op string, a rpcArgs, out any) error {
@@ -112,6 +139,9 @@ func (n *NetworkClient) Resume(c context.Context, id string) (client.Session, er
 	var x client.Session
 	e := n.call(c, "resume", rpcArgs{Session: id}, &x)
 	return x, e
+}
+func (n *NetworkClient) Rename(c context.Context, id, title string) error {
+	return n.call(c, "rename", rpcArgs{Session: id, Title: title}, nil)
 }
 func (n *NetworkClient) List(c context.Context) ([]client.Session, error) {
 	var x []client.Session
@@ -139,7 +169,13 @@ func (n *NetworkClient) InvokeSkill(c context.Context, id, name, input string) (
 	return n.start(c, "invoke_skill", rpcArgs{Session: id, Name: name, Input: input})
 }
 func (n *NetworkClient) rpcID(c context.Context, op string, a rpcArgs, id string, out any) error {
-	b, _ := json.Marshal(envelope{Version: Version, ID: id, Op: op, Args: mustJSON(a)})
+	b, e := json.Marshal(envelope{Version: Version, ID: id, Op: op, Args: mustJSON(a)})
+	if e != nil {
+		return e
+	}
+	if len(b) > MaxRequestBytes {
+		return ErrRequestTooLarge
+	}
 	req, e := http.NewRequestWithContext(c, "POST", n.BaseURL+"/v1/rpc", bytes.NewReader(b))
 	if e != nil {
 		return e
@@ -152,7 +188,14 @@ func (n *NetworkClient) rpcID(c context.Context, op string, a rpcArgs, id string
 	}
 	defer resp.Body.Close()
 	var v response
-	if e = json.NewDecoder(resp.Body).Decode(&v); e != nil {
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
+	if readErr != nil {
+		return readErr
+	}
+	if len(data) > MaxResponseBytes {
+		return ErrResponseTooLarge
+	}
+	if e = json.Unmarshal(data, &v); e != nil {
 		return e
 	}
 	if v.Version != Version || resp.StatusCode == 426 {
@@ -182,10 +225,14 @@ func (n *NetworkClient) watchOperation(id string, r *remoteOp) {
 			continue
 		}
 
+		conn.SetReadLimit(MaxWebSocketMessageBytes)
 		for {
 			var v response
 			if e = conn.ReadJSON(&v); e != nil {
 				break
+			}
+			if v.ID == "error" {
+				return
 			}
 			if v.ID == "snapshot" {
 				continue
@@ -228,7 +275,7 @@ func (n *NetworkClient) dialOperation(id string, cursor uint64) (*websocket.Conn
 	u.RawQuery = q.Encode()
 	return websocket.DefaultDialer.Dial(u.String(), http.Header{"Authorization": []string{"Bearer " + n.Token}})
 }
-func (n *NetworkClient) dialEvents(ctx context.Context, id string, after uint64) (*websocket.Conn, *http.Response, error) {
+func (n *NetworkClient) dialEvents(ctx context.Context, id string, after uint64, presentation ...bool) (*websocket.Conn, *http.Response, error) {
 	u, e := url.Parse(n.BaseURL + "/v1/events")
 	if e != nil {
 		return nil, nil, e
@@ -238,14 +285,25 @@ func (n *NetworkClient) dialEvents(ctx context.Context, id string, after uint64)
 	q.Set("version", Version)
 	q.Set("session", id)
 	q.Set("after", strconv.FormatUint(after, 10))
+	if len(presentation) > 0 && presentation[0] {
+		q.Set("presentation", "true")
+	}
 	u.RawQuery = q.Encode()
 	h := http.Header{"Authorization": []string{"Bearer " + n.Token}}
 	return websocket.DefaultDialer.DialContext(ctx, u.String(), h)
 }
 
 func (n *NetworkClient) Subscribe(ctx context.Context, id string, after uint64) (*client.Subscription, error) {
+	return n.subscribe(ctx, id, after, false)
+}
+
+func (n *NetworkClient) SubscribePresentation(ctx context.Context, id string, after uint64) (*client.Subscription, error) {
+	return n.subscribe(ctx, id, after, true)
+}
+
+func (n *NetworkClient) subscribe(ctx context.Context, id string, after uint64, presentation bool) (*client.Subscription, error) {
 	streamCtx, cancel := context.WithCancel(ctx)
-	c, _, e := n.dialEvents(streamCtx, id, after)
+	c, _, e := n.dialEvents(streamCtx, id, after, presentation)
 	if e != nil {
 		cancel()
 		return nil, e
@@ -291,6 +349,12 @@ func (n *NetworkClient) Subscribe(ctx context.Context, id string, after uint64) 
 		return nil, e
 	}
 
+	if init.Error != nil {
+		return nil, fmt.Errorf("%s: %s", init.Error.Code, init.Error.Message)
+	}
+	if init.ID == "recovery_required" {
+		p.Recovery = true
+	}
 	if e = c.SetReadDeadline(time.Time{}); e != nil {
 		return nil, e
 	}
@@ -324,9 +388,17 @@ func (n *NetworkClient) Subscribe(ctx context.Context, id string, after uint64) 
 			}
 		}
 
+		c.SetReadLimit(MaxWebSocketMessageBytes)
 		for {
 			var v response
-			if c.ReadJSON(&v) != nil {
+			if err := c.ReadJSON(&v); err != nil {
+				if websocket.IsCloseError(err, websocket.CloseMessageTooBig) {
+					sub.RecoveryRequired = true
+				}
+				return
+			}
+			if v.ID == "recovery_required" {
+				sub.RecoveryRequired = true
 				return
 			}
 			if v.ID != "event" {
@@ -395,6 +467,12 @@ func (n *NetworkClient) History(c context.Context, id string) ([]client.HistoryR
 	e := n.one(c, "history", id, rpcArgs{}, &x)
 	return x, e
 }
+func (n *NetworkClient) HistoryPage(c context.Context, id string, offset, limit int) (client.HistoryPage, error) {
+	return n.boundedHistoryPage(c, id, offset, limit, false)
+}
+
+var _ client.PagedHistoryAPI = (*NetworkClient)(nil)
+
 func (n *NetworkClient) Config(c context.Context, id string, scope gateway.ConfigScope) (client.Config, error) {
 	var x client.Config
 	e := n.one(c, "config", id, rpcArgs{Scope: scope}, &x)
@@ -460,3 +538,25 @@ func (n *NetworkClient) CancelSubagent(c context.Context, id, worker string) err
 }
 
 var _ client.API = (*NetworkClient)(nil)
+
+func (n *NetworkClient) SearchTranscript(ctx context.Context, o client.SearchOptions) ([]client.SearchMatch, error) {
+	var x []client.SearchMatch
+	e := n.call(ctx, "search_transcript", rpcArgs{Input: o.Query, SearchScope: o.Scope, CurrentSession: o.CurrentSession, ProjectDir: o.ProjectDir, SessionID: o.SessionID, Around: o.Around, Window: o.Window, Limit: o.Limit}, &x)
+	return x, e
+}
+
+var _ client.TranscriptSearchAPI = (*NetworkClient)(nil)
+
+func (n *NetworkClient) TranscriptPreview(ctx context.Context, id string, limit int) ([]client.HistoryRecord, error) {
+	var out []client.HistoryRecord
+	err := n.one(ctx, "transcript_preview", id, rpcArgs{Limit: limit}, &out)
+	return out, err
+}
+
+var _ client.TranscriptPreviewAPI = (*NetworkClient)(nil)
+
+func (n *NetworkClient) HistoryPageBefore(c context.Context, id string, end, limit int) (client.HistoryPage, error) {
+	return n.boundedHistoryPage(c, id, end, limit, true)
+}
+
+var _ client.BackwardHistoryAPI = (*NetworkClient)(nil)

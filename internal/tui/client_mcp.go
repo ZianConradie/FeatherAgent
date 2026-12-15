@@ -10,16 +10,20 @@ import (
 )
 
 type clientMCPMsg struct {
+	session  string
 	statuses []mcp.Status
 	err      error
 }
-type clientMCPSetMsg struct{ err error }
+type clientMCPSetMsg struct {
+	session string
+	err     error
+}
 
 func (m *Model) clientMCPStatus() tea.Cmd {
 	api, id := m.executionAPI, m.executionSession
 	return func() tea.Msg {
 		s, e := api.MCPStatus(context.Background(), id)
-		return clientMCPMsg{statuses: s, err: e}
+		return clientMCPMsg{session: id, statuses: s, err: e}
 	}
 }
 func (m *Model) clientMCPSet(name string, enabled bool) tea.Cmd {
@@ -27,13 +31,13 @@ func (m *Model) clientMCPSet(name string, enabled bool) tea.Cmd {
 	return func() tea.Msg {
 		e := api.SetMCPEnabled(context.Background(), id, name, enabled)
 		if e != nil {
-			return clientMCPSetMsg{err: e}
+			return clientMCPSetMsg{session: id, err: e}
 		}
 		s, e := api.MCPStatus(context.Background(), id)
 		if e != nil {
-			return clientMCPMsg{err: e}
+			return clientMCPMsg{session: id, err: e}
 		}
-		return clientMCPMsg{statuses: s}
+		return clientMCPMsg{session: id, statuses: s}
 	}
 }
 func mcpClientOverlay(statuses []mcp.Status) string {

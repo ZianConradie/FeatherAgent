@@ -27,6 +27,16 @@ import (
 	"github.com/featheragent/featheragent/internal/web"
 )
 
+const executionCompletionPrompt = `# Execution and completion
+
+- Execute requested actions using available tools instead of merely describing intentions.
+- Resolve prerequisites and retrieve missing context before acting.
+- Continue autonomously until all requested deliverables and acceptance criteria are satisfied.
+- Failed tests, commands, patches and incomplete tool results require investigation, correction and another verification attempt. Change strategies when an approach repeatedly fails.
+- Before finishing, verify every requirement against actual results. Never fabricate results, conceal failures or weaken tests to claim success.
+- Stop only upon verified completion, a genuine blocker, an enforced resource limit or user interruption.
+- Respect user permissions and task scope throughout. Keep narration concise.`
+
 type demoTool struct{}
 
 func (demoTool) Spec() agent.ToolSpec {
@@ -343,6 +353,9 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 	}
 
 	prompt, err := config.LoadPrompt()
+	if !strings.Contains(prompt, "# Execution and completion") {
+		prompt = strings.TrimRight(prompt, "\n") + "\n\n" + executionCompletionPrompt
+	}
 	if err != nil {
 		return agent.Runtime{}, nil, nil, nil, nil, err
 	}

@@ -1503,6 +1503,98 @@ func TestGatewayQueueEventsSnapshotsReplayAndSubscribers(t *testing.T) {
 	}
 }
 
+func TestGatewayCancelPausesFollowupAndSnapshotShowsTerminalIdle(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	started := make(chan struct{}, 2)
+	seen := make(chan string, 2)
+	release := make(chan struct{})
+	s.Agent.Provider = cancelGateProvider{started: started, seen: seen, release: release}
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	h, err := g.Start(context.Background(), s.Session.ID, "active", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err = g.Queue(s.Session.ID, "queued follow-up"); err != nil {
+		t.Fatal(err)
+	}
+	if err = g.Cancel(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	r := await(t, h)
+	if !errors.Is(r.Err, context.Canceled) {
+		t.Fatalf("cancel result=%v", r.Err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, e := g.Subscribe(s.Session.ID, 0)
+		if e == nil {
+			idle := snap.Snapshot.ActiveTurnID == "" && snap.Snapshot.Queue.Paused && len(snap.Snapshot.Queue.Messages) == 1
+			snap.Close()
+			if idle {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	snap, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	if snap.Snapshot.ExecutionState != ExecutionIdle || !snap.Snapshot.Queue.Paused || len(snap.Snapshot.Queue.Messages) != 1 {
+		t.Fatalf("recovery snapshot=%+v", snap.Snapshot)
+	}
+	if got := <-seen; got != "active" {
+		t.Fatalf("unexpected queued execution %q", got)
+	}
+}
+
+type cancelGateProvider struct {
+	started chan<- struct{}
+	seen    chan<- string
+	release <-chan struct{}
+}
+
+func (p cancelGateProvider) Stream(ctx context.Context, r agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	out := make(chan agent.StreamEvent, 1)
+	errs := make(chan error, 1)
+	select {
+	case p.seen <- lastUser(r.Messages):
+	default:
+	}
+	select {
+	case p.started <- struct{}{}:
+	default:
+	}
+	go func() {
+		defer close(out)
+		defer close(errs)
+		select {
+		case <-p.release:
+			out <- agent.StreamEvent{TextDelta: "done", Finish: true}
+		case <-ctx.Done():
+			errs <- ctx.Err()
+		}
+	}()
+	return out, errs
+}
+
+func lastUser(messages []agent.Message) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == "user" {
+			return messages[i].Content
+		}
+	}
+	return ""
+}
+
 func TestGatewayQueueEventsAssociateAutomaticFollowupTurn(t *testing.T) {
 	g, dir := testGateway(t)
 	s, _ := g.Create(context.Background(), dir)
@@ -2240,4 +2332,51 @@ func (p *gatewayBlockingProvider) Stream(ctx context.Context, _ agent.Request) (
 	close(out)
 	close(errs)
 	return out, errs
+}
+
+func TestPresentationSnapshotEventsCarryFreshContextUsage(t *testing.T) {
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Agent.Provider = immediateProvider{text: "hello"}
+	s.Agent.ContextWindow = 64000
+	sub, err := g.SubscribePresentation(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	h, err := g.Start(context.Background(), s.Session.ID, "measure context", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := await(t, h); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	snapshots, usageAttached := 0, 0
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case event, ok := <-sub.Events:
+			if !ok {
+				t.Fatalf("subscription closed after %d snapshots (%d with usage)", snapshots, usageAttached)
+			}
+			if event.Event.Type != agent.EventContextSnapshot {
+				if event.Event.Type == agent.EventCompleted {
+					if snapshots == 0 || usageAttached != snapshots {
+						t.Fatalf("snapshots=%d usage=%d", snapshots, usageAttached)
+					}
+					return
+				}
+				continue
+			}
+			snapshots++
+			if event.Event.ContextUsage != nil && event.Event.ContextUsage.WindowTokens == 64000 {
+				usageAttached++
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for turn events (snapshots=%d usage=%d)", snapshots, usageAttached)
+		}
+	}
 }

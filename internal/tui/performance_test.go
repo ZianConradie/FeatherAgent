@@ -50,7 +50,7 @@ func TestAdaptiveResizeQueuesExcessPanesAndRestoresThem(t *testing.T) {
 		id := layout.ID(fmt.Sprintf("pane-%d", i))
 		content := strings.Repeat(fmt.Sprintf("pane %d output\n", i), 20)
 		original[id] = content
-		if _, queued := m.Add(Pane{ID: id, Tool: "terminal", Kind: "terminal", Content: content, Status: PaneRunning}); queued {
+		if _, queued := m.Add(Pane{ID: id, Tool: "terminal", Kind: "terminal", Content: content, Status: PaneCompleted}); queued {
 			t.Fatalf("pane %d queued at full-size capacity", i)
 		}
 	}
@@ -64,7 +64,7 @@ func TestAdaptiveResizeQueuesExcessPanesAndRestoresThem(t *testing.T) {
 		t.Fatal("shrink removed chat")
 	}
 	for _, request := range m.Queue {
-		if request.Pane.Status != PaneRunning {
+		if request.Pane.Status != PaneCompleted {
 			t.Fatalf("queued pane %q cancelled or finalized: %+v", request.Pane.ID, request.Pane.Status)
 		}
 		if request.Pane.Content != original[request.Pane.ID] {
@@ -80,7 +80,7 @@ func TestAdaptiveResizeQueuesExcessPanesAndRestoresThem(t *testing.T) {
 		t.Fatalf("after grow visible=%d queue=%d", len(m.Panes), len(m.Queue))
 	}
 	for id, content := range original {
-		if m.Panes[id] == nil || m.Panes[id].Content != content || m.Panes[id].Status != PaneRunning {
+		if m.Panes[id] == nil || m.Panes[id].Content != content || m.Panes[id].Status != PaneCompleted {
 			t.Fatalf("pane %q not restored intact: %+v", id, m.Panes[id])
 		}
 	}

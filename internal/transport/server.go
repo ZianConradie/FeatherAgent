@@ -19,7 +19,16 @@ import (
 )
 
 const Version = "v1"
+
+// Compatibility identifies the client/gateway contract within wire protocol v1.
+// Bump it whenever the request, response or snapshot contract changes so an
+// older running gateway is rejected before a client sends work to it.
+const Compatibility = 1
+
 const MaxRequestBytes = 1 << 20
+const MaxResponseBytes = 16 << 20
+const MaxWebSocketMessageBytes = 16 << 20
+const maxWebSocketControlBytes = 1024
 
 type operation struct {
 	mu        sync.Mutex
@@ -55,6 +64,13 @@ type wireError struct {
 	Message string `json:"message"`
 }
 
+// Hello is the authenticated compatibility handshake. It lets clients detect a
+// running gateway built against a different contract without stopping it.
+type Hello struct {
+	Protocol      string `json:"protocol"`
+	Compatibility int    `json:"compatibility"`
+}
+
 func NewServer(api client.API, token string) (*Server, error) {
 	if api == nil {
 		return nil, errors.New("transport API required")
@@ -87,6 +103,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/v1/hello":
+		s.hello(w, r)
 	case "/v1/rpc":
 		s.rpc(w, r)
 	case "/v1/events":
@@ -103,6 +121,18 @@ func (s *Server) authorized(r *http.Request) bool {
 	a, b := []byte(strings.TrimPrefix(v, "Bearer ")), []byte(s.Token)
 	return len(a) == len(b) && subtle.ConstantTimeCompare(a, b) == 1
 }
+func (s *Server) hello(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		write(w, 405, response{Version: Version, Error: &wireError{"method", "GET required"}})
+		return
+	}
+	if r.URL.Query().Get("version") != Version {
+		write(w, 426, response{Version: Version, Error: &wireError{"version", "unsupported protocol version"}})
+		return
+	}
+	write(w, 200, response{Version: Version, Result: Hello{Protocol: Version, Compatibility: Compatibility}})
+}
+
 func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		write(w, 405, response{Version: Version, Error: &wireError{"method", "POST required"}})
@@ -113,7 +143,12 @@ func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	var q envelope
-	if d.Decode(&q) != nil {
+	if err := d.Decode(&q); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			write(w, http.StatusRequestEntityTooLarge, response{Version: Version, Error: &wireError{"request_too_large", "request exceeds configured limit"}})
+			return
+		}
 		write(w, 400, response{Version: Version, Error: &wireError{"bad_request", "invalid request"}})
 		return
 	}
@@ -140,10 +175,19 @@ func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
 	write(w, status, out)
 }
 func write(w http.ResponseWriter, status int, v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		status = http.StatusInternalServerError
+		data = []byte(`{"version":"v1","error":{"code":"encoding","message":"response encoding failed"}}`)
+	}
+	if len(data)+1 > MaxResponseBytes {
+		status = http.StatusRequestEntityTooLarge
+		data = []byte(`{"version":"v1","error":{"code":"response_too_large","message":"response exceeds configured limit; use paginated retrieval"}}`)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(append(data, '\n'))
 }
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Upgrade") != "websocket" {
@@ -171,7 +215,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}
 	var sub *client.Subscription
 	if watchID == "" {
-		sub, e = s.API.Subscribe(r.Context(), id, after)
+		if r.URL.Query().Get("presentation") == "true" {
+			sub, e = client.SubscribePresentation(r.Context(), s.API, id, after)
+		} else {
+			sub, e = s.API.Subscribe(r.Context(), id, after)
+		}
 		if e != nil {
 			write(w, 400, response{Version: Version, Error: &wireError{"operation_failed", "subscription failed"}})
 			return
@@ -183,6 +231,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.Close()
+	c.SetReadLimit(MaxWebSocketMessageBytes)
 	var o *operation
 	if watchID != "" {
 		raw, ok := operations.Load(watchID)
@@ -204,7 +253,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			Replay   []client.Event  `json:"replay"`
 			Recovery bool            `json:"recovery_required"`
 		}{sub.Snapshot, sub.Replay, sub.RecoveryRequired}
-		if c.WriteJSON(response{Version: Version, ID: "snapshot", Result: init}) != nil {
+		payload := response{Version: Version, ID: "snapshot", Result: init}
+		if !writeWS(c, payload) {
+			_ = writeWS(c, response{Version: Version, ID: "error", Error: &wireError{"snapshot_too_large", "snapshot exceeds WebSocket limit; reconnect with bounded recovery"}})
 			return
 		}
 	}
@@ -221,7 +272,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if c.WriteJSON(response{Version: Version, ID: "event", Result: ev}) != nil {
+			if !writeWS(c, response{Version: Version, ID: "event", Result: ev}) {
+				_ = writeWS(c, response{Version: Version, ID: "recovery_required", Result: map[string]any{"sequence": ev.Sequence, "reason": "event_exceeds_limit"}})
 				return
 			}
 		}
@@ -250,12 +302,12 @@ func (s *Server) streamOperation(c *websocket.Conn, id string, o *operation, r *
 			Cursor uint64      `json:"cursor"`
 			Event  agent.Event `json:"event"`
 		}{base + uint64(start+i) + 1, ev}
-		if c.WriteJSON(response{Version: Version, ID: "operation_event", Result: frame}) != nil {
+		if !writeWS(c, response{Version: Version, ID: "operation_event", Result: frame}) {
 			return
 		}
 	}
 	if done {
-		_ = c.WriteJSON(response{Version: Version, ID: "operation_result", Result: result})
+		_ = writeWS(c, response{Version: Version, ID: "operation_result", Result: result})
 		return
 	}
 	last := uint64(start + len(items))
@@ -279,7 +331,7 @@ func (s *Server) streamOperation(c *websocket.Conn, id string, o *operation, r *
 					Event  agent.Event `json:"event"`
 				}{last, ev}
 				o.mu.Unlock()
-				if c.WriteJSON(response{Version: Version, ID: "operation_event", Result: frame}) != nil {
+				if !writeWS(c, response{Version: Version, ID: "operation_event", Result: frame}) {
 					return
 				}
 				o.mu.Lock()
@@ -288,7 +340,7 @@ func (s *Server) streamOperation(c *websocket.Conn, id string, o *operation, r *
 			result = o.result
 			o.mu.Unlock()
 			if done {
-				_ = c.WriteJSON(response{Version: Version, ID: "operation_result", Result: result})
+				_ = writeWS(c, response{Version: Version, ID: "operation_result", Result: result})
 				return
 			}
 		}
@@ -324,4 +376,15 @@ func (s *Server) ownOperation(id string, turn *client.Turn, comp *client.Compact
 		close(o.done)
 		o.mu.Unlock()
 	}()
+}
+
+// writeWS marshals first so a too-large event is a recoverable condition, not a
+// Gorilla partial write followed by an opaque reconnect loop.
+func writeWS(c *websocket.Conn, v any) bool {
+	b, e := json.Marshal(v)
+	if e != nil || len(b) > MaxWebSocketMessageBytes {
+		return false
+	}
+	_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return c.WriteMessage(websocket.TextMessage, b) == nil
 }

@@ -340,7 +340,7 @@ func (m *Model) openProviderEditor(name string) {
 				delete(providers, name)
 				if m.executionAPI != nil {
 					if err := m.executionAPI.UpdateConfig(context.Background(), m.executionSession, client.ConfigUpdate{Scope: gateway.ConfigProject, Patch: config.ManagedPatch{ProviderChanges: map[string]*config.Provider{name: nil}}}); err != nil {
-						return err
+						return configUpdateError(err)
 					}
 				} else if err := config.SaveProviders(m.workingDir(), providers); err != nil {
 					return err
@@ -389,7 +389,7 @@ func (m *Model) openProviderEditor(name string) {
 		providers[newName] = config.Provider{BaseURL: baseURL, APIKeyEnv: apiKeyEnv}
 		if m.executionAPI != nil {
 			if err := m.executionAPI.UpdateConfig(context.Background(), m.executionSession, client.ConfigUpdate{Scope: gateway.ConfigProject, Patch: config.ManagedPatch{ProviderChanges: providerChanges(name, newName, config.Provider{BaseURL: baseURL, APIKeyEnv: apiKeyEnv})}}); err != nil {
-				return "", err
+				return "", configUpdateError(err)
 			}
 		} else if err := config.SaveProviders(m.workingDir(), providers); err != nil {
 			return "", err
@@ -563,7 +563,7 @@ func (m *Model) openSettingsOverlay() {
 				return "", errors.New("no settings changed")
 			}
 			if err := m.executionAPI.UpdateConfig(context.Background(), m.executionSession, client.ConfigUpdate{Scope: form.Scope, Patch: patch}); err != nil {
-				return "", err
+				return "", configUpdateError(err)
 			}
 		} else if err := config.SaveSettings(m.workingDir(), updated); err != nil {
 			return "", err

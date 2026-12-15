@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -10,7 +11,16 @@ import (
 	"github.com/featheragent/featheragent/internal/permissions"
 )
 
-func (m *Model) refreshClientPermissionMode() {
+// configUpdateError makes an active-turn configuration rejection actionable.
+func configUpdateError(err error) error {
+	if errors.Is(err, gateway.ErrConfigBusy) {
+		return fmt.Errorf("%w; wait for the active turn to finish or cancel it, then try again", err)
+	}
+	return err
+}
+
+func (m *Model) refreshClientPermissionMode() { m.refreshClientConfiguration() }
+func (m *Model) refreshClientConfiguration() {
 	if m.executionAPI == nil || m.executionSession == "" {
 		return
 	}
@@ -18,7 +28,22 @@ func (m *Model) refreshClientPermissionMode() {
 	if err != nil {
 		return
 	}
-	m.clientPermissionMode = cfg.SessionPermission
+	m.clientPermissionMode, m.clientModel, m.clientExecutionMode = cfg.SessionPermission, cfg.SessionModel, "gateway"
+	if usages, err := m.executionAPI.Usage(context.Background(), m.executionSession); err == nil {
+		m.clientUsage = usages
+		total := 0.0
+		known := false
+		for _, u := range usages {
+			if u.CostKnown && u.CostUSD != nil {
+				total += *u.CostUSD
+				known = true
+			}
+		}
+		m.clientUsageCost = "unknown"
+		if known {
+			m.clientUsageCost = fmt.Sprintf("$%.4f", total)
+		}
+	}
 }
 
 func (m *Model) handleClientPermissions(argument string) {
@@ -35,7 +60,7 @@ func (m *Model) handleClientPermissions(argument string) {
 			return
 		}
 		if err := m.executionAPI.UpdateConfig(context.Background(), m.executionSession, client.ConfigUpdate{Scope: gateway.ConfigSession, SessionPermission: &mode}); err != nil {
-			m.overlay = err.Error()
+			m.overlay = configUpdateError(err).Error()
 			return
 		}
 		m.clientPermissionMode = mode

@@ -11,16 +11,20 @@ import (
 )
 
 type clientSubagentsMsg struct {
-	items []client.Subagent
-	err   error
+	session string
+	items   []client.Subagent
+	err     error
 }
-type clientSubagentActionMsg struct{ err error }
+type clientSubagentActionMsg struct {
+	session string
+	err     error
+}
 
 func (m *Model) refreshClientSubagents() tea.Cmd {
 	api, id := m.executionAPI, m.executionSession
 	return func() tea.Msg {
 		x, e := api.ListSubagents(context.Background(), id)
-		return clientSubagentsMsg{items: x, err: e}
+		return clientSubagentsMsg{session: id, items: x, err: e}
 	}
 }
 func (m *Model) attachClientSubagent(id string) tea.Cmd {
@@ -28,9 +32,9 @@ func (m *Model) attachClientSubagent(id string) tea.Cmd {
 	return func() tea.Msg {
 		x, e := api.GetSubagent(context.Background(), sid, id)
 		if e != nil {
-			return clientSubagentsMsg{err: e}
+			return clientSubagentsMsg{session: sid, err: e}
 		}
-		return clientSubagentsMsg{items: []client.Subagent{x}}
+		return clientSubagentsMsg{session: sid, items: []client.Subagent{x}}
 	}
 }
 func (m *Model) renderClientSubagents(items []client.Subagent) {
@@ -84,7 +88,7 @@ func (m *Model) clientSubagentAction(id, action, text string) tea.Cmd {
 		case "cancel":
 			e = api.CancelSubagent(context.Background(), sid, id)
 		}
-		return clientSubagentActionMsg{err: e}
+		return clientSubagentActionMsg{session: sid, err: e}
 	}
 }
 func (m *Model) handleClientSubagentEvent(ev client.Event) {

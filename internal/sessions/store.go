@@ -19,8 +19,11 @@ import (
 	"github.com/featheragent/featheragent/internal/config"
 )
 
+const MaxRecordBytes = 16 << 20
+
 type Metadata struct {
 	ID         string    `json:"id"`
+	Title      string    `json:"title,omitempty"`
 	WorkingDir string    `json:"working_dir"`
 	CreatedAt  time.Time `json:"created_at"`
 }
@@ -158,6 +161,9 @@ func (s *Store) Append(id string, record Record) error {
 	if err != nil {
 		return err
 	}
+	if len(data)+1 > MaxRecordBytes {
+		return fmt.Errorf("session record exceeds %d-byte limit", MaxRecordBytes)
+	}
 	if _, err := file.Write(append(data, '\n')); err != nil {
 		return err
 	}
@@ -176,6 +182,9 @@ func recoverTail(file *os.File) (int64, error) {
 		offset += int64(len(line))
 		complete := len(line) > 0 && line[len(line)-1] == '\n'
 		if complete {
+			if len(line) > MaxRecordBytes {
+				return 0, fmt.Errorf("session record exceeds %d-byte limit", MaxRecordBytes)
+			}
 			var record Record
 			if json.Unmarshal(line[:len(line)-1], &record) != nil || record.Type == "" {
 				return 0, fmt.Errorf("invalid JSONL record at byte %d", lastGood)
@@ -235,6 +244,9 @@ func (s *Store) Load(id string) (Session, error) {
 	r := bufio.NewReader(f)
 	for {
 		line, readErr := r.ReadBytes('\n')
+		if len(line) > MaxRecordBytes {
+			return Session{}, fmt.Errorf("session record exceeds %d-byte limit", MaxRecordBytes)
+		}
 		if len(line) > 0 {
 			var record Record
 			if err := json.Unmarshal(line[:len(line)-1], &record); err != nil || record.Type == "" {

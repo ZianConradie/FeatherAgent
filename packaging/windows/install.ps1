@@ -72,6 +72,15 @@ if (-not $NoPath) {
   }
 }
 Write-Host "FeatherAgent installed to: $InstallDir"
+$webview2Keys = @(
+  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+  'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+  'HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+)
+if (-not ($webview2Keys | Where-Object { Test-Path -LiteralPath $_ })) {
+  Write-Warning 'Microsoft Edge WebView2 Runtime was not detected. The TUI works without it; install WebView2 to use featheragent desktop.'
+}
+Write-Host 'Run featheragent desktop for the graphical interface (requires WebView2).'
 if ($ProvisionDDGS) {
   $provisioner = Join-Path $InstallDir 'integrations\ddgs\setup.ps1'
   if (Test-Path -LiteralPath $provisioner) { & $provisioner }

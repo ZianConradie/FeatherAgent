@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,31 @@ import (
 
 	"github.com/featheragent/featheragent/internal/agent"
 )
+
+func TestLoadPageOverFiftyThousandRecordsBounded(t *testing.T) {
+	root, work := t.TempDir(), t.TempDir()
+	store := NewStore(root)
+	meta, err := store.Create(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const total = 50050
+	f, err := os.Create(filepath.Join(root, meta.ID, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < total; i++ {
+		fmt.Fprintf(f, `{"id":"r-%d","type":"user_message","content":"message-%d"}`+"\n", i, i)
+	}
+	f.Close()
+	page, err := store.LoadPage(meta.ID, 50000, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != total || len(page.Records) != 50 || page.Records[0].Content != "message-50000" || page.HasMore {
+		t.Fatalf("page total=%d count=%d first=%q more=%v", page.Total, len(page.Records), page.Records[0].Content, page.HasMore)
+	}
+}
 
 func TestCreateListAppendLoadAndRecoverTrailingRecord(t *testing.T) {
 	root, workDir := t.TempDir(), t.TempDir()

@@ -300,13 +300,13 @@ func (m *Model) handleSkills(argument string) tea.Cmd {
 			api, id := m.executionAPI, m.executionSession
 			return func() tea.Msg {
 				content, err := api.ReadSkill(context.Background(), id, argument, "SKILL.md")
-				return clientSkillMsg{skills: []client.SkillContent{content}, err: err}
+				return clientSkillMsg{session: id, skills: []client.SkillContent{content}, err: err}
 			}
 		}
 		api, id := m.executionAPI, m.executionSession
 		return func() tea.Msg {
 			items, err := api.ListSkills(context.Background(), id)
-			return clientSkillMsg{list: items, err: err}
+			return clientSkillMsg{session: id, list: items, err: err}
 		}
 	}
 	if m.skills == nil {
@@ -346,7 +346,7 @@ func (m *Model) invokeSkill(name, argument string) tea.Cmd {
 		api, id := m.executionAPI, m.executionSession
 		return func() tea.Msg {
 			turn, err := api.InvokeSkill(context.Background(), id, name, argument)
-			return clientSkillInvokeMsg{name: name, turn: turn, err: err}
+			return clientSkillInvokeMsg{session: id, name: name, turn: turn, err: err}
 		}
 	}
 	if m.skills == nil {

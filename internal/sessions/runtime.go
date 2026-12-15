@@ -125,6 +125,11 @@ func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-
 				r.finish(out, results, "", fmt.Errorf("persist user message: %w", err))
 				return
 			}
+			if r.metadataTitle() == "" {
+				if title := PromptTitle(input); title != "" && r.Store.SetTitle(r.Session.ID, title) == nil {
+					r.setTitle(title)
+				}
+			}
 		}
 		runCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -201,15 +206,38 @@ func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-
 }
 
 // AskSideQuestion runs a tool-free request over a copied conversation snapshot.
+func (r *Runtime) metadataTitle() string {
+	r.historyMu.RLock()
+	defer r.historyMu.RUnlock()
+	return r.Session.Title
+}
+func (r *Runtime) setTitle(title string) {
+	r.historyMu.Lock()
+	r.Session.Title = title
+	r.historyMu.Unlock()
+}
+func (r *Runtime) MetadataSnapshot() Metadata {
+	r.historyMu.RLock()
+	defer r.historyMu.RUnlock()
+	return r.Session
+}
 func (r *Runtime) AgentHistorySnapshot() []agent.Message {
 	r.historyMu.RLock()
 	defer r.historyMu.RUnlock()
 	return cloneMessages(r.Agent.History)
 }
+func (r *Runtime) UpdateAgentHistory(messages []agent.Message) { r.updateAgentHistory(messages) }
 func (r *Runtime) updateAgentHistory(messages []agent.Message) {
 	r.historyMu.Lock()
 	r.Agent.History = cloneMessages(messages)
 	r.historyMu.Unlock()
+}
+func (r *Runtime) AgentRuntimeSnapshot() agent.Runtime {
+	r.historyMu.RLock()
+	defer r.historyMu.RUnlock()
+	copy := r.Agent
+	copy.History = cloneMessages(r.Agent.History)
+	return copy
 }
 func (r *Runtime) agentRuntimeSnapshot() agent.Runtime {
 	r.historyMu.RLock()

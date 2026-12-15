@@ -5,18 +5,22 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/fa-package-independent.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 (cd "$(dirname "$archive")" && sha256sum -c "$(basename "$archive").sha256")
 tar -tzf "$archive" > "$work/list"
-! grep -Eiq 'credentials|/\.git/|/\.venv/' "$work/list"
+! grep -Eiq 'credentials|/\.git/|/\.venv/|rssmeasure' "$work/list"
 tar -xzf "$archive" -C "$work"
 pkg="$work/featheragent"
 file "$pkg/bin/featheragent" | grep -q 'x86-64'
 file "$pkg/bin/feather-rtk" | grep -q 'x86-64'
 test -f "$pkg/share/ddgs/ddgs_bridge.py" -a -f "$pkg/LICENSE-rtk" -a -f "$pkg/FeatherAgent-SKILL.md"
+test -f "$pkg/README.md" -a -f "$pkg/SERVICE.md" -a -f "$pkg/PROTOCOL.md" -a -f "$pkg/RELEASE_NOTES_v0.5.0.md"
+test ! -e "$pkg/bin/rssmeasure"
 user="$work/user data"; mkdir -p "$user"
 export FEATHERAGENT_PREFIX="$work/install path"
 export FEATHERAGENT_CONFIG_HOME="$user"
 cd "$work"
 bash "$pkg/install.sh"
 "$FEATHERAGENT_PREFIX/bin/featheragent" -h
+test "$("$FEATHERAGENT_PREFIX/bin/featheragent" --version)" = "v0.5.0"
+! ldd "$FEATHERAGENT_PREFIX/lib/featheragent/bin/featheragent" | grep -q 'not found'
 # Run a real RTK compression invocation independent of the source checkout.
 printf 'package smoke line\n%.0s' {1..100} | "$FEATHERAGENT_PREFIX/lib/featheragent/bin/feather-rtk" pipe -f go-test > "$work/rtk-output"
 test -s "$work/rtk-output"

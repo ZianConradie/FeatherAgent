@@ -76,6 +76,7 @@ type entry struct {
 	closed                     bool
 	closeErr                   error
 	closeDone                  chan struct{}
+	sessionMu                  sync.RWMutex
 }
 type turn struct {
 	id         string
@@ -84,10 +85,11 @@ type turn struct {
 	done       chan struct{}
 }
 type subscriber struct {
-	id     uint64
-	ch     chan Event
-	done   chan struct{}
-	closed bool
+	presentation bool
+	id           uint64
+	ch           chan Event
+	done         chan struct{}
+	closed       bool
 }
 type Handle struct {
 	Events <-chan agent.Event
@@ -330,11 +332,11 @@ func (g *Gateway) finishTurn(e *entry, t *turn, result agent.Result) {
 		return
 	}
 	if result.Err != nil || e.closing || e.closed || e.permissionsRestartRequired {
-		if !e.queuePaused {
+		e.active = nil
+		if result.Err != nil && !e.closing && !e.closed && !e.permissionsRestartRequired && !e.queuePaused {
 			e.queuePaused = true
 			g.publishQueueLocked(e, "paused", "", "")
 		}
-		e.active = nil
 		return
 	}
 	snapshot := e.queue.Snapshot()
@@ -834,6 +836,14 @@ func (g *Gateway) PendingMessages(id string) ([]PendingMessage, error) {
 // after is zero a snapshot is returned. If the cursor predates the ring, a
 // current snapshot is returned with RecoveryRequired set.
 func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
+	return g.subscribe(id, after, false)
+}
+
+func (g *Gateway) SubscribePresentation(id string, after uint64) (*Subscription, error) {
+	return g.subscribe(id, after, true)
+}
+
+func (g *Gateway) subscribe(id string, after uint64, presentation bool) (*Subscription, error) {
 	g.mu.Lock()
 	e := g.sessions[id]
 	closed := g.closed
@@ -859,7 +869,17 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 		sideHistory[i].Question = redactText(sideHistory[i].Question, rd)
 		sideHistory[i].Answer = redactText(sideHistory[i].Answer, rd)
 	}
-	snapshot := Snapshot{Session: e.session.Session, Messages: redactMessages(e.state, rd), Sequence: e.sequence, Queue: queueState, SideQuestions: sideHistory, ContextUsage: contextUsage(e.session, e.state), ExecutionState: ExecutionIdle}
+	history := e.session.AgentHistorySnapshot()
+	sessionMeta := e.session.MetadataSnapshot()
+	runtimeSnapshot := e.session.AgentRuntimeSnapshot()
+	contextWindow := runtimeSnapshot.ContextWindow
+	ctxUsage := contextUsage(&sessions.Runtime{Agent: runtimeSnapshot}, history)
+	ctxUsage.WindowTokens = contextWindow
+	visibleHistory := history
+	if presentation {
+		visibleHistory = presentationMessages(history)
+	}
+	snapshot := Snapshot{Session: sessionMeta, Messages: redactMessages(visibleHistory, rd), Sequence: e.sequence, Queue: queueState, SideQuestions: sideHistory, ContextUsage: ctxUsage, ExecutionState: ExecutionIdle}
 	if e.active != nil {
 		snapshot.ActiveTurnID = e.active.id
 		snapshot.ExecutionState = ExecutionRunning
@@ -868,6 +888,10 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 		}
 	}
 	snapshot.Configuration, _ = snapshotConfigLocked(e)
+	snapshot.Queue = e.queueStateLocked()
+	for i := range snapshot.Queue.Messages {
+		snapshot.Queue.Messages[i].Text = redactText(snapshot.Queue.Messages[i].Text, rd)
+	}
 	if tool, ok := e.session.Agent.Registry.Get("todo"); ok {
 		if todo, ok := tool.(*tools.TodoTool); ok {
 			state := todo.Snapshot()
@@ -917,11 +941,14 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 	recovery := false
 	var replay []Event
 	if after > 0 {
-		if len(events) > 0 && after < events[0].Sequence-1 {
+		if e.replay.missed(after, e.sequence) {
 			recovery = true
 		} else {
 			for _, event := range events {
 				if event.Sequence > after {
+					if presentation {
+						event = presentationEvent(event)
+					}
 					replay = append(replay, redactGatewayEvent(event, rd))
 				}
 			}
@@ -931,7 +958,7 @@ func (g *Gateway) Subscribe(id string, after uint64) (*Subscription, error) {
 		replay = nil
 	}
 	e.nextSubscriber++
-	sub := &subscriber{id: e.nextSubscriber, ch: make(chan Event, g.subscriberBuffer), done: make(chan struct{})}
+	sub := &subscriber{presentation: presentation, id: e.nextSubscriber, ch: make(chan Event, g.subscriberBuffer), done: make(chan struct{})}
 	e.subscribers[sub.id] = sub
 	subscription := &Subscription{Snapshot: snapshot, Replay: replay, Events: sub.ch, RecoveryRequired: recovery, done: sub.done}
 	subscription.cancel = func() { g.unsubscribe(e, sub.id) }
@@ -949,10 +976,17 @@ func (g *Gateway) unsubscribe(e *entry, id uint64) {
 }
 func (e *entry) publish(turnID string, event agent.Event, capacity int) {
 	pub := redactEvent(event, e.redact)
+	if event.Type == agent.EventContextSnapshot {
+		e.session.UpdateAgentHistory(event.Messages)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if event.Type == agent.EventContextSnapshot {
 		e.state = append(e.state[:0], event.Messages...)
+		// Publish usage with every round snapshot so clients do not show a stale
+		// context indicator until the turn completes.
+		usage := contextUsage(e.session, event.Messages)
+		pub.ContextUsage = &usage
 	}
 	e.sequence++
 	wrapped := Event{SessionID: e.session.Session.ID, TurnID: turnID, Sequence: e.sequence, Event: pub}
@@ -961,8 +995,12 @@ func (e *entry) publish(turnID string, event agent.Event, capacity int) {
 		if sub.closed {
 			continue
 		}
+		outgoing := wrapped
+		if sub.presentation {
+			outgoing = presentationEvent(wrapped)
+		}
 		select {
-		case sub.ch <- wrapped:
+		case sub.ch <- outgoing:
 		default: // Subscriber fell behind: disconnect it; recover by snapshot/replay.
 			sub.closed = true
 			delete(e.subscribers, sub.id)

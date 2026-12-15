@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -13,6 +14,27 @@ import (
 	"github.com/featheragent/featheragent/internal/sessions"
 )
 
+type sessionHistoryMsg struct {
+	generation uint64
+	entries    []sessionEntry
+}
+type sessionPreviewMsg struct {
+	generation uint64
+	entry      sessionEntry
+}
+type sessionSearchMsg struct {
+	generation uint64
+	query      string
+	matches    []client.SearchMatch
+	err        error
+}
+type sessionSearchAroundMsg struct {
+	generation          uint64
+	sessionID, recordID string
+	matches             []client.SearchMatch
+	err                 error
+}
+
 // sessionEntry is one row in the searchable session browser.
 type sessionEntry struct {
 	ID        string
@@ -20,21 +42,26 @@ type sessionEntry struct {
 	WorkDir   string
 	CreatedAt time.Time
 	Preview   string
-	// Transcript is the complete conversation text used for search. It is
-	// never displayed, so previews stay concise while search covers every
-	// message rather than only the title and latest snippet.
-	Transcript string
+	Match     *client.SearchMatch
 }
 
 // sessionBrowser keeps the full session list, the current search query and a
 // scrolling window. The overlay options mirror the visible rows so selection
 // highlighting reuses the existing overlay renderer.
 type sessionBrowser struct {
-	entries []sessionEntry
-	query   string
-	index   int
-	offset  int
-	notice  string
+	entries           []sessionEntry
+	query             string
+	index             int
+	offset            int
+	notice            string
+	loading           map[string]bool
+	generation        uint64
+	cancel            context.CancelFunc
+	previewCancel     map[string]context.CancelFunc
+	previewGeneration uint64
+	matches           []client.SearchMatch
+	api               client.API
+	store             *sessions.Store
 }
 
 func (b *sessionBrowser) filtered() []sessionEntry {
@@ -42,14 +69,32 @@ func (b *sessionBrowser) filtered() []sessionEntry {
 	if query == "" {
 		return b.entries
 	}
-	matches := make([]sessionEntry, 0, len(b.entries))
-	for _, entry := range b.entries {
-		haystack := strings.ToLower(strings.Join([]string{entry.Title, entry.WorkDir, entry.ID, entry.Preview, entry.Transcript}, " "))
-		if strings.Contains(haystack, query) {
-			matches = append(matches, entry)
+	out := make([]sessionEntry, 0, len(b.matches)+len(b.entries))
+	transcriptSessions := map[string]bool{}
+	for _, match := range b.matches {
+		if match.RecordID == "" || transcriptSessions[match.SessionID] {
+			continue
+		}
+		for _, entry := range b.entries {
+			if entry.ID == match.SessionID {
+				copy := entry
+				x := match
+				copy.Match = &x
+				out = append(out, copy)
+				transcriptSessions[entry.ID] = true
+				break
+			}
 		}
 	}
-	return matches
+	for _, entry := range b.entries {
+		if transcriptSessions[entry.ID] {
+			continue
+		}
+		if strings.Contains(strings.ToLower(strings.Join([]string{entry.Title, entry.WorkDir, entry.ID, entry.Preview}, " ")), query) {
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 
 // previewFor renders a short conversation preview, preferring the latest
@@ -81,35 +126,41 @@ func previewFor(messages []agent.Message) string {
 // openSessionsOverlay builds the searchable session list. Browsing stays
 // available during active work; resumption still goes through the existing
 // session-switch guards.
-func (m *Model) openSessionsOverlay() {
+func (m *Model) openSessionsOverlay() tea.Cmd {
 	if m.browserAPI != nil {
-		entries, err := clientSessionEntries(m.browserAPI)
+		api := m.browserAPI
+		entries, err := clientSessionEntries(api)
 		if err != nil {
 			m.overlay = "Sessions: " + err.Error()
-			return
+			return nil
 		}
 		m.openSessionEntries(entries)
-		return
+		if m.browser == nil {
+			return nil
+		}
+		m.browser.api = api
+		return nil
 	}
 	store := m.sessionStore()
 	if store == nil {
 		m.overlay = "No session store is available"
-		return
+		return nil
 	}
 	metas, err := store.List()
 	if err != nil {
 		m.overlay = "Sessions: " + err.Error()
-		return
+		return nil
 	}
 	entries := make([]sessionEntry, 0, len(metas))
 	for _, meta := range metas {
-		session, loadErr := store.Load(meta.ID)
-		if loadErr != nil {
-			continue
-		}
-		entries = append(entries, sessionEntryFromHistory(meta.ID, meta.WorkingDir, meta.CreatedAt, legacyHistoryRecords(session.Records)))
+		entries = append(entries, sessionEntry{ID: meta.ID, Title: meta.Title, WorkDir: meta.WorkingDir, CreatedAt: meta.CreatedAt})
 	}
 	m.openSessionEntries(entries)
+	if m.browser == nil {
+		return nil
+	}
+	m.browser.store = store
+	return nil
 }
 
 // clientSessionEntries is the presentation adapter from client DTOs to browser
@@ -121,18 +172,74 @@ func clientSessionEntries(api client.API) ([]sessionEntry, error) {
 	}
 	entries := make([]sessionEntry, 0, len(sessions))
 	for _, session := range sessions {
-		history, err := api.History(context.Background(), session.ID)
-		if err != nil {
-			continue
-		}
-		entries = append(entries, sessionEntryFromHistory(session.ID, session.WorkingDir, session.CreatedAt, history))
+		// Listing is metadata-only: history retrieval is intentionally deferred
+		// until a selected session is resumed or a transcript search is requested.
+		entries = append(entries, sessionEntry{ID: session.ID, Title: session.Title, WorkDir: session.WorkingDir, CreatedAt: session.CreatedAt})
 	}
 	return entries, nil
 }
 
-func sessionEntryFromHistory(id, workDir string, created time.Time, history []client.HistoryRecord) sessionEntry {
+var browserGeneration atomic.Uint64
+
+func (m *Model) loadSelectedPreview(id string) tea.Cmd {
+	b := m.browser
+	if b == nil || id == "" {
+		return nil
+	}
+	if b.previewCancel == nil {
+		b.previewCancel = map[string]context.CancelFunc{}
+	}
+	for key, cancel := range b.previewCancel {
+		cancel()
+		delete(b.previewCancel, key)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	b.previewCancel[id] = cancel
+	b.previewGeneration++
+	gen := b.previewGeneration
+	api, store := b.api, b.store
+	var entry sessionEntry
+	found := false
+	for _, e := range b.entries {
+		if e.ID == id {
+			entry = e
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	return func() tea.Msg {
+		var records []client.HistoryRecord
+		var err error
+		if preview, ok := api.(client.TranscriptPreviewAPI); ok {
+			records, err = preview.TranscriptPreview(ctx, id, 24)
+		} else if paged, ok := api.(client.PagedHistoryAPI); ok {
+			first, e := paged.HistoryPage(ctx, id, 0, 1)
+			err = e
+			if e == nil {
+				off := max(0, first.Total-24)
+				page, e := paged.HistoryPage(ctx, id, off, 24)
+				err = e
+				records = page.Records
+			}
+		} else if store != nil {
+			var stored []sessions.Record
+			stored, err = store.Preview(id, 24)
+			records = legacyHistoryRecords(stored)
+		} else {
+			err = fmt.Errorf("bounded preview unavailable")
+		}
+		if err != nil {
+			return sessionPreviewMsg{generation: gen}
+		}
+		return sessionPreviewMsg{generation: gen, entry: sessionEntryFromHistory(entry.ID, entry.Title, entry.WorkDir, entry.CreatedAt, records)}
+	}
+}
+
+func sessionEntryFromHistory(id, title, workDir string, created time.Time, history []client.HistoryRecord) sessionEntry {
 	var messages []agent.Message
-	var transcript strings.Builder
 	for _, record := range history {
 		role := ""
 		switch record.Type {
@@ -145,20 +252,16 @@ func sessionEntryFromHistory(id, workDir string, created time.Time, history []cl
 		}
 		if role != "" && record.Content != "" {
 			messages = append(messages, agent.Message{Role: role, Content: record.Content})
-			fmt.Fprintf(&transcript, "%s: %s\n", role, strings.Join(strings.Fields(record.Content), " "))
 		}
-		for _, call := range record.Calls {
-			fmt.Fprintf(&transcript, "tool call %s %s %s\n", call.Name, call.Arguments, call.ID)
-		}
-		if len(record.ToolResults) > 0 {
-			for _, result := range record.ToolResults {
-				fmt.Fprintf(&transcript, "tool output %s %s %s\n", result.ToolName, result.Output, result.Error)
-			}
-		} else if record.ToolName != "" || record.Output != "" || record.Error != "" {
-			fmt.Fprintf(&transcript, "tool output %s %s %s\n", record.ToolName, record.Output, record.Error)
-		}
+
 	}
-	return sessionEntry{ID: id, Title: strings.Join(strings.Fields(firstUserMessage(messages)), " "), WorkDir: workDir, CreatedAt: created, Preview: previewFor(messages), Transcript: transcript.String()}
+	if strings.TrimSpace(title) == "" || title == id {
+		title = strings.Join(strings.Fields(firstUserMessage(messages)), " ")
+	}
+	if title == "" {
+		title = id
+	}
+	return sessionEntry{ID: id, Title: title, WorkDir: workDir, CreatedAt: created, Preview: previewFor(messages)}
 }
 
 func legacyHistoryRecords(records []sessions.Record) []client.HistoryRecord {
@@ -183,9 +286,10 @@ func legacyHistoryRecords(records []sessions.Record) []client.HistoryRecord {
 func (m *Model) openSessionEntries(entries []sessionEntry) {
 	filtered := entries[:0]
 	for _, entry := range entries {
-		if entry.Title != "" {
-			filtered = append(filtered, entry)
+		if entry.Title == "" {
+			entry.Title = entry.ID
 		}
+		filtered = append(filtered, entry)
 	}
 	entries = filtered
 	if len(entries) == 0 {
@@ -293,7 +397,9 @@ func (m *Model) renderSessionsBrowser() {
 			title = title[:57] + "..."
 		}
 		line := fmt.Sprintf("%s  %s  %s  %s", entry.ID, entry.CreatedAt.In(loc).Format("2006-01-02 15:04:05"), entry.WorkDir, title)
-		if entry.Preview != "" {
+		if entry.Match != nil {
+			line += "  ↳ " + entry.Match.Type + ": " + entry.Match.Snippet
+		} else if entry.Preview != "" {
 			line += "  — " + entry.Preview
 		}
 		if lineWidth > 0 {
@@ -329,6 +435,15 @@ func (m *Model) renderSessionsBrowser() {
 }
 
 func (m *Model) closeSessionsBrowser() {
+	browserGeneration.Add(1)
+	if m.browser != nil {
+		if m.browser.cancel != nil {
+			m.browser.cancel()
+		}
+		for _, cancel := range m.browser.previewCancel {
+			cancel()
+		}
+	}
 	m.browser = nil
 	m.overlay = ""
 	m.overlayOptions = nil
@@ -336,7 +451,124 @@ func (m *Model) closeSessionsBrowser() {
 	m.overlayTitle = ""
 }
 
-// handleSessionsKey searches, scrolls and resumes from the session browser.
+func (m *Model) searchBrowser(query string) tea.Cmd {
+	b := m.browser
+	if b == nil {
+		return nil
+	}
+	if b.cancel != nil {
+		b.cancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	b.cancel = cancel
+	b.notice = "Searching transcript…"
+	gen := browserGeneration.Add(1)
+	b.generation = gen
+	query = strings.TrimSpace(query)
+	api := b.api
+	store := b.store
+	entries := append([]sessionEntry(nil), b.entries...)
+	return func() tea.Msg {
+		var matches []client.SearchMatch
+		var err error
+		if searchable, ok := api.(client.TranscriptSearchAPI); ok {
+			matches, err = searchable.SearchTranscript(ctx, client.SearchOptions{Query: query, Scope: "global", Limit: 20})
+		} else if store != nil {
+			matches, err = store.SearchContext(ctx, sessions.SearchOptions{Query: query, Scope: "global", Limit: 20})
+		}
+		if err == nil {
+			for _, entry := range entries {
+				if strings.Contains(strings.ToLower(strings.Join([]string{entry.ID, entry.Title, entry.WorkDir, entry.Preview}, " ")), strings.ToLower(query)) {
+					present := false
+					for _, match := range matches {
+						if match.SessionID == entry.ID {
+							present = true
+							break
+						}
+					}
+					if present {
+						continue
+					}
+					matches = append(matches, client.SearchMatch{SessionID: entry.ID, Snippet: entry.Preview})
+					if len(matches) >= 20 {
+						break
+					}
+				}
+			}
+		}
+		return sessionSearchMsg{generation: gen, query: query, matches: matches, err: err}
+	}
+}
+
+func (m *Model) navigateSearchMatch(match client.SearchMatch) tea.Cmd {
+	store := m.sessionStore()
+	if m.browser != nil && m.browser.cancel != nil {
+		m.browser.cancel()
+	}
+	m.pendingSearchMatch = &match
+	current := m.executionSession
+	if m.runtime != nil {
+		current = m.runtime.Session.ID
+	}
+	if current != match.SessionID {
+		m.resumeSession(match.SessionID)
+	}
+	api, sessionID := m.executionAPI, match.SessionID
+	if api == nil {
+		api = m.browserAPI
+	}
+	gen := browserGeneration.Add(1)
+	return func() tea.Msg {
+		var items []client.SearchMatch
+		var err error
+		if searchable, ok := api.(client.TranscriptSearchAPI); ok {
+			items, err = searchable.SearchTranscript(context.Background(), client.SearchOptions{Scope: "current", CurrentSession: sessionID, SessionID: sessionID, Around: match.RecordID, Window: 3})
+		} else if store != nil {
+			items, err = store.SearchContext(context.Background(), sessions.SearchOptions{Scope: "current", CurrentSession: sessionID, SessionID: sessionID, Around: match.RecordID, Window: 3})
+		} else {
+			err = fmt.Errorf("bounded transcript navigation unavailable")
+		}
+		return sessionSearchAroundMsg{generation: gen, sessionID: sessionID, recordID: match.RecordID, matches: items, err: err}
+	}
+}
+func (m *Model) jumpToSearchMatch(msg sessionSearchAroundMsg) {
+	if msg.err != nil {
+		m.status = "search navigation: " + msg.err.Error()
+		return
+	}
+	pane := m.panes.Panes[ChatPaneID]
+	if pane == nil {
+		return
+	}
+	target := ""
+	for _, item := range msg.matches {
+		if item.RecordID == msg.recordID {
+			target = item.Snippet
+			break
+		}
+	}
+	if target == "" {
+		m.status = "matching transcript message no longer exists"
+		return
+	}
+	width, height, _ := m.paneMetrics(pane)
+	blockIndex := -1
+	for i, block := range pane.Blocks {
+		if strings.Contains(strings.Join(strings.Fields(block.Content), " "), strings.Join(strings.Fields(target), " ")) {
+			blockIndex = i
+			break
+		}
+	}
+	if blockIndex >= 0 {
+		prior := *pane
+		prior.Blocks = append([]ChatBlock(nil), pane.Blocks[:blockIndex]...)
+		rows := len(paneBodySource(&prior, width))
+		pane.Scroll = clampInt(rows, 0, max(0, len(paneBodySource(pane, width))-height))
+	}
+	m.status = fmt.Sprintf("matching message: %s", target)
+	m.pendingSearchMatch = nil
+}
+
 func (m *Model) handleSessionsKey(msg tea.KeyMsg) tea.Cmd {
 	browser := m.browser
 	if browser == nil {
@@ -344,6 +576,7 @@ func (m *Model) handleSessionsKey(msg tea.KeyMsg) tea.Cmd {
 	}
 	key := msg.String()
 	queryChanged := false
+	selectionChanged := false
 	switch key {
 	case "esc":
 		m.closeSessionsBrowser()
@@ -359,30 +592,47 @@ func (m *Model) handleSessionsKey(msg tea.KeyMsg) tea.Cmd {
 			m.renderSessionsBrowser()
 			return nil
 		}
-		id := filtered[browser.index].ID
+		selected := filtered[browser.index]
+		id := selected.ID
+		match := selected.Match
 		m.closeSessionsBrowser()
+		if match != nil {
+			return m.navigateSearchMatch(*match)
+		}
 		previous := m.attachment
 		m.resumeSession(id)
 		if m.attachment != nil && m.attachment != previous {
 			return m.waitClientEvent()
 		}
 		return nil
+	case "right":
+		filtered := browser.filtered()
+		if len(filtered) > 0 && filtered[browser.index].Match != nil {
+			match := filtered[browser.index].Match
+			browser.notice = fmt.Sprintf("Match: %s · Enter opens this conversation", match.Snippet)
+		}
 	case "up", "shift+tab":
+		selectionChanged = true
 		browser.index--
 		browser.notice = ""
 	case "down", "tab":
+		selectionChanged = true
 		browser.index++
 		browser.notice = ""
 	case "pgup":
+		selectionChanged = true
 		browser.index -= m.sessionVisibleRows()
 		browser.notice = ""
 	case "pgdown":
+		selectionChanged = true
 		browser.index += m.sessionVisibleRows()
 		browser.notice = ""
 	case "home":
+		selectionChanged = true
 		browser.index = 0
 		browser.notice = ""
 	case "end":
+		selectionChanged = true
 		browser.index = len(browser.filtered()) - 1
 		browser.notice = ""
 	case "backspace", "ctrl+h":
@@ -400,7 +650,22 @@ func (m *Model) handleSessionsKey(msg tea.KeyMsg) tea.Cmd {
 	if queryChanged {
 		browser.index, browser.offset = 0, 0
 		browser.notice = ""
+		m.renderSessionsBrowser()
+		if strings.TrimSpace(browser.query) != "" {
+			return m.searchBrowser(browser.query)
+		}
+		if browser.cancel != nil {
+			browser.cancel()
+			browser.cancel = nil
+		}
+		browser.matches = nil
 	}
 	m.renderSessionsBrowser()
+	if selectionChanged {
+		filtered := browser.filtered()
+		if len(filtered) > 0 && filtered[browser.index].Preview == "" && filtered[browser.index].Match == nil {
+			return m.loadSelectedPreview(filtered[browser.index].ID)
+		}
+	}
 	return nil
 }

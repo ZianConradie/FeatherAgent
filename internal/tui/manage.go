@@ -9,6 +9,7 @@ import (
 
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/subagents"
@@ -234,6 +235,16 @@ func (m *Model) openModelOverlay() {
 // manager too, so a late lifecycle event or the periodic sync cannot recreate
 // their panes in the new session.
 func (m *Model) clearPreviousSessionState() {
+	m.clientContext = gateway.ContextUsage{}
+	m.contextTokensValid = false
+	m.clientUsage = nil
+	m.clientUsageCost = "unknown"
+	m.clientQueue = nil
+	m.clientQueuePaused = false
+	m.pendingClientInteraction = nil
+	m.clientSideQuestionsMu.Lock()
+	m.clientSideQuestions = nil
+	m.clientSideQuestionsMu.Unlock()
 	for id, stream := range m.nestedEvents {
 		if stream == nil || m.subagents == nil {
 			continue

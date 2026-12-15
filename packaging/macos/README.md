@@ -2,10 +2,12 @@
 
 `build.sh [output-dir]` must be run on a native macOS host; it creates a separate
 `featheragent-darwin-amd64.zip` or `featheragent-darwin-arm64.zip`, with checksum.
-The package contains precompiled app/RTK executables, bundled skills (embedded in
-the app), DDGS bridge/provisioning files, and license notices. Runtime installation
-requires no Go, Rust, Homebrew, or Xcode tools. DDGS itself is optional and can be
-provisioned separately with Python 3.10+.
+The package contains precompiled app/RTK executables, the embedded graphical
+desktop client, bundled skills, DDGS bridge/provisioning files, documentation and
+license notices. Runtime installation requires no Go, Rust, Homebrew, or Xcode
+tools. `featheragent desktop` uses the system WKWebView and needs a logged-in
+graphical session; `featheragent` runs the terminal interface. DDGS itself is
+optional and can be provisioned separately with Python 3.10+.
 
 The install script targets `~/.local` by default, or `FEATHERAGENT_PREFIX`; paths
 with spaces are supported. It never edits shell startup files or replaces PATH; it

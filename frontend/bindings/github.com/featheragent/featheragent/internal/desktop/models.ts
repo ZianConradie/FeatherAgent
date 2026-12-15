@@ -15,6 +15,7 @@ export class ViewState {
     "sessions": client$0.Session[];
     "snapshot": client$0.Snapshot;
     "history": client$0.HistoryRecord[];
+    "history_page": client$0.HistoryPage;
     "interactions": client$0.Interaction[];
     "error"?: string;
 
@@ -35,6 +36,7 @@ export class ViewState {
         if (!("history" in $$source)) {
             this["history"] = [];
         }
+        if (!("history_page" in $$source)) this["history_page"] = new client$0.HistoryPage();
         if (!("interactions" in $$source)) {
             this["interactions"] = [];
         }
@@ -64,6 +66,7 @@ export class ViewState {
         if ("history" in $$parsedSource) {
             $$parsedSource["history"] = $$createField4_0($$parsedSource["history"]);
         }
+        if ("history_page" in $$parsedSource) $$parsedSource["history_page"] = client$0.HistoryPage.createFrom($$parsedSource["history_page"]);
         if ("interactions" in $$parsedSource) {
             $$parsedSource["interactions"] = $$createField5_0($$parsedSource["interactions"]);
         }

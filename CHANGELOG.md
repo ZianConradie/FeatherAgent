@@ -2,6 +2,29 @@
 
 All notable changes for FeatherAgent are documented here.
 
+## v0.5.0 — The Graphical Interface and Gateway Release
+
+See `RELEASE_NOTES_v0.5.0.md` for upgrade notes, compatibility details and known limitations.
+
+### Added
+- Native graphical desktop client (`featheragent desktop`) using Wails v3, Svelte/TypeScript and xterm.js, connected to the local gateway with tiled panes, session sidebar/search, settings editor, usage panel, permission/clarification dialogs and personal terminals.
+- Local authenticated gateway architecture supporting both GUI and live TUI clients: versioned loopback HTTP/WebSocket transport (`v1`), bearer authentication, compatibility handshake, managed gateway lifecycle (`featheragent gateway start|stop|restart|status`), bounded replay/subscriptions, bounded history paging and automatic reconnection.
+- Structured GUI Todo pane with status indicators and progress counters; GUI `/copy` with explicit clipboard failure reporting; GUI `/clear`, `/new`, `/model`, `/permissions`, `/settings` and `/usage` parity within the desktop-supported command subset.
+- Bounded history paging/search navigation, presentation subscriptions, session-switch/generation guards, context-usage refresh across model rounds, config-busy guidance, cancellation retry for stalled turns and demo/mock mode reporting fixes.
+- Gateway/client/transport/desktop/deployment regression coverage, frontend workspace/App tests, Wails binding identifier integrity test and native packaging compatibility checks.
+- Release documentation for graphical installation, gateway lifecycle/configuration/troubleshooting, command differences, history/replay limits and platform compatibility.
+
+### Changed
+- Application version is v0.5.0; frontend package metadata aligned to 0.5.0.
+- GUI pane management enforces the eight-visible-pane default, never evicts running/protected panes, queues new work at capacity, replaces eligible completed panes immediately when space is needed, starts retention at completion, clears previous ordinary completed tool panes on new prompts and preserves protected panes on `/clear`.
+- Removed the obsolete `cmd/rssmeasure` development measurement command from the source tree/production packaging while retaining benchmark documentation and tests.
+- Linux packaging/install scripts check GTK4/WebKitGTK 6 graphical runtime dependencies and build prerequisites; distribution payload includes updated documentation.
+
+### Platform support
+- Linux AMD64 — supported; graphical runtime requires GTK4/WebKitGTK 6 libraries and a display session.
+- Windows AMD64 — beta; graphical runtime requires WebView2 (typically present on current Windows).
+- macOS AMD64 and ARM64 — experimental; no manual macOS qualification.
+
 ## v0.4.0 — The Orchestration Update
 
 Release candidate: prerelease; see `RELEASE_NOTES_v0.4.0.md`.

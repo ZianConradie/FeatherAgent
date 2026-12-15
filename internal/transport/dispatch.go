@@ -11,19 +11,28 @@ import (
 )
 
 type arguments struct {
-	Session     string              `json:"session"`
-	Dir         string              `json:"dir,omitempty"`
-	Input       string              `json:"input,omitempty"`
-	After       uint64              `json:"after,omitempty"`
-	Turn        string              `json:"turn,omitempty"`
-	Interaction string              `json:"interaction,omitempty"`
-	Answers     []string            `json:"answers,omitempty"`
-	Scope       gateway.ConfigScope `json:"scope,omitempty"`
-	Update      client.ConfigUpdate `json:"update,omitempty"`
-	Name        string              `json:"name,omitempty"`
-	File        string              `json:"file,omitempty"`
-	Worker      string              `json:"worker,omitempty"`
-	Enabled     bool                `json:"enabled,omitempty"`
+	Session        string              `json:"session"`
+	Dir            string              `json:"dir,omitempty"`
+	Input          string              `json:"input,omitempty"`
+	Title          string              `json:"title,omitempty"`
+	After          uint64              `json:"after,omitempty"`
+	Offset         int                 `json:"offset,omitempty"`
+	Limit          int                 `json:"limit,omitempty"`
+	Turn           string              `json:"turn,omitempty"`
+	Interaction    string              `json:"interaction,omitempty"`
+	Answers        []string            `json:"answers,omitempty"`
+	Scope          gateway.ConfigScope `json:"scope,omitempty"`
+	Update         client.ConfigUpdate `json:"update,omitempty"`
+	Name           string              `json:"name,omitempty"`
+	File           string              `json:"file,omitempty"`
+	Worker         string              `json:"worker,omitempty"`
+	Enabled        bool                `json:"enabled,omitempty"`
+	SearchScope    string              `json:"search_scope,omitempty"`
+	CurrentSession string              `json:"current_session,omitempty"`
+	ProjectDir     string              `json:"project_dir,omitempty"`
+	SessionID      string              `json:"session_id,omitempty"`
+	Around         string              `json:"around,omitempty"`
+	Window         int                 `json:"window,omitempty"`
 }
 
 func (s *Server) dispatch(r *http.Request, q envelope) (any, error) {
@@ -52,6 +61,8 @@ func (s *Server) dispatch(r *http.Request, q envelope) (any, error) {
 		return s.API.Resume(c, a.Session)
 	case "list":
 		return s.API.List(c)
+	case "rename":
+		return nil, s.API.Rename(c, a.Session, a.Title)
 	case "close":
 		return nil, s.API.Close(c, a.Session)
 	case "start":
@@ -82,6 +93,32 @@ func (s *Server) dispatch(r *http.Request, q envelope) (any, error) {
 		return nil, s.API.RespondInteraction(c, a.Session, a.Turn, a.Interaction, a.Answers)
 	case "history":
 		return s.API.History(c, a.Session)
+	case "search_transcript":
+		searchable, ok := s.API.(client.TranscriptSearchAPI)
+		if !ok {
+			return nil, errors.New("transcript search unavailable")
+		}
+		return searchable.SearchTranscript(c, client.SearchOptions{Query: a.Input, Scope: a.SearchScope, CurrentSession: a.CurrentSession, ProjectDir: a.ProjectDir, SessionID: a.SessionID, Around: a.Around, Window: a.Window, Limit: a.Limit})
+	case "transcript_preview":
+		preview, ok := s.API.(client.TranscriptPreviewAPI)
+		if !ok {
+			return nil, errors.New("transcript preview unavailable")
+		}
+		return preview.TranscriptPreview(c, a.Session, a.Limit)
+	case "history_chunk":
+		return s.historyChunk(c, a)
+	case "history_page_before":
+		paged, ok := s.API.(client.BackwardHistoryAPI)
+		if !ok {
+			return nil, errors.New("backward history unavailable")
+		}
+		return paged.HistoryPageBefore(c, a.Session, a.Offset, a.Limit)
+	case "history_page":
+		paged, ok := s.API.(client.PagedHistoryAPI)
+		if !ok {
+			return nil, errors.New("paged history unavailable")
+		}
+		return paged.HistoryPage(c, a.Session, a.Offset, a.Limit)
 	case "config":
 		return s.API.Config(c, a.Session, a.Scope)
 	case "update_config":

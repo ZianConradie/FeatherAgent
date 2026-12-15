@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/json"
 	"fmt"
 	"sync/atomic"
 
@@ -136,30 +137,54 @@ var turnCounter atomic.Uint64
 
 func newTurnID() string { return fmt.Sprintf("t-%d", turnCounter.Add(1)) }
 
+const replayByteBudget = 16 << 20
+
+type replayEntry struct {
+	event Event
+	size  int
+}
+
 type eventRing struct {
-	items []Event
-	next  int
-	full  bool
+	items []replayEntry
+	bytes int
 }
 
 func (r *eventRing) add(e Event, capacity int) {
 	if capacity <= 0 {
+		*r = eventRing{}
 		return
 	}
-	if len(r.items) < capacity {
-		r.items = append(r.items, e)
+
+	data, err := json.Marshal(e)
+	size := len(data) + 512
+	if err != nil || size > replayByteBudget {
+		*r = eventRing{}
 		return
 	}
-	r.items[r.next] = e
-	r.next = (r.next + 1) % capacity
-	r.full = true
+
+	for len(r.items) > 0 &&
+		(len(r.items) >= capacity || r.bytes+size > replayByteBudget) {
+		r.bytes -= r.items[0].size
+		r.items[0] = replayEntry{}
+		r.items = r.items[1:]
+	}
+
+	r.items = append(r.items, replayEntry{event: e, size: size})
+	r.bytes += size
 }
-func (r *eventRing) all() []Event {
-	if !r.full {
-		return append([]Event(nil), r.items...)
+
+func (r *eventRing) missed(after, latest uint64) bool {
+	if after >= latest {
+		return false
 	}
+	return len(r.items) == 0 ||
+		after < r.items[0].event.Sequence-1
+}
+
+func (r *eventRing) all() []Event {
 	out := make([]Event, 0, len(r.items))
-	out = append(out, r.items[r.next:]...)
-	out = append(out, r.items[:r.next]...)
+	for _, item := range r.items {
+		out = append(out, item.event)
+	}
 	return out
 }

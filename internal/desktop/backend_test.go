@@ -573,3 +573,36 @@ func (a approvalTool) Execute(context.Context, json.RawMessage) (string, error) 
 	*a.order = append(*a.order, "executed")
 	return "ok", nil
 }
+
+func TestOpenPreviouslyUnloadedSessionOverNetwork(t *testing.T) {
+	root := t.TempDir()
+	store := sessions.NewStore(filepath.Join(root, "sessions"))
+	meta, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Append(meta.ID, sessions.Record{Type: "user_message", Content: "persisted prompt"}); err != nil {
+		t.Fatal(err)
+	}
+	g, err := gateway.New(gateway.Options{Store: store, UsageStore: usage.NewStore(filepath.Join(root, "usage"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Shutdown()
+	token := strings.Repeat("z", 64)
+	srv, err := transport.NewServer(client.NewGatewayAdapter(g, store), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(srv.Handler())
+	defer hs.Close()
+	b := NewBackendWithAPI(transport.NewNetworkClient(hs.URL, token))
+	defer b.Close()
+	state, err := b.OpenSession(meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Session.ID != meta.ID || len(state.History) == 0 || state.Snapshot.Session.ID != meta.ID {
+		t.Fatalf("unloaded persisted session did not recover: %#v", state)
+	}
+}

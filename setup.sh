@@ -36,7 +36,33 @@ if ! command -v go >/dev/null 2>&1; then
   echo "[setup] Go toolchain not found. Install go (for example: sudo pacman -S go) and rerun." >&2
   exit 1
 fi
-echo "[setup] building featheragent"
+
+# ----------------------------------------------- Graphical application build
+# The desktop client is compiled into featheragent (Wails/GTK4/WebKitGTK 6).
+if [ "$(uname -s)" = "Linux" ]; then
+  gui_missing=()
+  if ! command -v pkg-config >/dev/null 2>&1; then
+    gui_missing+=(pkg-config)
+  else
+    for module in gtk4 webkitgtk-6.0; do
+      pkg-config --exists "$module" || gui_missing+=("$module")
+    done
+  fi
+  if [ "${#gui_missing[@]}" -gt 0 ]; then
+    echo "[setup] Graphical build dependencies missing: ${gui_missing[*]}" >&2
+    echo "[setup] Install a C compiler and GUI development packages (Arch: sudo pacman -S --needed base-devel pkgconf gtk4 webkitgtk-6.0) and rerun." >&2
+    exit 1
+  fi
+fi
+
+if command -v npm >/dev/null 2>&1 && [ -d "$here/frontend/node_modules" ]; then
+  echo "[setup] building embedded desktop frontend assets"
+  (cd "$here/frontend" && npm run build)
+else
+  echo "[setup] using checked-in embedded desktop assets (run 'cd frontend && npm ci && npm run build' to refresh)"
+fi
+
+echo "[setup] building featheragent and graphical desktop client"
 (cd "$here" && go build -trimpath -ldflags="-s -w" -o "$here/bin/featheragent" ./cmd/featheragent)
 
 # ------------------------------------------------------------ RTK companion

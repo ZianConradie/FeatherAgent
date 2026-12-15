@@ -50,7 +50,7 @@ func (m *Model) openClientModelOverlay() {
 		profile := cfg.Subagents[cfg.Models[role]]
 		model, effort := profile.Model, profile.Effort
 		if err := api.UpdateConfig(context.Background(), id, client.ConfigUpdate{Scope: gateway.ConfigSession, SessionModel: &model, SessionEffort: &effort}); err != nil {
-			m.status = "model selection failed: " + err.Error()
+			m.status = "model selection failed: " + configUpdateError(err).Error()
 			return
 		}
 		m.status = "model: " + model + " · effort " + effort

@@ -24,6 +24,19 @@ import (
 	"time"
 
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/transport"
+)
+
+var (
+	// ErrGatewayNotRunning means there is no live gateway to connect to, so a
+	// client may start one.
+	ErrGatewayNotRunning = errors.New("local gateway is not running")
+	// ErrGatewayIncompatible means a live gateway answered with a different
+	// protocol or compatibility level. It must not be replaced automatically.
+	ErrGatewayIncompatible = errors.New("running gateway is incompatible with this client")
+	// ErrGatewayUnavailable means a live gateway process exists but could not
+	// complete the compatibility handshake. It may still be doing useful work.
+	ErrGatewayUnavailable = errors.New("running gateway is unavailable")
 )
 
 type Info struct {
@@ -99,24 +112,46 @@ func (m *Manager) httpClient() *http.Client {
 	return &http.Client{Timeout: 1200 * time.Millisecond}
 }
 func (m *Manager) probe(i Info) error {
-	req, e := http.NewRequest(http.MethodGet, i.URL+"/v1/events?version=v1&session=invalid", nil)
+	req, e := http.NewRequest(http.MethodGet, i.URL+"/v1/hello?version="+url.QueryEscape(transport.Version), nil)
 	if e != nil {
 		return e
 	}
 	req.Header.Set("Authorization", "Bearer "+i.Token)
 	resp, e := m.httpClient().Do(req)
 	if e != nil {
-		return e
+		return fmt.Errorf("%w: %v", ErrGatewayUnavailable, e)
 	}
-	resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		return errors.New("gateway authentication rejected; use gateway restart")
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized:
+		return fmt.Errorf("%w: authentication was rejected; the credential file may belong to a different gateway", ErrGatewayUnavailable)
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: the running gateway does not expose the compatibility handshake and is likely an older build", ErrGatewayIncompatible)
+	case http.StatusUpgradeRequired:
+		return fmt.Errorf("%w: it speaks a different protocol version", ErrGatewayIncompatible)
+	default:
+		return fmt.Errorf("%w: compatibility probe returned HTTP %d", ErrGatewayUnavailable, resp.StatusCode)
 	}
-	if resp.StatusCode == http.StatusUpgradeRequired {
-		return errors.New("gateway protocol incompatible")
+	var v struct {
+		Version string          `json:"version"`
+		Result  transport.Hello `json:"result"`
+		Error   *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
 	}
-	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusSwitchingProtocols {
-		return fmt.Errorf("gateway probe returned HTTP %d", resp.StatusCode)
+	if e = json.NewDecoder(resp.Body).Decode(&v); e != nil {
+		return fmt.Errorf("%w: compatibility response was not valid JSON", ErrGatewayIncompatible)
+	}
+	if v.Error != nil {
+		return fmt.Errorf("%w: %s", ErrGatewayIncompatible, v.Error.Message)
+	}
+	if v.Version != transport.Version || v.Result.Protocol != transport.Version {
+		return fmt.Errorf("%w: gateway protocol is %q, client protocol is %q", ErrGatewayIncompatible, v.Result.Protocol, transport.Version)
+	}
+	if v.Result.Compatibility != transport.Compatibility {
+		return fmt.Errorf("%w: gateway compatibility level is %d, client expects %d", ErrGatewayIncompatible, v.Result.Compatibility, transport.Compatibility)
 	}
 	return nil
 }
@@ -134,7 +169,7 @@ func (m *Manager) Status() (Status, error) {
 		return Status{}, nil
 	}
 	if e = m.probe(i); e != nil {
-		return Status{}, nil
+		return Status{Running: true, URL: i.URL, Started: i.Started, PID: i.PID}, e
 	}
 	return Status{Running: true, URL: i.URL, Started: i.Started, PID: i.PID}, nil
 }
@@ -153,10 +188,18 @@ func (m *Manager) Start(ctx context.Context) (Info, error) {
 	}
 	defer unlock()
 	if i, e := m.load(); e == nil {
-		if m.probe(i) == nil {
-			return i, nil
+		if processMatches(i) {
+			if e := m.probe(i); e == nil {
+				return i, nil
+			} else {
+				return Info{}, fmt.Errorf("refusing to replace a live gateway: %w", e)
+			}
 		}
-		_ = m.cleanStale(i)
+		p, _, _ := m.paths()
+		_ = os.Remove(p)
+	} else if !errors.Is(e, os.ErrNotExist) {
+		p, _, _ := m.paths()
+		return Info{}, fmt.Errorf("gateway connection metadata is invalid; inspect %s and remove it only when no gateway is running: %w", p, e)
 	}
 	exe := m.Executable
 	if exe == "" {
@@ -238,14 +281,6 @@ func (m *Manager) write(i Info) error {
 	}
 	return os.Rename(tmp, p)
 }
-func (m *Manager) cleanStale(i Info) error {
-	if processMatches(i) {
-		_ = killProcess(i.PID)
-	}
-	p, _, _ := m.paths()
-	_ = os.Remove(p)
-	return nil
-}
 func (m *Manager) Stop(ctx context.Context) error {
 	m.lock.Lock()
 	defer m.lock.Unlock()
@@ -289,10 +324,22 @@ func (m *Manager) Restart(ctx context.Context) (Info, error) {
 func (m *Manager) Connection() (Info, error) {
 	i, e := m.load()
 	if e != nil {
-		return Info{}, errors.New("gateway is not configured; start the local gateway")
+		if errors.Is(e, os.ErrNotExist) {
+			return Info{}, fmt.Errorf("%w: start it with `featheragent gateway start`", ErrGatewayNotRunning)
+		}
+		p, _, _ := m.paths()
+		return Info{}, fmt.Errorf("%w: connection metadata at %s is invalid; remove it only when no gateway is running: %v", ErrGatewayUnavailable, p, e)
+	}
+	if !processMatches(i) {
+		p, _, _ := m.paths()
+		_ = os.Remove(p)
+		return Info{}, fmt.Errorf("%w: start it with `featheragent gateway start`", ErrGatewayNotRunning)
 	}
 	if e = m.probe(i); e != nil {
-		return Info{}, errors.New("gateway connection is stale; restart the local gateway")
+		if errors.Is(e, ErrGatewayIncompatible) {
+			return Info{}, fmt.Errorf("%w; it was left running. When it has no active work, run `featheragent gateway stop` and start this build again", e)
+		}
+		return Info{}, fmt.Errorf("%w; it was left running because it may still have active work", e)
 	}
 	return i, nil
 }

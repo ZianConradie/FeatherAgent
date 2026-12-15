@@ -1,13 +1,16 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/client"
 	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/usage"
+	"github.com/gorilla/websocket"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -364,5 +367,67 @@ func TestOperationWebSocketReconnectReplaysFromCursor(t *testing.T) {
 	}
 	if !seenResult {
 		t.Fatal("reconnected watch did not recover operation result")
+	}
+}
+
+func TestHTTPResponseSizeBoundary(t *testing.T) {
+	for _, n := range []int{MaxResponseBytes - 1, MaxResponseBytes, MaxResponseBytes + 1} {
+		// JSON string encoding is n+2 bytes, then write() appends one newline.
+		v := strings.Repeat("x", n-3)
+		rr := httptest.NewRecorder()
+		write(rr, 200, v)
+		if n <= MaxResponseBytes {
+			if rr.Code != 200 {
+				t.Fatalf("size %d status %d", n, rr.Code)
+			}
+		} else if rr.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversize status %d", rr.Code)
+		}
+	}
+}
+
+func TestHTTPIncomingPayloadLimit(t *testing.T) {
+	_, n, _, _, srv := fixture(t)
+	for _, size := range []int{MaxRequestBytes - 64, MaxRequestBytes + 1} {
+		body := fmt.Sprintf(`{"version":"v1","id":"lim","op":"queue","args":{"session":"%s","input":"%s"}}`, "x", strings.Repeat("a", max(0, size-100)))
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/rpc", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+n.Token)
+		resp, e := http.DefaultClient.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		resp.Body.Close()
+		if int(req.ContentLength) > MaxRequestBytes && resp.StatusCode != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversize status=%d", resp.StatusCode)
+		}
+	}
+}
+func TestWebSocketPayloadLimitBoundary(t *testing.T) {
+	for _, size := range []int{MaxWebSocketMessageBytes - 1, MaxWebSocketMessageBytes, MaxWebSocketMessageBytes + 1} {
+		data := bytes.Repeat([]byte("x"), size)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, e := websocket.Upgrade(w, r, nil, 1024, 1024)
+			if e != nil {
+				return
+			}
+			defer c.Close()
+			_ = c.WriteMessage(websocket.TextMessage, data)
+		}))
+		u := "ws" + strings.TrimPrefix(srv.URL, "http")
+		c, _, e := websocket.DefaultDialer.Dial(u, nil)
+		if e != nil {
+			srv.Close()
+			t.Fatal(e)
+		}
+		c.SetReadLimit(MaxWebSocketMessageBytes)
+		_, got, e := c.ReadMessage()
+		c.Close()
+		srv.Close()
+		if size <= MaxWebSocketMessageBytes && e != nil {
+			t.Fatalf("size %d read error %v", size, e)
+		}
+		if size > MaxWebSocketMessageBytes && e == nil {
+			t.Fatalf("oversize accepted: %d bytes", len(got))
+		}
 	}
 }

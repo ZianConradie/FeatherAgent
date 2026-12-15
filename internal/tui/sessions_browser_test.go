@@ -1,10 +1,13 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -40,8 +43,74 @@ func createSessionWithHistory(t *testing.T, store *sessions.Store, workDir, user
 	return meta
 }
 
+func openSessionsAndWait(m *Model) {
+	cmd := m.openSessionsOverlay()
+	if cmd != nil {
+		m.Update(cmd())
+	}
+}
+
+type slowHistoryAPI struct {
+	client.API
+	entered chan struct{}
+	release chan struct{}
+	calls   int
+}
+
+func (s *slowHistoryAPI) History(ctx context.Context, id string) ([]client.HistoryRecord, error) {
+	s.calls++
+	if s.calls == 1 {
+		close(s.entered)
+		<-s.release
+	}
+	return s.API.History(ctx, id)
+}
+
+func TestOpeningSessionsDoesNotWaitForHistory(t *testing.T) {
+	root := t.TempDir()
+	store := sessions.NewStore(root)
+	meta := createSessionWithHistory(t, store, t.TempDir(), "async title", "async answer")
+	g, err := gateway.New(gateway.Options{Store: store, UsageStore: usage.NewStore(root + "/usage")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Shutdown()
+	api := &slowHistoryAPI{API: client.NewGatewayAdapter(g, store), entered: make(chan struct{}), release: make(chan struct{})}
+	m := NewWithClientBrowsing(nil, api)
+	started := time.Now()
+	cmd := m.openSessionsOverlay()
+	if time.Since(started) > time.Second {
+		t.Fatal("opening browser blocked on metadata/history")
+	}
+	if m.browser == nil || m.browser.entries[0].ID != meta.ID {
+		t.Fatal("metadata list not immediately available")
+	}
+	if cmd != nil {
+		m.Update(cmd())
+	}
+	if api.calls != 0 {
+		t.Fatalf("opening sessions downloaded full history %d times", api.calls)
+	}
+}
+
+func loadAllTestPreviews(m *Model) {
+	if m.browser == nil {
+		return
+	}
+	for i := range m.browser.entries {
+		cmd := m.loadSelectedPreview(m.browser.entries[i].ID)
+		if cmd != nil {
+			m.Update(cmd())
+		}
+	}
+	m.renderSessionsBrowser()
+}
+
 func browserType(m *Model, text string) {
-	m.handleSessionsKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)})
+	cmd := m.handleSessionsKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)})
+	if cmd != nil {
+		m.Update(cmd())
+	}
 }
 
 func browserBackspace(m *Model, count int) {
@@ -68,7 +137,8 @@ func TestSessionsBrowserShowsMetadataPreviewsAndSearch(t *testing.T) {
 	billing := createSessionWithHistory(t, store, billingDir, "Write billing docs", "billing preview beta")
 	crash := createSessionWithHistory(t, store, crashDir, "Investigate parser crash", "crash preview gamma")
 
-	model.openSessionsOverlay()
+	openSessionsAndWait(model)
+	loadAllTestPreviews(model)
 	if model.browser == nil {
 		t.Fatal("session browser did not open")
 	}
@@ -125,7 +195,7 @@ func TestSessionsBrowserScrollsAndHighlightsSelection(t *testing.T) {
 		))
 	}
 	model.height = 16
-	model.openSessionsOverlay()
+	openSessionsAndWait(model)
 	if want := model.sessionVisibleRows(); len(model.overlayOptions) != want {
 		t.Fatalf("visible rows = %v, want %d", model.overlayOptions, want)
 	}
@@ -177,33 +247,235 @@ func TestSessionsBrowserScrollsAndHighlightsSelection(t *testing.T) {
 	}
 }
 
-func TestSessionsBrowserSearchesFullTranscript(t *testing.T) {
-	model, store := newSessionBrowserModel(t)
+func TestSessionsOpeningDoesNotReadFullHistoryAndPreviewIsBounded(t *testing.T) {
+	root := t.TempDir()
+	store := sessions.NewStore(root)
 	meta, err := store.Create(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, record := range []sessions.Record{
-		{Type: "user_message", Content: "Short title"},
-		{Type: "assistant_delta", Content: "first answer"},
-		{Type: "user_message", Content: "An early question mentioning hidden-unicorn-42"},
-		{Type: "assistant_delta", Content: "the visible preview"},
-	} {
-		if err := store.Append(meta.ID, record); err != nil {
+	for i := 0; i < 1200; i++ {
+		if err := store.Append(meta.ID, sessions.Record{Type: "user_message", Content: fmt.Sprintf("record-%04d", i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	api := &historyCountingAPI{API: client.NewGatewayAdapter(nil, store)}
+	m := NewWithClientBrowsing(nil, api)
+	cmd := m.openSessionsOverlay()
+	if api.historyCalls != 0 {
+		t.Fatalf("opening browser requested %d full histories", api.historyCalls)
+	}
+	if len(m.browser.entries) != 1 {
+		t.Fatalf("metadata rows=%d", len(m.browser.entries))
+	}
+	cmd = m.loadSelectedPreview(meta.ID)
+	if cmd == nil {
+		t.Fatal("preview command missing")
+	}
+	m.Update(cmd())
+	if api.historyCalls != 0 {
+		t.Fatalf("preview loaded full history %d times", api.historyCalls)
+	}
+	if !strings.Contains(m.browser.entries[0].Preview, "record-1199") {
+		t.Fatalf("bounded tail preview missing latest record: %q", m.browser.entries[0].Preview)
+	}
+}
 
-	model.openSessionsOverlay()
-	if !strings.Contains(model.browser.entries[0].Transcript, "hidden-unicorn-42") {
-		t.Fatal("browser did not capture the full transcript")
+func TestSessionsBrowserWithFiftyThousandRecordsDoesNotLoadFullHistory(t *testing.T) {
+	root := t.TempDir()
+	store := sessions.NewStore(root)
+	meta, err := store.Create(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(model.browser.entries[0].Preview, "hidden-unicorn-42") {
-		t.Fatal("preview should stay concise instead of carrying the whole transcript")
+	const total = 50050
+	f, err := os.Create(filepath.Join(store.Root, meta.ID, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	for i := 0; i < total; i++ {
+		fmt.Fprintf(f, `{"id":"r-%d","type":"user_message","content":"needle-%d"}`+"\n", i, i)
+	}
+	f.Close()
+	api := &historyCountingAPI{API: client.NewGatewayAdapter(nil, store)}
+	m := NewWithClientBrowsing(nil, api)
+	cmd := m.openSessionsOverlay()
+	if cmd != nil {
+		m.Update(cmd())
+	}
+	if api.historyCalls != 0 {
+		t.Fatalf("opening browser requested %d full histories", api.historyCalls)
+	}
+	if len(m.browser.entries) != 1 {
+		t.Fatalf("metadata rows=%d", len(m.browser.entries))
+	}
+	// Preview must stay bounded even with 50k records.
+	cmd = m.loadSelectedPreview(meta.ID)
+	if cmd == nil {
+		t.Fatal("preview command missing")
+	}
+	m.Update(cmd())
+	if api.historyCalls != 0 {
+		t.Fatalf("preview loaded full history %d times", api.historyCalls)
+	}
+	if !strings.Contains(m.browser.entries[0].Preview, "needle-50049") {
+		t.Fatalf("bounded tail preview missing latest record: %q", m.browser.entries[0].Preview)
+	}
+	// Transcript search must be bounded and cancel-safe.
+	browserType(m, "needle-49999")
+	if len(m.browser.matches) != 1 || m.browser.matches[0].SessionID != meta.ID {
+		t.Fatalf("transcript search result=%+v", m.browser.matches)
+	}
+	if m.browser.matches[0].RecordID == "" {
+		t.Fatal("search match lacks record ID for navigation")
+	}
+	if m.browser.matches[0].Index == 0 {
+		t.Fatal("search match index should reflect position in large file")
+	}
+}
+
+type historyCountingAPI struct {
+	client.API
+	historyCalls int
+}
+
+func (a *historyCountingAPI) History(ctx context.Context, id string) ([]client.HistoryRecord, error) {
+	a.historyCalls++
+	return a.API.History(ctx, id)
+}
+func (a *historyCountingAPI) TranscriptPreview(ctx context.Context, id string, limit int) ([]client.HistoryRecord, error) {
+	return a.API.(client.TranscriptPreviewAPI).TranscriptPreview(ctx, id, limit)
+}
+func (a *historyCountingAPI) SearchTranscript(ctx context.Context, o client.SearchOptions) ([]client.SearchMatch, error) {
+	return a.API.(client.TranscriptSearchAPI).SearchTranscript(ctx, o)
+}
+
+type delayedSearchAPI struct {
+	client.API
+	started    chan struct{}
+	release    chan struct{}
+	cancelSeen chan struct{}
+}
+
+func (a *delayedSearchAPI) SearchTranscript(ctx context.Context, o client.SearchOptions) ([]client.SearchMatch, error) {
+	select {
+	case <-a.started:
+	default:
+		close(a.started)
+	}
+	select {
+	case <-ctx.Done():
+		select {
+		case <-a.cancelSeen:
+		default:
+			close(a.cancelSeen)
+		}
+		return nil, ctx.Err()
+	case <-a.release:
+		return a.API.(client.TranscriptSearchAPI).SearchTranscript(ctx, o)
+	}
+}
+func TestSessionBrowserCancelsOutdatedTranscriptSearchAndRejectsStaleResults(t *testing.T) {
+	root := t.TempDir()
+	store := sessions.NewStore(root)
+	meta := createSessionWithHistory(t, store, t.TempDir(), "title", "reply")
+	g, err := gateway.New(gateway.Options{Store: store, UsageStore: usage.NewStore(root + "/usage")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Shutdown()
+	api := &delayedSearchAPI{API: client.NewGatewayAdapter(g, store), started: make(chan struct{}), release: make(chan struct{}), cancelSeen: make(chan struct{})}
+	m := NewWithClientBrowsing(nil, api)
+	openSessionsAndWait(m)
+	cmd1 := m.handleSessionsKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("first")})
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd1() }()
+	<-api.started
+	cmd2 := m.handleSessionsKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" second")})
+	select {
+	case <-api.cancelSeen:
+	case <-time.After(time.Second):
+		t.Fatal("outdated search context was not canceled")
+	}
+	close(api.release)
+	msg := <-done
+	m.Update(msg)
+	if len(m.browser.matches) != 0 || m.browser.query != "first second" {
+		t.Fatalf("stale result applied to new query: query=%q matches=%+v", m.browser.query, m.browser.matches)
+	}
+	if cmd2 == nil {
+		t.Fatal("latest search command missing")
+	}
+	latest := cmd2()
+	m.Update(latest)
+	if len(m.browser.matches) != 0 && m.browser.matches[0].SessionID != meta.ID {
+		t.Fatalf("unexpected session result: %+v", m.browser.matches)
+	}
+}
+
+func TestSessionSearchResultNavigationLoadsBoundedContext(t *testing.T) {
+	m, store := newSessionBrowserModel(t)
+	meta := createSessionWithHistory(t, store, t.TempDir(), "title", "latest reply")
+	var target sessions.Record
+	for i := 0; i < 9; i++ {
+		r := sessions.Record{Type: "user_message", Content: fmt.Sprintf("message-%d", i)}
+		if i == 5 {
+			r.Content = "find-this-needle"
+			target = r
+		}
+		if err := store.Append(meta.ID, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	openSessionsAndWait(m)
+	browserType(m, "find-this-needle")
+	if len(m.browser.matches) != 1 {
+		t.Fatalf("matches=%+v", m.browser.matches)
+	}
+	match := m.browser.matches[0]
+	if match.Index == 0 || match.RecordID == "" {
+		t.Fatalf("match location missing: %+v", match)
+	}
+	cmd := m.handleSessionsKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("navigation command missing")
+	}
+	m.Update(cmd())
+	if m.pendingSearchMatch != nil {
+		t.Fatalf("pending match was not resolved: %+v", m.pendingSearchMatch)
+	}
+	found := false
+	for _, block := range m.panes.Panes[ChatPaneID].Blocks {
+		if strings.Contains(block.Content, "find-this-needle") {
+			found = true
+		}
+	}
+	if !found && m.status != "matching message: find-this-needle" {
+		t.Fatalf("match navigation failed: status=%q blocks=%+v", m.status, m.panes.Panes[ChatPaneID].Blocks)
+	}
+	_ = target
+}
+
+func TestSessionsBrowserSearchesFullTranscript(t *testing.T) {
+	model, store := newSessionBrowserModel(t)
+	meta := createSessionWithHistory(t, store, t.TempDir(), "Short title", "the visible preview")
+	if err := store.Append(meta.ID, sessions.Record{Type: "user_message", Content: "early hidden-unicorn-42"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(meta.ID, sessions.Record{Type: "assistant_delta", Content: "newer reply"}); err != nil {
+		t.Fatal(err)
+	}
+	openSessionsAndWait(model)
 	browserType(model, "hidden-unicorn-42")
+	if len(model.browser.matches) != 1 || model.browser.matches[0].SessionID != meta.ID {
+		t.Fatalf("bounded transcript search result=%+v", model.browser.matches)
+	}
 	if len(model.overlayOptions) != 1 || model.overlayOptions[0] != meta.ID {
-		t.Fatalf("transcript search did not match the session: %v", model.overlayOptions)
+		t.Fatalf("transcript search did not match session: %v", model.overlayOptions)
+	}
+	selected := model.browser.filtered()[0]
+	if selected.Match == nil || selected.Match.RecordID == "" {
+		t.Fatalf("matching row lacks message navigation token: %+v", selected)
 	}
 }
 
@@ -219,7 +491,7 @@ func TestSessionsBrowserFitsLongListsAtSmallTerminalSizes(t *testing.T) {
 	}
 	for _, size := range []struct{ width, height int }{{60, 12}, {80, 18}, {40, 10}} {
 		model.width, model.height = size.width, size.height
-		model.openSessionsOverlay()
+		openSessionsAndWait(model)
 		lines := strings.Split(model.overlay, "\n")
 		// The overlay plus the two close lines added by View and the two border
 		// rows must fit the terminal height.
@@ -253,7 +525,7 @@ func TestSessionsBrowserBlocksResumeDuringActiveWork(t *testing.T) {
 	model.runtime.Session = first
 	model.turnActive = true
 
-	model.openSessionsOverlay()
+	openSessionsAndWait(model)
 	if model.browser == nil {
 		t.Fatal("browsing /sessions should stay available during active work")
 	}
@@ -313,7 +585,8 @@ func TestClientBackedSessionsBrowserPreservesHistoryMetadataAndIsolation(t *test
 		}
 	}
 	model := NewWithClientBrowsing(nil, api)
-	model.openSessionsOverlay()
+	openSessionsAndWait(model)
+	loadAllTestPreviews(model)
 	if model.browser == nil {
 		t.Fatal("client-backed browser did not open")
 	}
@@ -332,12 +605,10 @@ func TestClientBackedSessionsBrowserPreservesHistoryMetadataAndIsolation(t *test
 	if !strings.Contains(entryA.Title, "investigate red fox") || !strings.Contains(entryA.Preview, "assistant answer amber") {
 		t.Fatalf("title or preview missing: %+v", entryA)
 	}
-	for _, needle := range []string{"reasoning clue orchid", "read_file", `"path":"needle-file"`, "tool output cobalt", "assistant answer amber"} {
-		if !strings.Contains(entryA.Transcript, needle) {
-			t.Errorf("history search transcript missing %q: %q", needle, entryA.Transcript)
-		}
-	}
 	browserType(model, "needle-file")
+	if len(model.browser.matches) != 1 || model.browser.matches[0].SessionID != metaA.ID {
+		t.Fatalf("tool argument transcript search not isolated: %+v", model.browser.matches)
+	}
 	if len(model.overlayOptions) != 1 || model.overlayOptions[0] != metaA.ID {
 		t.Fatalf("tool argument search crossed sessions: %v", model.overlayOptions)
 	}

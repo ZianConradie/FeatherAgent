@@ -5,8 +5,10 @@ description: Reference for FeatherAgent's implemented tools, commands, configura
 
 # FeatherAgent
 
-FeatherAgent is a Go terminal coding agent. It uses workspace-scoped JSONL
-sessions, runtime permission checks, optional RTK terminal compression, context
+FeatherAgent is a local coding agent with a native graphical desktop client
+(`featheragent desktop`) and a fullscreen terminal interface. Live clients use
+a local authenticated gateway; it uses workspace-scoped JSONL sessions,
+runtime permission checks, optional RTK terminal compression, context
 compaction and local usage accounting. This bundled skill describes only
 implemented behavior.
 
@@ -49,9 +51,12 @@ tools fail with an actionable error rather than silently changing backend.
 
 ## Installation and startup
 
-- Source checkout: `./setup.sh` builds `bin/featheragent` and the RTK companion
-  and provisions DDGS. Add `--verify` to run the full verification suite or
-  `--dist` to assemble `dist/featheragent/` and its tarball.
+- Source checkout: `./setup.sh` builds `bin/featheragent` (including the
+  graphical client and embedded frontend assets), the RTK companion and optional
+  DDGS. Linux GUI builds require GTK4 and WebKitGTK 6 development libraries;
+  packaged runtime installations need the matching GTK4/WebKitGTK runtime
+  libraries. Add `--verify` to run the full verification suite or `--dist` to
+  assemble `dist/featheragent/` and its tarball.
 - Distribution: extract the tarball and run `./install.sh`. It installs to
   `~/.local` by default; `FEATHERAGENT_PREFIX` overrides the prefix. Re-running
   it upgrades the binaries and keeps configuration, credentials, memories,
@@ -59,10 +64,13 @@ tools fail with an actionable error rather than silently changing backend.
 - Then run `featheragent setup` once to configure a provider, models, limits
   and permission mode. The wizard validates the result and backs up an existing
   `config.yaml` to `config.yaml.bak`.
-- Bare `featheragent` launches the live fullscreen TUI. A bare prompt runs one
-  live turn without the TUI. `--mock` (deterministic local runtime), `--demo`,
-  `--tui`, `--live`, `--headless`, `--list-sessions` and `--resume ID` remain
-  available.
+- `featheragent desktop` launches the graphical client. Bare `featheragent`
+  launches the live fullscreen TUI; both connect to the local gateway and
+  auto-start it if needed. `featheragent gateway start|stop|restart|status`
+  manages the gateway; `featheragent gateway install-service|uninstall-service`
+  manages the experimental Linux user unit. A bare prompt runs one live turn
+  without the TUI. `--mock` (deterministic local runtime), `--demo`, `--tui`,
+  `--live`, `--headless`, `--list-sessions` and `--resume ID` remain available.
 - The installed launcher resolves bundled components from its own location.
   Both the launcher and the standalone binary load
   `~/.config/featheragent/credentials.sh` through the safe credential parser
@@ -71,20 +79,28 @@ tools fail with an actionable error rather than silently changing backend.
 
 ## Commands
 
-Implemented slash commands are `/help`, `/permissions [plan|manual|auto|bypass]`,
+TUI slash commands are `/help`, `/permissions [plan|manual|auto|bypass]`,
 `/btw`, `/steer`, `/compact`, `/usage`, `/mcp`, `/mcp enable <name>`,
 `/mcp disable <name>`, `/skills`, `/new`, `/sessions`, `/model`,
-`/providers`, `/settings`, `/cancel` and `/quit`. With no argument,
-`/permissions` opens an interactive mode-selection list (plan / manual / auto /
-bypass) driven by up/down/Enter/Esc; with an argument it parses and applies the
-mode directly. `/sessions` shows stored sessions and resumes on Enter;
-`/model` shows configured role→profile mappings and applies on Enter;
+`/providers`, `/settings`, `/clear`, `/copy`, `/cancel` and `/quit`. With no
+argument, `/permissions` opens an interactive mode-selection list (plan /
+manual / auto / bypass) driven by up/down/Enter/Esc; with an argument it parses
+and applies the mode directly. `/sessions` shows stored sessions and resumes on
+Enter; `/model` shows configured role→profile mappings and applies on Enter;
 `/providers` shows provider and credential enrollment status; `/settings` shows
-effective configuration. Installed skills can be invoked as `/skill-name`;
-built-in command names always win collisions. Each subagent appears as a complete
-nested client in its own pane. Click a subagent pane to focus it; `Ctrl+Tab`
-returns focus to the parent client. Running subagent panes are protected from
-expiry and eviction.
+effective configuration. `/clear` removes completed ordinary tool panes without
+clearing conversation/context and preserves chat, Todo, clarification,
+subagent, running and personal-terminal panes. `/copy` copies the latest
+assistant message. Installed skills can be invoked as `/skill-name`; built-in
+command names always win collisions.
+
+The graphical desktop client advertises only its supported subset: `/cancel`,
+`/clear`, `/copy`, `/model`, `/new`, `/permissions <mode>`, `/settings` and
+`/usage`. Other management actions use the desktop sidebar/dialogs. Unsupported
+commands are not sent to the model. Each subagent appears as a complete nested
+client in its own pane. Click a subagent pane to focus it; `Ctrl+Tab` returns
+focus to the parent client. Running subagent panes are protected from expiry
+and eviction.
 
 ## Configuration
 

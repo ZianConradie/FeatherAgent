@@ -169,8 +169,7 @@ func (m *Model) handleMouseEvent(ev mouseEvent) tea.Cmd {
 		return nil
 	}
 	if isWheelButton(ev.Button) {
-		m.handleWheel(ev)
-		return nil
+		return m.handleWheel(ev)
 	}
 	switch ev.Action {
 	case tea.MouseActionPress:
@@ -186,10 +185,10 @@ func (m *Model) handleMouseEvent(ev mouseEvent) tea.Cmd {
 // handleWheel scrolls the pane under the cursor. Shift+wheel and the
 // horizontal wheel buttons scroll horizontally; everything else scrolls
 // vertically. Focus and selections are untouched.
-func (m *Model) handleWheel(ev mouseEvent) {
+func (m *Model) handleWheel(ev mouseEvent) tea.Cmd {
 	pane := m.paneAt(ev.X, ev.Y)
 	if pane == nil {
-		return
+		return nil
 	}
 	horizontal := ev.Shift || ev.Button == tea.MouseButtonWheelLeft || ev.Button == tea.MouseButtonWheelRight
 	if horizontal {
@@ -198,13 +197,13 @@ func (m *Model) handleWheel(ev mouseEvent) {
 			direction = 1
 		}
 		m.scrollPaneX(pane, direction)
-		return
+		return nil
 	}
 	direction := 1
 	if ev.Button == tea.MouseButtonWheelUp {
 		direction = -1
 	}
-	m.scrollPane(pane, direction)
+	return m.scrollPane(pane, direction)
 }
 
 // scrollPaneX scrolls a pane's content horizontally. The chat body soft-wraps

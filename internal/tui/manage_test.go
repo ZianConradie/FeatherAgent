@@ -76,7 +76,8 @@ func TestOpenSessionsOverlayShowsTitlesTimestampsAndCurrentSelection(t *testing.
 		Session: sessions.Metadata{ID: first.ID},
 		Store:   store,
 	}
-	model.openSessionsOverlay()
+	openSessionsAndWait(model)
+	loadAllTestPreviews(model)
 
 	if !strings.Contains(model.overlay, "first user message") {
 		t.Fatalf("overlay missing first session title: %q", model.overlay)
@@ -130,7 +131,7 @@ func TestOpenSessionsOverlayShowsEmptyWhenNoSessions(t *testing.T) {
 	store := sessions.NewStore(t.TempDir())
 	model := New(nil)
 	model.runtime = &sessions.Runtime{Store: store}
-	model.openSessionsOverlay()
+	openSessionsAndWait(model)
 	if model.overlay != "No sessions found" {
 		t.Fatalf("overlay = %q, want %q", model.overlay, "No sessions found")
 	}

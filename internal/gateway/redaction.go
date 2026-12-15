@@ -40,11 +40,36 @@ func redactText(text string, r redactor) string {
 	for _, v := range r.values {
 		text = strings.ReplaceAll(text, v, "[REDACTED]")
 	}
+	if !mayContainCredentialLabel(text) {
+		return text
+	}
 	for _, p := range credentialPatterns {
 		text = p.ReplaceAllString(text, "$1[REDACTED]")
 	}
 	return text
 }
+
+// Skip regex scanning only when credential labels cannot be present.
+// Preserve Unicode case-folding behavior by scanning non-ASCII text normally.
+func mayContainCredentialLabel(text string) bool {
+	if strings.IndexFunc(text, func(r rune) bool {
+		return r > 127
+	}) >= 0 {
+		return true
+	}
+	lower := strings.ToLower(text)
+	for _, label := range []string{
+		"authorization", "api", "access", "refresh",
+		"client", "password", "passwd", "secret",
+		"bearer", "token",
+	} {
+		if strings.Contains(lower, label) {
+			return true
+		}
+	}
+	return false
+}
+
 func redactorForRuntimeConfig(dir string) redactor {
 	cfg, err := configLoad(dir)
 	if err != nil {

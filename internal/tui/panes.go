@@ -230,13 +230,14 @@ func (m *PaneManager) Append(id layout.ID, content string) {
 // by the process tool and never represented by these panes.
 func (m *PaneManager) FailRunning(reason string) []layout.ID {
 	var changed []layout.ID
+	now := m.now()
 	for id, pane := range m.Panes {
 		if id == ChatPaneID || pane == nil || pane.Persistent || pane.Kind == "subagent" || pane.Status != PaneRunning {
 			continue
 		}
 		pane.Status = PaneFailed
-		pane.UpdatedAt = m.now()
-		pane.VisibleAt = m.now()
+		pane.UpdatedAt = now
+		pane.VisibleAt = now
 		if strings.TrimSpace(pane.Content) == "" {
 			pane.Content = reason
 		} else {
@@ -250,8 +251,8 @@ func (m *PaneManager) FailRunning(reason string) []layout.ID {
 			continue
 		}
 		pane.Status = PaneFailed
-		pane.UpdatedAt = m.now()
-		pane.VisibleAt = m.now()
+		pane.UpdatedAt = now
+		pane.VisibleAt = now
 		if strings.TrimSpace(pane.Content) == "" {
 			pane.Content = reason
 		} else {
@@ -288,16 +289,22 @@ func (m *PaneManager) ClearCompleted() []layout.ID {
 }
 
 func (m *PaneManager) Resize(width, height int) {
+	oldLimit := m.capacityLimit()
+	hadQueued := len(m.Queue) > 0
 	if width > 0 {
 		m.Width = width
 	}
 	if height > 0 {
 		m.Height = height
 	}
-	// Resize hides excess panes in the FIFO queue so content and active work
-	// remain available when terminal dimensions recover.
+	// Resize hides excess completed panes in the FIFO queue so content and
+	// active work remain available when terminal dimensions recover. Panes queued
+	// by this resize wait for capacity to grow, while existing
+	// queued work may immediately replace eligible completed panes.
 	m.rebalanceForResize()
-	m.drainQueue()
+	if hadQueued || m.capacityLimit() > oldLimit {
+		m.drainQueue()
+	}
 }
 
 // rebalance queues visible panes until the layout fits its adaptive capacity.
@@ -317,28 +324,15 @@ func (m *PaneManager) rebalanceForResize() {
 	for m.capacityCount() > m.capacityLimit() {
 		victim := m.shrinkCandidate()
 		if victim == nil {
-			victim = m.shrinkRunningCandidate()
-		}
-		if victim == nil {
+			// Running, persistent and subagent panes are never hidden by a
+			// resize; they may temporarily exceed adaptive capacity until they
+			// complete or the terminal grows again.
 			return
 		}
 		pane := *victim
 		m.remove(victim.ID)
 		m.Queue = append(m.Queue, PaneRequest{Pane: pane})
 	}
-}
-
-func (m *PaneManager) shrinkRunningCandidate() *Pane {
-	var newest *Pane
-	for id, pane := range m.Panes {
-		if id == ChatPaneID || pane == nil || pane.Persistent || pane.Kind == "subagent" || pane.Status != PaneRunning {
-			continue
-		}
-		if newest == nil || pane.CreatedAt.After(newest.CreatedAt) {
-			newest = pane
-		}
-	}
-	return newest
 }
 
 func (m *PaneManager) shrinkCandidate() *Pane {

@@ -36,7 +36,8 @@ mkdir -p "$out/bin" "$out/share"
 cp "$here/bin/featheragent" "$out/bin/featheragent"
 cp "$here/internal/skills/bundled/featheragent/SKILL.md" "$out/FeatherAgent-SKILL.md"
 cp "$here/LICENSE" "$out/"
-cp "$here/README.md" "$out/"
+cp "$here/README.md" "$here/SERVICE.md" "$here/PROTOCOL.md" "$out/"
+cp "$here"/RELEASE_NOTES_v*.md "$out/"
 cp "$here/LIVE_BENCHMARK.md" "$here/TOKEN_BENCHMARK.md" "$here/TUI_BENCHMARK.md" "$here/CHANGELOG.md" "$out/"
 
 # RTK companion binary is required by the self-contained distribution.
@@ -88,32 +89,55 @@ fi
 need_packages=()
 command -v python3 >/dev/null 2>&1 || need_packages+=(python)
 command -v tar >/dev/null 2>&1 || need_packages+=(tar)
+
+# The graphical client links GTK4/WebKitGTK 6 dynamically. On Arch, verify the
+# runtime packages before installing; on other distributions check the loader.
+gui_packages=(gtk4 webkitgtk-6.0 libsoup3 libsecret graphene vulkan-icd-loader)
+if command -v pacman >/dev/null 2>&1; then
+  for pkg in "${gui_packages[@]}"; do
+    pacman -Q "$pkg" >/dev/null 2>&1 || need_packages+=("$pkg")
+  done
+else
+  missing_libs="$(ldd "$here/bin/featheragent" 2>/dev/null | awk '/not found/{print $1}' || true)"
+  if [ -n "$missing_libs" ]; then
+    echo "Missing graphical runtime libraries: $missing_libs" >&2
+    echo "Install GTK4 and WebKitGTK 6 runtime packages for your distribution and rerun." >&2
+    exit 1
+  fi
+fi
+
 if [ "${#need_packages[@]}" -gt 0 ]; then
   echo "Missing platform dependencies: ${need_packages[*]}"
-  printf 'Install them with pacman now? [y/N] '
-  read -r answer || answer=""
-  case "$answer" in
-    y | Y)
-      if [ "$(id -u)" -eq 0 ]; then
-        pacman -S --needed --noconfirm "${need_packages[@]}"
-      elif command -v sudo >/dev/null 2>&1; then
-        sudo pacman -S --needed --noconfirm "${need_packages[@]}"
-      else
-        echo "Need root or sudo to install: ${need_packages[*]}" >&2
+  if command -v pacman >/dev/null 2>&1; then
+    printf 'Install them with pacman now? [y/N] '
+    read -r answer || answer=""
+    case "$answer" in
+      y | Y)
+        if [ "$(id -u)" -eq 0 ]; then
+          pacman -S --needed --noconfirm "${need_packages[@]}"
+        elif command -v sudo >/dev/null 2>&1; then
+          sudo pacman -S --needed --noconfirm "${need_packages[@]}"
+        else
+          echo "Need root or sudo to install: ${need_packages[*]}" >&2
+          exit 1
+        fi
+        ;;
+      *)
+        echo "Cannot continue without: ${need_packages[*]}" >&2
         exit 1
-      fi
-      ;;
-    *)
-      echo "Cannot continue without: ${need_packages[*]}" >&2
-      exit 1
-      ;;
-  esac
+        ;;
+    esac
+  else
+    echo "Cannot continue without: ${need_packages[*]}" >&2
+    exit 1
+  fi
 fi
 
 mkdir -p "$bin_dir" "$lib_dir"
 rm -rf "$lib_dir/bin" "$lib_dir/share" "$lib_dir/LICENSE" "$lib_dir/LICENSE-rtk" "$lib_dir/rtk-ATTRIBUTION.md" "$lib_dir/README.md"
 cp -a "$here/bin" "$here/share" "$lib_dir/"
-cp "$here/LICENSE" "$here/README.md" "$lib_dir/"
+cp "$here/LICENSE" "$here/README.md" "$here/SERVICE.md" "$here/PROTOCOL.md" "$lib_dir/"
+cp "$here"/RELEASE_NOTES_v*.md "$lib_dir/"
 cp "$here/LIVE_BENCHMARK.md" "$here/TOKEN_BENCHMARK.md" "$here/TUI_BENCHMARK.md" "$here/CHANGELOG.md" "$lib_dir/"
 [ -f "$here/LICENSE-rtk" ] && cp "$here/LICENSE-rtk" "$lib_dir/"
 [ -f "$here/rtk-ATTRIBUTION.md" ] && cp "$here/rtk-ATTRIBUTION.md" "$lib_dir/"
@@ -162,14 +186,16 @@ package installs are required from you.
 
     ./install.sh
 
-The installer checks platform dependencies (Python 3.10+ for web tools) and
-asks before using pacman. Everything else is bundled. Re-running the installer
+The installer checks platform dependencies (Python 3.10+ for optional web
+tools, GTK4/WebKitGTK 6 and related graphical runtime libraries) and asks
+before using pacman. Everything else is bundled. Re-running the installer
 updates FeatherAgent and preserves your configuration, credentials, memories
 and sessions.
 
 Then run:
 
     featheragent setup   # one-time interactive configuration
+    featheragent desktop # graphical interface (needs a display session)
     featheragent         # live fullscreen TUI
 
 `FEATHERAGENT_PREFIX` overrides the install prefix (default `~/.local`).

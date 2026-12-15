@@ -17,8 +17,8 @@ import (
 )
 
 type Session struct {
-	ID, WorkingDir string
-	CreatedAt      time.Time
+	ID, WorkingDir, Title string
+	CreatedAt             time.Time
 }
 type ToolCall struct{ ID, Name, Arguments string }
 type HistoryRecord struct {
@@ -136,10 +136,17 @@ type ConfigUpdate = gateway.ConfigUpdate
 type Skill = gateway.Skill
 type SkillContent = gateway.SkillContent
 type Subagent = gateway.SubagentView
+type SearchOptions = sessions.SearchOptions
+type SearchMatch = sessions.SearchMatch
+type TranscriptSearchAPI interface {
+	SearchTranscript(context.Context, SearchOptions) ([]SearchMatch, error)
+}
+
 type API interface {
 	Create(context.Context, string) (Session, error)
 	Resume(context.Context, string) (Session, error)
 	List(context.Context) ([]Session, error)
+	Rename(context.Context, string, string) error
 	Close(context.Context, string) error
 	Start(context.Context, string, string) (Turn, error)
 	Cancel(context.Context, string) error
@@ -177,7 +184,9 @@ type GatewayAdapter struct {
 func NewGatewayAdapter(g *gateway.Gateway, s *sessions.Store) *GatewayAdapter {
 	return &GatewayAdapter{Gateway: g, Store: s}
 }
-func meta(m sessions.Metadata) Session { return Session{m.ID, m.WorkingDir, m.CreatedAt} }
+func meta(m sessions.Metadata) Session {
+	return Session{ID: m.ID, WorkingDir: m.WorkingDir, Title: m.Title, CreatedAt: m.CreatedAt}
+}
 func (a *GatewayAdapter) Create(c context.Context, d string) (Session, error) {
 	if e := c.Err(); e != nil {
 		return Session{}, e
@@ -197,6 +206,15 @@ func (a *GatewayAdapter) Resume(c context.Context, id string) (Session, error) {
 		return Session{}, e
 	}
 	return meta(r.Session), nil
+}
+func (a *GatewayAdapter) Rename(c context.Context, id, title string) error {
+	if e := c.Err(); e != nil {
+		return e
+	}
+	if a.Store == nil {
+		return errors.New("session store unavailable")
+	}
+	return a.Store.SetTitle(id, title)
 }
 func (a *GatewayAdapter) List(c context.Context) ([]Session, error) {
 	if e := c.Err(); e != nil {
@@ -276,11 +294,35 @@ func (a *GatewayAdapter) SideQuestion(c context.Context, id, q string) (string, 
 	}
 	return a.Gateway.SideQuestion(c, id, q)
 }
+
+type PresentationAPI interface {
+	SubscribePresentation(context.Context, string, uint64) (*Subscription, error)
+}
+
+func SubscribePresentation(ctx context.Context, api API, id string, after uint64) (*Subscription, error) {
+	if presentation, ok := api.(PresentationAPI); ok {
+		return presentation.SubscribePresentation(ctx, id, after)
+	}
+	return api.Subscribe(ctx, id, after)
+}
+
 func (a *GatewayAdapter) Subscribe(c context.Context, id string, after uint64) (*Subscription, error) {
+	return a.subscribe(c, id, after, false)
+}
+
+func (a *GatewayAdapter) SubscribePresentation(c context.Context, id string, after uint64) (*Subscription, error) {
+	return a.subscribe(c, id, after, true)
+}
+
+func (a *GatewayAdapter) subscribe(c context.Context, id string, after uint64, presentation bool) (*Subscription, error) {
 	if e := c.Err(); e != nil {
 		return nil, e
 	}
-	s, e := a.Gateway.Subscribe(id, after)
+	subscribe := a.Gateway.Subscribe
+	if presentation {
+		subscribe = a.Gateway.SubscribePresentation
+	}
+	s, e := subscribe(id, after)
 	if e != nil {
 		return nil, e
 	}
@@ -441,8 +483,9 @@ func (a *GatewayAdapter) History(c context.Context, id string) ([]HistoryRecord,
 		return nil, e
 	}
 	out := make([]HistoryRecord, 0, len(s.Records))
-	results := make([]ToolResult, 0)
+	resultsByRecord := make(map[string][]ToolResult)
 	callTurns := make(map[string]string)
+	callRecords := make(map[string]string)
 	turnID := ""
 	var rd gateway.ClientRedactor
 	if a.Gateway != nil {
@@ -454,20 +497,28 @@ func (a *GatewayAdapter) History(c context.Context, id string) ([]HistoryRecord,
 			turnID = r.ID
 		}
 		recordTurns[r.ID] = turnID
-		if r.Type == "tool_calls" {
+		if r.Type == "tool_calls" || r.Type == "assistant" {
 			for _, c := range r.Calls {
 				callTurns[c.ID] = turnID
+				callRecords[c.ID] = r.ID
 			}
 		}
 		if r.Type == "tool_started" && r.Call != nil {
 			callTurns[r.Call.ID] = turnID
+			if callRecords[r.Call.ID] == "" {
+				callRecords[r.Call.ID] = r.ID
+			}
 		}
 		if r.Type == "tool_result" {
 			key := r.ToolCallID
 			if key == "" && r.Call != nil {
 				key = r.Call.ID
 			}
-			results = append(results, ToolResult{ToolCallID: key, ToolName: rd.Text(r.ToolName), Output: rd.Text(r.Output), Error: rd.Text(r.Error), AgentID: r.AgentID, TurnID: callTurns[key], At: r.At, Duration: r.Duration})
+			owner := callRecords[key]
+			if owner == "" {
+				owner = r.ID
+			}
+			resultsByRecord[owner] = append(resultsByRecord[owner], ToolResult{ToolCallID: key, ToolName: rd.Text(r.ToolName), Output: rd.Text(r.Output), Error: rd.Text(r.Error), AgentID: r.AgentID, TurnID: callTurns[key], At: r.At, Duration: r.Duration})
 		}
 	}
 	for _, r := range s.Records {
@@ -478,10 +529,8 @@ func (a *GatewayAdapter) History(c context.Context, id string) ([]HistoryRecord,
 		if r.Call != nil {
 			x.Calls = append(x.Calls, ToolCall{r.Call.ID, rd.Text(r.Call.Name), rd.Arguments(r.Call.Arguments)})
 		}
-		if len(r.Calls) > 0 || r.Type == "assistant" || r.Type == "tool_calls" || r.Type == "assistant_delta" {
-			x.ToolResults = append(x.ToolResults, results...)
-			sort.Slice(x.ToolResults, func(i, j int) bool { return x.ToolResults[i].At.Before(x.ToolResults[j].At) })
-		}
+		x.ToolResults = append(x.ToolResults, resultsByRecord[r.ID]...)
+		sort.Slice(x.ToolResults, func(i, j int) bool { return x.ToolResults[i].At.Before(x.ToolResults[j].At) })
 		out = append(out, x)
 	}
 	return out, nil

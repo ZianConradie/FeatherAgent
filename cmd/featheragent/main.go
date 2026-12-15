@@ -26,7 +26,7 @@ import (
 	"github.com/featheragent/featheragent/internal/usage"
 )
 
-const version = "v0.4.0"
+const version = "v0.5.0"
 
 var launchTUI = tui.Run
 var launchDemoTUI = tui.RunWithPrompt
@@ -395,6 +395,9 @@ func runGatewayForeground() error { return deployment.RunGatewayGenerated() }
 func connectLocalGateway(m *deployment.Manager) (client.API, error) {
 	info, e := m.Connection()
 	if e != nil {
+		if !errors.Is(e, deployment.ErrGatewayNotRunning) {
+			return nil, fmt.Errorf("connect to local gateway: %w", e)
+		}
 		info, e = m.Start(context.Background())
 		if e != nil {
 			return nil, fmt.Errorf("start local gateway: %w", e)

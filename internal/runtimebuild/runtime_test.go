@@ -3,6 +3,7 @@ package runtimebuild
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +33,9 @@ func TestBuildMockRuntimePreservesInteractiveAndHeadlessBehavior(t *testing.T) {
 	built, err := BuildResult(work, meta.ID, false, false, store, tracker, counter)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(built.Runtime.SystemPrompt, executionCompletionPrompt) {
+		t.Fatal("default execution instructions missing from runtime prompt")
 	}
 	if built.Runtime.Provider == nil || built.Runtime.Registry == nil || built.Runtime.Authorizer == nil {
 		t.Fatal("mock runtime missing provider, registry, or authorizer")
