@@ -1,0 +1,163 @@
+{
+  "workload": "large_terminal_output",
+  "timestamp": "2026-12-15T17:49:58.110508168+02:00",
+  "configuration": {
+    "source_commit": "e9db08d21a516c680325034a409d0b4527b905d3",
+    "source_branch": "v0.6.0-efficiency",
+    "model": "mock",
+    "context_window": 128000,
+    "compact_at": 0,
+    "tokenizer": "cl100k_base",
+    "tokenizer_version": "1.0",
+    "tools_registered": null,
+    "skills_installed": 0,
+    "subagent_profiles": 1,
+    "mcp_integrations": 0,
+    "provider_reported_usage": false
+  },
+  "tokens": {
+    "input_total": 22470,
+    "input_uncached": -1,
+    "input_cached": 0,
+    "cached_known": false,
+    "output_total": 29,
+    "reasoning_total": 0,
+    "reasoning_known": false,
+    "by_component": {
+      "core_prompt": 138,
+      "soul_prompt": 28,
+      "completion_prompt": 256,
+      "shell_info": 144,
+      "system_instruction": 566,
+      "skill_index": 84,
+      "subagent_index": 48,
+      "mcp_index": 0,
+      "indexes": 132,
+      "tool_schemas": 2274,
+      "user_messages": 10,
+      "assistant_messages": 0,
+      "history": 10,
+      "tool_call_arguments": 15,
+      "tool_results": 19439,
+      "framing_overhead": 34,
+      "system_prompt": 698,
+      "total": 22470
+    },
+    "by_component_total": {
+      "core_prompt": 138,
+      "soul_prompt": 28,
+      "completion_prompt": 256,
+      "shell_info": 144,
+      "system_instruction": 566,
+      "skill_index": 84,
+      "subagent_index": 48,
+      "mcp_index": 0,
+      "indexes": 132,
+      "tool_schemas": 2274,
+      "user_messages": 10,
+      "assistant_messages": 0,
+      "history": 10,
+      "tool_call_arguments": 15,
+      "tool_results": 19439,
+      "framing_overhead": 34,
+      "system_prompt": 698,
+      "total": 22470
+    },
+    "initial_request": {
+      "core_prompt": 69,
+      "soul_prompt": 14,
+      "completion_prompt": 128,
+      "shell_info": 72,
+      "system_instruction": 283,
+      "skill_index": 42,
+      "subagent_index": 24,
+      "mcp_index": 0,
+      "indexes": 66,
+      "tool_schemas": 1137,
+      "tool_schemas_by": {
+        "ask_user": 102,
+        "delegate": 71,
+        "edit_file": 73,
+        "load_tool": 47,
+        "memory": 67,
+        "message_agent": 58,
+        "process": 103,
+        "read_file": 58,
+        "session_search": 88,
+        "skill": 92,
+        "terminal": 90,
+        "todo": 94,
+        "web_fetch": 62,
+        "web_search": 76,
+        "write_file": 56
+      },
+      "user_messages": 5,
+      "assistant_messages": 0,
+      "history": 5,
+      "tool_call_arguments": 0,
+      "tool_results": 0,
+      "framing_overhead": 11,
+      "system_prompt": 349,
+      "total": 1502
+    },
+    "peak_context": 20968
+  },
+  "requests": {
+    "total_main": 2,
+    "total_auxiliary": 0,
+    "auxiliary_by_category": {},
+    "tool_calls": 1,
+    "auxiliary_detail": {
+      "core_prompt": 0,
+      "soul_prompt": 0,
+      "completion_prompt": 0,
+      "shell_info": 0,
+      "system_instruction": 0,
+      "skill_index": 0,
+      "subagent_index": 0,
+      "mcp_index": 0,
+      "indexes": 0,
+      "tool_schemas": 0,
+      "user_messages": 0,
+      "assistant_messages": 0,
+      "history": 0,
+      "tool_call_arguments": 0,
+      "tool_results": 0,
+      "framing_overhead": 0,
+      "system_prompt": 0,
+      "total": 0
+    }
+  },
+  "cost": {
+    "cost_known": false
+  },
+  "latency": {
+    "start_time": "2026-12-15T17:49:58.057405768+02:00",
+    "end_time": "2026-12-15T17:49:58.110403132+02:00",
+    "total_wall_clock": 52997372
+  },
+  "memory": {
+    "initial_heap_bytes": 5332144,
+    "peak_heap_bytes": 0,
+    "final_heap_bytes": 5871408,
+    "initial_alloc_bytes": 8424736,
+    "final_alloc_bytes": 18502168,
+    "total_alloc_bytes": 18502168,
+    "num_goroutines": 2
+  },
+  "accuracy": {
+    "task_completed": true,
+    "checks_passed": [
+      "task_completed",
+      "script_provider_replay"
+    ],
+    "checks_failed": null,
+    "tool_call_accuracy": 0
+  },
+  "local_estimates": {
+    "tokenizer": "cl100k_base",
+    "uses_fallback": false,
+    "input_estimate": 22470,
+    "output_estimate": 29
+  }
+}
