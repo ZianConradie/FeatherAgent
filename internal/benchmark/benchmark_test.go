@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/contextengine"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/tokens"
+	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/usage"
 )
 
@@ -38,6 +40,98 @@ func TestTokenBenchmarkWorkloads(t *testing.T) {
 				t.Fatalf("estimate accounting missing: %+v", result)
 			}
 		})
+	}
+}
+
+// TestBenchmarkRequestsIncludeRecallSchema verifies that the executable
+// benchmark registries advertise the real recall tool, that the assembler does
+// not inject schemas, and that recall overhead is measured for both main and
+// subagent requests without changing the workload fixtures.
+func TestBenchmarkRequestsIncludeRecallSchema(t *testing.T) {
+	var scenario Scenario
+	for _, workload := range Workloads() {
+		if workload.Name == "subagent_delegation" {
+			scenario = workload
+			break
+		}
+	}
+	if scenario.Name == "" {
+		t.Fatal("subagent_delegation workload is missing")
+	}
+	result := RunScenario(t, scenario)
+	profile := ProfileOutputFromResult(result, ProfileConfiguration{Model: "mock", ContextWindow: 128000})
+	if !profile.Requests.RecallSchemaPresent {
+		t.Fatalf("benchmark requests did not advertise recall: %+v", profile.Requests)
+	}
+	if profile.Requests.RecallSchemaMainTokens <= 0 {
+		t.Fatalf("main recall overhead was not measured: %+v", profile.Requests)
+	}
+	if profile.Requests.RecallSchemaSubagentTokens <= 0 {
+		t.Fatalf("subagent recall overhead was not measured: %+v", profile.Requests)
+	}
+	if profile.Requests.RecallSchemaTokens != profile.Requests.RecallSchemaMainTokens+profile.Requests.RecallSchemaSubagentTokens {
+		t.Fatalf("recall overhead was not reconciled: %+v", profile.Requests)
+	}
+	if profile.Requests.SubagentRequests <= 0 {
+		t.Fatalf("no subagent requests measured: %+v", profile.Requests)
+	}
+	if profile.Requests.TotalMain <= 0 {
+		t.Fatalf("no main requests measured: %+v", profile.Requests)
+	}
+}
+
+// TestBenchmarkRegistryIsExecutableAndAssemblerIsPassThrough proves the tool
+// registry is the authoritative schema source: every advertised tool resolves
+// to an executable implementation, recall appears exactly once, and request
+// assembly preserves the registry's tool list.
+func TestBenchmarkRegistryIsExecutableAndAssemblerIsPassThrough(t *testing.T) {
+	h := newHarness(t, t.TempDir(), harnessOptions{})
+	defer h.Close()
+
+	specs := h.Registry.Specs()
+	recallCount := 0
+	for _, spec := range specs {
+		tool, ok := h.Registry.Get(spec.Name)
+		if !ok {
+			t.Fatalf("advertised tool %q is not registered", spec.Name)
+		}
+		if tool.Spec().Name != spec.Name {
+			t.Fatalf("advertised tool %q resolves to %q", spec.Name, tool.Spec().Name)
+		}
+		if spec.Name == "recall" {
+			recallCount++
+			if _, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"list","limit":1}`)); err != nil {
+				t.Fatalf("recall tool is not executable: %v", err)
+			}
+		}
+	}
+	if recallCount != 1 {
+		t.Fatalf("recall advertised %d times, want exactly once", recallCount)
+	}
+
+	// Existing tool restrictions stay intact: opt-in registration without an
+	// archive must not silently advertise a non-functional recall tool.
+	bare, _, _, err := tools.NewSystemRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := bare.Get("recall"); ok {
+		t.Fatal("recall registered without an archive dependency")
+	}
+
+	assembled, err := contextengine.New("bench").AssembleRequest(context.Background(), agent.Request{
+		Model:    "mock",
+		Messages: []agent.Message{{Role: "user", Content: "hello"}},
+		Tools:    specs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(assembled.Tools, specs) {
+		t.Fatalf("assembler rewrote tool definitions:\n got %+v\nwant %+v", assembled.Tools, specs)
+	}
+	if assembled.Model != "mock" || len(assembled.Messages) != 1 {
+		t.Fatalf("assembler changed request contents: %+v", assembled)
 	}
 }
 

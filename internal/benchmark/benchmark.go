@@ -23,7 +23,9 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/archive"
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/contextengine"
 	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/skills"
@@ -294,6 +296,8 @@ type Harness struct {
 	child      *ScriptProvider
 	childTools *agent.Registry
 	fsForChild *tools.FileSystem
+	// archiveRoot isolates benchmark archives from the host workspace.
+	archiveRoot string
 }
 
 type harnessOptions struct {
@@ -311,7 +315,14 @@ func newHarness(t *testing.T, dir string, options harnessOptions) *Harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{FS: fs, WorkDir: dir, Todo: todo}); err != nil {
+	// Archives live outside the measured workspace so benchmark runs never
+	// contaminate the user's real archive or per-run results.
+	archiveRoot := filepath.Join(t.TempDir(), "archives")
+	mainArchive := archive.OpenSession(archiveRoot, "bench")
+	if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
+		FS: fs, WorkDir: dir, Todo: todo,
+		ArchiveSession: mainArchive, CurrentSessionID: "bench",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	store := sessions.NewStore(t.TempDir())
@@ -330,7 +341,7 @@ func newHarness(t *testing.T, dir string, options harnessOptions) *Harness {
 	tracker.SetSession("bench")
 	h := &Harness{
 		Dir: dir, Registry: registry, FS: fs, Process: process, Skills: skillManager,
-		Counter: counter, Tracker: tracker,
+		Counter: counter, Tracker: tracker, archiveRoot: archiveRoot,
 	}
 	h.MCP = mcp.NewManager(options.mcpDefs, registry, mcp.ManagerOptions{Registry: registry, Connect: options.mcpConnect})
 	h.Subagents = subagents.NewManager(subagents.Options{
@@ -344,10 +355,17 @@ func newHarness(t *testing.T, dir string, options harnessOptions) *Harness {
 			if err != nil {
 				return subagents.WorkerDeps{}, err
 			}
+			// The executable registry, not the request assembler, advertises the
+			// recall tool. Each worker gets its own archive dependency.
+			childArchive := archive.OpenSession(h.archiveRoot, "bench-subagent-"+id)
+			if err := childRegistry.Register(tools.NewRecallTool(childArchive, "bench-subagent-"+id)); err != nil {
+				return subagents.WorkerDeps{}, err
+			}
 			h.childTools, h.fsForChild = childRegistry, childFS
 			return subagents.WorkerDeps{Runtime: agent.Runtime{
 				Provider: &usage.Provider{Inner: h.child, Tracker: tracker, Counter: counter, Category: "subagent", AgentID: id},
 				Registry: childRegistry, Model: "mock", SystemPrompt: h.Prompt, Tokens: counter, Usage: tracker,
+				Assembler: contextengine.New("benchmark-subagent-" + id),
 			}}, nil
 		},
 	})
@@ -472,6 +490,10 @@ type Result struct {
 	InitialDetail    RequestDetail
 	// Component totals across all main requests
 	TotalDetail RequestDetail
+	// ChildDetail is the component totals across subagent requests.
+	ChildDetail RequestDetail
+	// ChildRounds is the number of subagent provider requests.
+	ChildRounds int
 	// Provider-reported usage (when available), separate from local estimates.
 	ProviderUsage ProviderUsage
 	// Latency measurements
@@ -581,6 +603,18 @@ type RequestProfile struct {
 	TotalAuxiliary      int            `json:"total_auxiliary"`
 	AuxiliaryByCategory map[string]int `json:"auxiliary_by_category"`
 	ToolCalls           int            `json:"tool_calls"`
+	// RecallSchemaMainTokens is the aggregate token cost of the recall tool
+	// schema across measured main requests.
+	RecallSchemaMainTokens int `json:"recall_schema_main_tokens"`
+	// RecallSchemaSubagentTokens is the aggregate cost across subagent requests.
+	RecallSchemaSubagentTokens int `json:"recall_schema_subagent_tokens"`
+	// RecallSchemaTokens is the combined main and subagent cost.
+	RecallSchemaTokens int `json:"recall_schema_tokens"`
+	// RecallSchemaPresent reports whether recall was advertised to measured
+	// requests. The executable registry, not the request assembler, provides it.
+	RecallSchemaPresent bool `json:"recall_schema_present"`
+	// SubagentRequests is the number of measured subagent provider requests.
+	SubagentRequests int `json:"subagent_requests"`
 	// AuxiliaryDetail is the token breakdown for auxiliary requests (e.g., compaction).
 	// It is included in the cumulative totals but separate from main request details.
 	AuxiliaryDetail RequestDetail `json:"auxiliary_detail,omitempty"`
@@ -672,6 +706,7 @@ func RunScenario(t *testing.T, scenario Scenario) Result {
 		Tokens:        h.Counter,
 		Usage:         h.Tracker,
 		OnTurnEnd:     h.MCP.EndTurn,
+		Assembler:     contextengine.New("benchmark-" + scenario.Name),
 	}
 	if scenario.Configure != nil {
 		scenario.Configure(t, h, &rt)
@@ -718,6 +753,7 @@ func RunScenario(t *testing.T, scenario Scenario) Result {
 
 	// Build total detail from all requests
 	var totalDetail RequestDetail
+	totalDetail.ToolSchemasBy = map[string]int{}
 	for _, req := range requests {
 		totalDetail.CorePrompt += req.Detail.CorePrompt
 		totalDetail.SoulPrompt += req.Detail.SoulPrompt
@@ -727,6 +763,9 @@ func RunScenario(t *testing.T, scenario Scenario) Result {
 		totalDetail.SubagentIndex += req.Detail.SubagentIndex
 		totalDetail.MCPIndex += req.Detail.MCPIndex
 		totalDetail.ToolSchemas += req.Detail.ToolSchemas
+		for name, tokens := range req.Detail.ToolSchemasBy {
+			totalDetail.ToolSchemasBy[name] += tokens
+		}
 		totalDetail.UserMessages += req.Detail.UserMessages
 		totalDetail.AssistantMessages += req.Detail.AssistantMessages
 		totalDetail.ToolCallArguments += req.Detail.ToolCallArguments
@@ -811,10 +850,17 @@ func RunScenario(t *testing.T, scenario Scenario) Result {
 	if h.child != nil {
 		childRequests, childCalls := h.child.snapshot()
 		measurement.ToolCalls += childCalls
+		measurement.ChildRounds = len(childRequests)
+		measurement.ChildDetail.ToolSchemasBy = map[string]int{}
 		for _, request := range childRequests {
 			if request.Total > measurement.PeakContext {
 				measurement.PeakContext = request.Total
 			}
+			measurement.ChildDetail.ToolSchemas += request.Detail.ToolSchemas
+			for name, tokens := range request.Detail.ToolSchemasBy {
+				measurement.ChildDetail.ToolSchemasBy[name] += tokens
+			}
+			measurement.ChildDetail.Total += request.Detail.Total
 		}
 	}
 
@@ -1057,11 +1103,16 @@ func ProfileOutputFromResult(result Result, config ProfileConfiguration) Profile
 			PeakContext:      result.PeakContext,
 		},
 		Requests: RequestProfile{
-			TotalMain:           result.MainRounds,
-			TotalAuxiliary:      result.AuxCalls,
-			AuxiliaryByCategory: result.AuxByCategory,
-			ToolCalls:           result.ToolCalls,
-			AuxiliaryDetail:     auxiliaryDetail,
+			TotalMain:                  result.MainRounds,
+			TotalAuxiliary:             result.AuxCalls,
+			AuxiliaryByCategory:        result.AuxByCategory,
+			ToolCalls:                  result.ToolCalls,
+			RecallSchemaMainTokens:     result.TotalDetail.ToolSchemasBy["recall"],
+			RecallSchemaSubagentTokens: result.ChildDetail.ToolSchemasBy["recall"],
+			RecallSchemaTokens:         result.TotalDetail.ToolSchemasBy["recall"] + result.ChildDetail.ToolSchemasBy["recall"],
+			RecallSchemaPresent:        result.TotalDetail.ToolSchemasBy["recall"] > 0 || result.ChildDetail.ToolSchemasBy["recall"] > 0,
+			SubagentRequests:           result.ChildRounds,
+			AuxiliaryDetail:            auxiliaryDetail,
 		},
 		Latency: result.Latency,
 		Memory:  result.Memory,

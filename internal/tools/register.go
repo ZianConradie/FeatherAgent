@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/archive"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/rtk"
 	"github.com/featheragent/featheragent/internal/skills"
@@ -58,7 +59,7 @@ func NewFileRegistry(workDir string) (*agent.Registry, *FileSystem, error) {
 	return registry, fs, err
 }
 
-// Milestone7Tools wires the web, memory, skills, todo and clarification tools.
+// Milestone7Tools wires the web, memory, skills, todo, clarification and recall tools.
 // Backends may be unavailable; their tools then return actionable errors.
 type Milestone7Tools struct {
 	FS             *FileSystem
@@ -73,6 +74,12 @@ type Milestone7Tools struct {
 	// Todo overrides the default legacy project checklist with an
 	// independently owned session/agent checklist.
 	Todo *TodoTool
+	// Recall provides historical record retrieval from the session archive.
+	Recall *RecallTool
+	// ArchiveSession provides persistent session archive storage.
+	ArchiveSession *archive.ArchiveSession
+	// CurrentSessionID is the ID of the current session for access control.
+	CurrentSessionID string
 }
 
 func RegisterMilestone7(registry *agent.Registry, options Milestone7Tools) error {
@@ -97,6 +104,17 @@ func RegisterMilestone7(registry *agent.Registry, options Milestone7Tools) error
 		&AskUserTool{Broker: options.Clarifications},
 	} {
 		if err := registry.Register(tool); err != nil {
+			return err
+		}
+	}
+	// Recall is opt-in and only advertised when an archive dependency exists.
+	if options.ArchiveSession != nil {
+		recall := NewRecallTool(options.ArchiveSession, options.CurrentSessionID)
+		if err := registry.Register(recall); err != nil {
+			return err
+		}
+	} else if options.Recall != nil {
+		if err := registry.Register(options.Recall); err != nil {
 			return err
 		}
 	}

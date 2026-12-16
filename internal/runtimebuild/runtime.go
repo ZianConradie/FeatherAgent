@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/archive"
 	"github.com/featheragent/featheragent/internal/compaction"
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/contextengine"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/permissions"
@@ -126,9 +128,13 @@ func mockRuntime(workingDir, sessionID string, interactive bool, store *sessions
 	if err != nil {
 		return agent.Runtime{}, err
 	}
+	// Share the single authoritative archive instance for this session.
+	archiveSession := archive.OpenSession(archiveRoot(store, workingDir), sessionID)
+	ctxEngine := contextengine.New(sessionID)
 	if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 		FS: filesystem, WorkDir: workingDir, Skills: skillManager, Clarifications: clarifications,
 		ApproveSkill: approveSkill, Todo: todo,
+		ArchiveSession: archiveSession, CurrentSessionID: sessionID,
 	}); err != nil {
 		return agent.Runtime{}, err
 	}
@@ -141,7 +147,7 @@ func mockRuntime(workingDir, sessionID string, interactive bool, store *sessions
 	side := &usage.Provider{Inner: base, Tracker: tracker, Counter: counter, Category: "btw"}
 	// The mock provider runs a fixed, harmless script; bypass mode keeps the
 	// deterministic CLI demo working without an approval surface.
-	return agent.Runtime{Provider: provider, SideProvider: side, Registry: registry, Model: "mock", Authorizer: permissionsManager, Tokens: counter, Usage: tracker, Close: manager.Close}, nil
+	return agent.Runtime{Provider: provider, SideProvider: side, Registry: registry, Model: "mock", Authorizer: permissionsManager, Tokens: counter, Usage: tracker, Close: manager.Close, Archive: archiveSession, Assembler: ctxEngine}, nil
 }
 
 // openSessionTodo binds the checklist to one session ID and recovers the
@@ -306,13 +312,19 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		if err != nil {
 			return agent.Runtime{}, nil, nil, nil, nil, err
 		}
+		// Share the single authoritative archive instance for this session and
+		// inject the Context Engine into live provider request assembly.
+		archiveSession := archive.OpenSession(archiveRoot(store, workingDir), sessionID)
 		if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 			FS: filesystem, WorkDir: workingDir, Skills: skillManager, Clarifications: clarifications,
 			Searcher: searcher, Fetcher: web.NewSafeFetcher(), Extractor: searcher,
 			ApproveSkill: approveSkill, CacheTTL: cfg.WebCacheTTL(), Todo: todo,
+			ArchiveSession: archiveSession, CurrentSessionID: sessionID,
 		}); err != nil {
 			return agent.Runtime{}, nil, nil, nil, nil, err
 		}
+		runtime.Archive = archiveSession
+		runtime.Assembler = contextengine.New(sessionID)
 		if cfg.Budget.MaxTokens > 0 || cfg.Budget.MaxCostUSD > 0 {
 			budget := &usage.Budget{Tracker: tracker, MaxTokens: cfg.Budget.MaxTokens, MaxCostUSD: cfg.Budget.MaxCostUSD}
 			if interactive {
@@ -425,6 +437,15 @@ func ConfiguredRuntime(cfg config.Config) (agent.Runtime, error) {
 func regTool(registry *agent.Registry, name string) agent.Tool {
 	tool, _ := registry.Get(name)
 	return tool
+}
+
+// archiveRoot returns the shared archive directory for a store. The fallback
+// keeps isolated runtime construction working when no session store is given.
+func archiveRoot(store *sessions.Store, fallback string) string {
+	if store == nil {
+		return filepath.Join(fallback, ".featheragent", "archives")
+	}
+	return filepath.Join(store.Root, "..", "archives")
 }
 
 // configureTerminal applies RTK configuration to the terminal tool.
@@ -560,13 +581,19 @@ func BuildSubagentManager(cfg config.Config, workDir, sessionID string, interact
 			}
 			return childPermissions.Broker().Approve(ctx, permissions.ApprovalInfo{ToolName: "skill", Arguments: string(request.Arguments), Reason: "persistent skill changes always require explicit approval"})
 		}
+		// Share the single authoritative archive instance for this subagent and
+		// route its provider requests through an isolated Context Engine.
+		archiveSession := archive.OpenSession(archiveRoot(store, workDir), id)
+		childRuntime.Assembler = contextengine.New(id)
 		if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 			FS: childFS, WorkDir: workDir, Skills: skillManager, Clarifications: childClarifications,
 			Searcher: searcher, Fetcher: web.NewSafeFetcher(), Extractor: searcher,
 			ApproveSkill: approveSkill, CacheTTL: cfg.WebCacheTTL(), Todo: todo,
+			ArchiveSession: archiveSession, CurrentSessionID: id,
 		}); err != nil {
 			return subagents.WorkerDeps{}, err
 		}
+		childRuntime.Archive = archiveSession
 		if manager != nil {
 			if err := registry.Register(&subagents.MessageTool{Manager: manager, Sender: id, Parent: false}); err != nil {
 				return subagents.WorkerDeps{}, err

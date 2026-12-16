@@ -2,11 +2,16 @@ package sessions
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/archive"
+	"github.com/featheragent/featheragent/internal/contextengine"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/skills"
 	"github.com/featheragent/featheragent/internal/usage"
@@ -23,7 +28,13 @@ type Runtime struct {
 	// Subagents is a *subagents.Manager when orchestration is configured. It is
 	// intentionally an interface here to keep session persistence independent
 	// of the orchestration package.
-	Subagents   any
+	Subagents any
+	// ContextEngine provides centralized context tracking for this session.
+	// When non-nil, it records context metadata and integrates with the request
+	// pipeline while preserving existing behavior.
+	ContextEngine contextengine.ContextEngine
+	// Archive provides persistent session archive storage.
+	Archive     *archive.ArchiveSession
 	persistence sync.Mutex
 	historyMu   sync.RWMutex
 }
@@ -47,7 +58,38 @@ func Resume(store *Store, id string, runtime agent.Runtime) (*Runtime, error) {
 			}
 		}
 	}
-	return &Runtime{Agent: runtime, Store: store, Session: session.Metadata}, nil
+	// Reuse the request assembler injected at construction time so the same
+	// session-scoped Context Engine records and assembles every request.
+	ctxEngine, _ := runtime.Assembler.(contextengine.ContextEngine)
+	if ctxEngine == nil {
+		ctxEngine = contextengine.New(session.Metadata.ID)
+		runtime.Assembler = ctxEngine
+	}
+	// Record system prompt if present
+	if runtime.SystemPrompt != "" {
+		ctxEngine.RecordMessage("system", runtime.SystemPrompt, "", session.Metadata.ID)
+	}
+	// Record existing history in context engine
+	for _, msg := range session.Messages {
+		ctxEngine.RecordMessage(msg.Role, msg.Content, msg.ToolCallID, session.Metadata.ID)
+	}
+	// Load or create session archive. The runtime construction path and every
+	// resume path must share the single authoritative instance for this
+	// session; a mismatched instance is replaced by the shared one.
+	archiveSession, _ := runtime.Archive.(*archive.ArchiveSession)
+	if archiveSession == nil || archiveSession.SessionID != session.Metadata.ID {
+		archiveSession = archive.OpenSession(filepath.Join(store.Root, "..", "archives"), session.Metadata.ID)
+		runtime.Archive = archiveSession
+	} else {
+		archiveSession.EnsureLoaded()
+	}
+	return &Runtime{
+		Agent:         runtime,
+		Store:         store,
+		Session:       session.Metadata,
+		ContextEngine: ctxEngine,
+		Archive:       archiveSession,
+	}, nil
 }
 
 func (r *Runtime) Run(ctx context.Context, input string) (<-chan agent.Event, <-chan agent.Result) {
@@ -90,6 +132,11 @@ func (r *Runtime) Compact(ctx context.Context) (agent.CompactionResult, error) {
 		if err := r.appendRecord(Record{Type: "compaction", Content: result.Summary, Context: result.Context}); err != nil {
 			return agent.CompactionResult{}, err
 		}
+		if r.Archive != nil {
+			if _, err := r.Archive.AddCompaction(result.Summary, result.Removed, ""); err != nil {
+				return agent.CompactionResult{}, fmt.Errorf("archive compaction: %w", err)
+			}
+		}
 		r.updateAgentHistory(result.Context)
 		if r.Agent.InvalidateContext != nil {
 			r.Agent.InvalidateContext()
@@ -125,6 +172,12 @@ func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-
 				r.finish(out, results, "", fmt.Errorf("persist user message: %w", err))
 				return
 			}
+			if r.Archive != nil {
+				if _, err := r.Archive.AddUserMessage(input, ""); err != nil {
+					r.finish(out, results, "", fmt.Errorf("archive user message: %w", err))
+					return
+				}
+			}
 			if r.metadataTitle() == "" {
 				if title := PromptTitle(input); title != "" && r.Store.SetTitle(r.Session.ID, title) == nil {
 					r.setTitle(title)
@@ -135,6 +188,11 @@ func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-
 		defer cancel()
 		var events <-chan agent.Event
 		var result <-chan agent.Result
+		// Record initial user message in context engine (pass-through mode)
+		if r.ContextEngine != nil && input != "" {
+			r.ContextEngine.RecordMessage("user", input, "", r.Session.ID)
+		}
+
 		if mailboxOnly {
 			events, result = runtime.ResumeMailbox(runCtx)
 		} else {
@@ -143,6 +201,7 @@ func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-
 		var persistErr error
 		var activeThought string
 		var activeThoughtStarted time.Time
+		var assistantMessage strings.Builder
 		flushReasoning := func(duration time.Duration) {
 			if activeThought == "" {
 				return
@@ -159,6 +218,18 @@ func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-
 			activeThought = ""
 			activeThoughtStarted = time.Time{}
 		}
+		flushAssistantMessage := func() {
+			if assistantMessage.Len() == 0 {
+				return
+			}
+			if persistErr == nil && r.Archive != nil {
+				text := assistantMessage.String()
+				if _, err := r.Archive.AddAssistantMessage(text, nil, ""); err != nil {
+					persistErr = fmt.Errorf("archive assistant message: %w", err)
+				}
+			}
+			assistantMessage.Reset()
+		}
 		for event := range events {
 			switch event.Type {
 			case agent.EventReasoningDelta, agent.EventReasoningSummary:
@@ -168,11 +239,16 @@ func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-
 				activeThought += event.Text
 			case agent.EventReasoningDone, agent.EventReasoningBlockDone:
 				flushReasoning(event.ReasoningDuration)
+			case agent.EventTextDelta:
+				assistantMessage.WriteString(event.Text)
+				// Don't persist individual deltas - accumulate them
 			default:
 				// Persist accumulated reasoning before any subsequent assistant
 				// text, tool call or terminal event so record order matches the
 				// displayed chronology.
 				flushReasoning(0)
+				// Flush accumulated assistant message before tool calls or completion
+				flushAssistantMessage()
 			}
 			if persistErr == nil {
 				persistErr = r.persist(event)
@@ -267,6 +343,8 @@ func (r *Runtime) persist(event agent.Event) error {
 	record := Record{}
 	switch event.Type {
 	case agent.EventTextDelta:
+		// Aggregate deltas - don't persist individual deltas
+		// Final assistant message is recorded on EventCompleted or next assistant event
 		record.Type, record.Content = "assistant_delta", event.Text
 	case agent.EventReasoningDelta, agent.EventReasoningSummary:
 		return nil
@@ -275,6 +353,12 @@ func (r *Runtime) persist(event agent.Event) error {
 	case agent.EventToolCalls:
 		record.Type, record.Calls = "tool_calls", event.Calls
 		record.Content = event.Text
+		// Record tool calls to context engine
+		if r.ContextEngine != nil {
+			for _, call := range event.Calls {
+				r.ContextEngine.RecordToolCall(call.Name, call.ID, string(call.Arguments), r.Session.ID)
+			}
+		}
 	case agent.EventToolStarted:
 		record.Type, record.Call, record.ToolName = "tool_started", event.Call, event.ToolName
 	case agent.EventToolCompleted, agent.EventToolFailed:
@@ -286,10 +370,28 @@ func (r *Runtime) persist(event agent.Event) error {
 			record.Error = event.Err.Error()
 			record.Output = "tool error: " + record.Error
 		}
+		// Record tool result to context engine and archive
+		if r.ContextEngine != nil && event.Call != nil {
+			r.ContextEngine.RecordToolResult(event.ToolName, event.Call.ID, event.Output, errorString(event.Err), r.Session.ID)
+		}
+		if r.Archive != nil && event.Call != nil {
+			if err := archiveToolResult(r.Archive, event.ToolName, event.Call, event.Output, record.ID); err != nil {
+				return fmt.Errorf("archive tool result: %w", err)
+			}
+		}
 	case agent.EventSteerAdded:
 		record.Type, record.Content = "steering_message", event.Text
 	case agent.EventContextCompacted:
 		record.Type, record.Content, record.Context = "compaction", event.Text, event.Messages
+		// Record compaction to context engine and archive
+		if r.ContextEngine != nil {
+			r.ContextEngine.RecordCompaction(event.Text, len(event.Messages), r.Session.ID)
+		}
+		if r.Archive != nil {
+			if _, err := r.Archive.AddCompaction(event.Text, len(event.Messages), record.ID); err != nil {
+				return fmt.Errorf("archive compaction: %w", err)
+			}
+		}
 	case agent.EventTodoUpdated:
 		record.Type, record.Content = "todo_updated", string(event.Data)
 	case agent.EventAgentMessage:
@@ -324,8 +426,85 @@ func errorString(err error) string {
 	return err.Error()
 }
 
+// archiveToolResult stores a completed tool result under the most specific
+// archive record type available. File reads and terminal commands keep their
+// structured identity so recall can find them by path or command; every other
+// tool result is stored generically.
+func archiveToolResult(session *archive.ArchiveSession, toolName string, call *agent.ToolCall, output, originalID string) error {
+	switch toolName {
+	case "read_file":
+		var input struct {
+			Path   string `json:"path"`
+			Offset int    `json:"offset"`
+			Limit  int    `json:"limit"`
+		}
+		if err := json.Unmarshal(call.Arguments, &input); err == nil && input.Path != "" {
+			rng := ""
+			if input.Offset != 0 || input.Limit != 0 {
+				rng = fmt.Sprintf("%d:%d", input.Offset, input.Limit)
+			}
+			_, err := session.AddFileRead(input.Path, rng, output, originalID)
+			return err
+		}
+	case "terminal":
+		var input struct {
+			Command string `json:"command"`
+		}
+		if err := json.Unmarshal(call.Arguments, &input); err == nil && input.Command != "" {
+			_, err := session.AddCommandExecution(input.Command, 0, output, originalID)
+			return err
+		}
+	}
+	_, err := session.AddToolResult(toolName, output, originalID)
+	return err
+}
+
 func (r *Runtime) appendRecord(record Record) error {
 	r.persistence.Lock()
 	defer r.persistence.Unlock()
 	return r.Store.Append(r.Session.ID, record)
+}
+
+// ArchiveStore returns the archive store for this runtime.
+func (r *Runtime) ArchiveStore() *archive.ArchiveStore {
+	if r.Store == nil {
+		return nil
+	}
+	return archive.OpenArchiveStore(filepath.Join(r.Store.Root, "..", "archives"))
+}
+
+// RecordUserMessage records a user message in both the context engine and archive.
+func (r *Runtime) RecordUserMessage(content string) {
+	if r.ContextEngine != nil {
+		r.ContextEngine.RecordMessage("user", content, "", r.Session.ID)
+	}
+	if r.Archive != nil {
+		r.Archive.AddUserMessage(content, "")
+	}
+}
+
+// RecordAssistantMessage records an assistant message in both the context engine and archive.
+func (r *Runtime) RecordAssistantMessage(content string, toolCalls []agent.ToolCall) {
+	if r.ContextEngine != nil {
+		r.ContextEngine.RecordAssistantMessage(content, toolCalls, r.Session.ID)
+	}
+	if r.Archive != nil {
+		r.Archive.AddAssistantMessage(content, toolCalls, "")
+	}
+}
+
+// SaveArchive persists the archive to disk.
+func (r *Runtime) SaveArchive() error {
+	if r.Archive == nil {
+		return nil
+	}
+	return r.Archive.Save()
+}
+
+// ArchiveIntegrityCheck verifies the archive integrity.
+func (r *Runtime) ArchiveIntegrityCheck() (valid, total int, err error) {
+	if r.Archive == nil {
+		return 0, 0, nil
+	}
+	return r.Archive.IntegrityCheck()
 }

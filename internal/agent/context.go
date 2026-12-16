@@ -75,13 +75,21 @@ func (r *Runtime) complete(ctx context.Context, messages []Message, tools []Tool
 }
 
 func (r *Runtime) streamOnce(ctx context.Context, messages []Message, tools []ToolSpec, emit func(Event) bool) (string, []ToolCall, error) {
-	stream, errorsOut := r.Provider.Stream(ctx, Request{
+	request := Request{
 		Model:           r.Model,
 		Effort:          r.Effort,
 		Messages:        messages,
 		Tools:           tools,
 		MaxOutputTokens: r.MaxOutputTokens,
-	})
+	}
+	if r.Assembler != nil {
+		assembled, err := r.Assembler.AssembleRequest(ctx, request)
+		if err != nil {
+			return "", nil, err
+		}
+		request = assembled
+	}
+	stream, errorsOut := r.Provider.Stream(ctx, request)
 	var response string
 	var calls []ToolCall
 	lastActivity := time.Time{}

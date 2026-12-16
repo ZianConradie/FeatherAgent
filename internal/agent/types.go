@@ -67,6 +67,14 @@ type Provider interface {
 	Stream(context.Context, Request) (<-chan StreamEvent, <-chan error)
 }
 
+// RequestAssembler builds the provider request for one model round. It must
+// preserve every existing request field and provider setting; the Context
+// Engine uses it only to add session-scoped request context such as the recall
+// tool schema. A nil assembler means the request is sent unchanged.
+type RequestAssembler interface {
+	AssembleRequest(context.Context, Request) (Request, error)
+}
+
 type Tool interface {
 	Spec() ToolSpec
 	Execute(context.Context, json.RawMessage) (string, error)
@@ -314,6 +322,15 @@ type Runtime struct {
 	OnTurnEnd func()
 	// MCP holds an optional integration manager for interface overlays.
 	MCP any
+	// Archive holds the session archive for recall tool persistence.
+	Archive interface {
+		IsDisabled() bool
+		SetDisabled(bool)
+		Load() error
+	}
+	// Assembler, when set, assembles every provider request. Production
+	// runtimes inject the session Context Engine here.
+	Assembler RequestAssembler
 }
 
 type dynamicEntry struct {
