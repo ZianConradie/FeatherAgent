@@ -12,11 +12,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/sessions/lockfile"
 )
 
 const MaxRecordBytes = 16 << 20
@@ -61,15 +61,99 @@ type Session struct {
 
 type Store struct {
 	Root string
-	mu   sync.Mutex
 }
 
-var storeLocks sync.Map
-
-func (s *Store) lock() *sync.Mutex {
-	v, _ := storeLocks.LoadOrStore(filepath.Clean(s.Root), &sync.Mutex{})
-	return v.(*sync.Mutex)
+// sessionLockPath returns the per-session lock file path. Using a per-session
+// lock avoids unnecessary contention between unrelated sessions and matches
+// the session-scoped directory layout.
+func (s *Store) sessionLockPath(id string) string {
+	return filepath.Join(s.Root, id, ".session.lock")
 }
+
+// processLock acquires an exclusive OS-level file lock for a single session.
+// The lock file lives inside the session directory so separate processes
+// coordinating the same session contend only on that session's lock.
+//
+// The session ID must be validated before calling this function. For operations
+// that target a specific session, callers must validate the ID first. For
+// store-level operations (Create, List), pass an empty string.
+//
+// This function does NOT create session directories for existing sessions.
+// The session directory must already exist. This prevents unintended directory
+// creation when opening nonexistent sessions.
+func (s *Store) processLock(id string) (*os.File, error) {
+	if id != "" && !validID(id) {
+		return nil, fmt.Errorf("invalid session id %q", id)
+	}
+	// For store-level operations (Create, List), use a store-root lock file
+	if id == "" {
+		if err := os.MkdirAll(s.Root, 0700); err != nil {
+			return nil, err
+		}
+		lockPath := filepath.Join(s.Root, ".store.lock")
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return nil, err
+		}
+		if err = lockfile.Lock(f); err != nil {
+			f.Close()
+			return nil, err
+		}
+		return f, nil
+	}
+	// For specific sessions, validate the path is safe before proceeding
+	lockPath := s.sessionLockPath(id)
+	if err := validateLockPath(s.Root, lockPath); err != nil {
+		return nil, err
+	}
+	// Check if session directory exists - do not create it
+	sessionDir := filepath.Join(s.Root, id)
+	info, err := os.Stat(sessionDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("session %q does not exist", id)
+		}
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("session %q exists but is not a directory", id)
+	}
+	// Now open or create the lock file within the existing session directory
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = lockfile.Lock(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// validateLockPath ensures the lock path is within the store root and does
+// not contain path traversal sequences.
+func validateLockPath(root, lockPath string) error {
+	// Resolve to absolute paths
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	absLock, err := filepath.Abs(lockPath)
+	if err != nil {
+		return err
+	}
+	// Ensure lock path is within root
+	rel, err := filepath.Rel(absRoot, absLock)
+	if err != nil {
+		return err
+	}
+	// Check for path traversal
+	if strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return fmt.Errorf("lock path %q is outside store root %q", lockPath, root)
+	}
+	return nil
+}
+func unlockProcess(f *os.File) { _ = lockfile.Unlock(f); _ = f.Close() }
 
 func NewStore(root string) *Store { return &Store{Root: root} }
 
@@ -82,9 +166,12 @@ func DefaultStore() (*Store, error) {
 }
 
 func (s *Store) Create(workingDir string) (Metadata, error) {
-	lock := s.lock()
-	lock.Lock()
-	defer lock.Unlock()
+	// Use store-level lock for the duration of session creation
+	process, err := s.processLock("")
+	if err != nil {
+		return Metadata{}, err
+	}
+	defer unlockProcess(process)
 	resolved, err := filepath.Abs(workingDir)
 	if err != nil {
 		return Metadata{}, err
@@ -128,12 +215,14 @@ func (s *Store) Create(workingDir string) (Metadata, error) {
 }
 
 func (s *Store) Append(id string, record Record) error {
-	lock := s.lock()
-	lock.Lock()
-	defer lock.Unlock()
 	if !validID(id) {
 		return fmt.Errorf("invalid session id %q", id)
 	}
+	process, err := s.processLock(id)
+	if err != nil {
+		return err
+	}
+	defer unlockProcess(process)
 	if record.Type == "" {
 		return errors.New("session record type is required")
 	}
@@ -167,8 +256,16 @@ func (s *Store) Append(id string, record Record) error {
 	if len(data)+1 > MaxRecordBytes {
 		return fmt.Errorf("session record exceeds %d-byte limit", MaxRecordBytes)
 	}
-	if _, err := file.Write(append(data, '\n')); err != nil {
-		return err
+	buf := append(data, '\n')
+	for len(buf) > 0 {
+		n, e := file.Write(buf)
+		if e != nil {
+			return e
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		buf = buf[n:]
 	}
 	return file.Sync()
 }
@@ -190,7 +287,7 @@ func recoverTail(file *os.File) (int64, error) {
 			}
 			var record Record
 			if json.Unmarshal(line[:len(line)-1], &record) != nil || record.Type == "" {
-				return 0, fmt.Errorf("invalid JSONL record at byte %d", lastGood)
+				return 0, fmt.Errorf("session history is corrupt at byte %d; preserve the session file and repair from a trusted backup", lastGood)
 			}
 			lastGood = offset
 		}
@@ -214,12 +311,14 @@ func recoverTail(file *os.File) (int64, error) {
 }
 
 func (s *Store) Load(id string) (Session, error) {
-	lock := s.lock()
-	lock.Lock()
-	defer lock.Unlock()
 	if !validID(id) {
 		return Session{}, fmt.Errorf("invalid session id %q", id)
 	}
+	process, err := s.processLock(id)
+	if err != nil {
+		return Session{}, err
+	}
+	defer unlockProcess(process)
 	dir := filepath.Join(s.Root, id)
 	metadataBytes, err := os.ReadFile(filepath.Join(dir, "session.json"))
 	if err != nil {
@@ -272,9 +371,11 @@ func (s *Store) Load(id string) (Session, error) {
 }
 
 func (s *Store) List() ([]Metadata, error) {
-	lock := s.lock()
-	lock.Lock()
-	defer lock.Unlock()
+	process, err := s.processLock("")
+	if err != nil {
+		return nil, err
+	}
+	defer unlockProcess(process)
 	entries, err := os.ReadDir(s.Root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil

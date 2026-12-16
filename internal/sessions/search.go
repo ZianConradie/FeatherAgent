@@ -126,6 +126,14 @@ func (s *Store) scanSearchFile(id, query string, limit int, out *[]SearchMatch) 
 	return s.scanSearchFileContext(context.Background(), id, query, limit, out)
 }
 func (s *Store) scanSearchFileContext(ctx context.Context, id, query string, limit int, out *[]SearchMatch) error {
+	if !validID(id) {
+		return fmt.Errorf("invalid session id %q", id)
+	}
+	process, lockErr := s.processLock(id)
+	if lockErr != nil {
+		return lockErr
+	}
+	defer unlockProcess(process)
 	f, e := os.Open(filepath.Join(s.Root, id, "events.jsonl"))
 	if e != nil {
 		return e
@@ -186,19 +194,27 @@ func (s *Store) findAround(id, target string, window int) ([]SearchMatch, error)
 	return s.findAroundContext(context.Background(), id, target, window)
 }
 func (s *Store) findAroundContext(ctx context.Context, id, target string, window int) ([]SearchMatch, error) {
+	if !validID(id) {
+		return nil, fmt.Errorf("invalid session id %q", id)
+	}
+	process, lockErr := s.processLock(id)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlockProcess(process)
 	const pageSize = 256
 	for off := 0; ; off += pageSize {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		page, err := s.LoadPage(id, off, pageSize)
+		page, err := s.loadPageLocked(id, off, pageSize, 0, false)
 		if err != nil {
 			return nil, err
 		}
 		for i, r := range page.Records {
 			if r.ID == target {
 				begin := max(0, off+i-window)
-				tail, err := s.LoadPage(id, begin, 2*window+1)
+				tail, err := s.loadPageLocked(id, begin, 2*window+1, 0, false)
 				if err != nil {
 					return nil, err
 				}
@@ -266,6 +282,11 @@ func (s *Store) ScanSubagentRecords(id string) ([]Record, error) {
 	if !validID(id) {
 		return nil, fmt.Errorf("invalid session id %q", id)
 	}
+	process, lockErr := s.processLock(id)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlockProcess(process)
 	f, err := os.Open(filepath.Join(s.Root, id, "events.jsonl"))
 	if err != nil {
 		return nil, err

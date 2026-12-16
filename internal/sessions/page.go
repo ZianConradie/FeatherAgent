@@ -20,13 +20,13 @@ type RecordPage struct {
 // LoadPage decodes only the requested records into memory; the JSONL stream is
 // scanned linearly so offsets remain stable and older transcript slices remain reachable.
 func (s *Store) LoadPage(id string, offset, limit int) (RecordPage, error) {
-	return s.loadPage(id, offset, limit, 0, false)
+	return s.loadPage(id, offset, limit, 0, false, false)
 }
 
 const MaxHistoryPageBytes = 8 << 20
 
 func (s *Store) LoadPageBounded(id string, offset, limit int) (RecordPage, error) {
-	return s.loadPage(id, offset, limit, MaxHistoryPageBytes, false)
+	return s.loadPage(id, offset, limit, MaxHistoryPageBytes, false, false)
 }
 
 // LoadPageBefore returns a bounded suffix ending before end.
@@ -34,18 +34,29 @@ func (s *Store) LoadPageBefore(id string, end, limit int) (RecordPage, error) {
 	if end < 1 || limit < 1 || limit > 1000 {
 		return RecordPage{}, errors.New("invalid history page bounds")
 	}
-	return s.loadPage(id, max(0, end-limit), min(end, limit), MaxHistoryPageBytes, true)
+	return s.loadPage(id, max(0, end-limit), min(end, limit), MaxHistoryPageBytes, true, false)
 }
 
-func (s *Store) loadPage(id string, offset, limit, maxBytes int, backwards bool) (RecordPage, error) {
+// loadPageLocked is like loadPage but assumes the caller already holds the
+// process lock for the session. It is used by operations that acquire the lock
+// once and then read multiple pages without releasing it.
+func (s *Store) loadPageLocked(id string, offset, limit, maxBytes int, backwards bool) (RecordPage, error) {
+	return s.loadPage(id, offset, limit, maxBytes, backwards, true)
+}
+
+func (s *Store) loadPage(id string, offset, limit, maxBytes int, backwards bool, locked bool) (RecordPage, error) {
 	if offset < 0 || limit < 1 || limit > 1000 {
 		return RecordPage{}, errors.New("invalid history page bounds")
 	}
-	lock := s.lock()
-	lock.Lock()
-	defer lock.Unlock()
 	if !validID(id) {
 		return RecordPage{}, fmt.Errorf("invalid session id %q", id)
+	}
+	if !locked {
+		process, e := s.processLock(id)
+		if e != nil {
+			return RecordPage{}, e
+		}
+		defer unlockProcess(process)
 	}
 	b, e := os.ReadFile(filepath.Join(s.Root, id, "session.json"))
 	if e != nil {

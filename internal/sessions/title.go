@@ -18,12 +18,14 @@ func (s *Store) SetTitle(id, title string) error {
 	if utf8.RuneCountInString(title) > 120 {
 		return errors.New("session title is too long")
 	}
-	lock := s.lock()
-	lock.Lock()
-	defer lock.Unlock()
 	if !validID(id) {
 		return errors.New("invalid session id")
 	}
+	process, err := s.processLock(id)
+	if err != nil {
+		return err
+	}
+	defer unlockProcess(process)
 	path := filepath.Join(s.Root, id, "session.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
