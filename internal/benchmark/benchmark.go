@@ -8,6 +8,7 @@
 package benchmark
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -298,6 +299,7 @@ type Harness struct {
 	fsForChild *tools.FileSystem
 	// archiveRoot isolates benchmark archives from the host workspace.
 	archiveRoot string
+	mainArchive *archive.ArchiveSession
 }
 
 type harnessOptions struct {
@@ -341,7 +343,7 @@ func newHarness(t *testing.T, dir string, options harnessOptions) *Harness {
 	tracker.SetSession("bench")
 	h := &Harness{
 		Dir: dir, Registry: registry, FS: fs, Process: process, Skills: skillManager,
-		Counter: counter, Tracker: tracker, archiveRoot: archiveRoot,
+		Counter: counter, Tracker: tracker, archiveRoot: archiveRoot, mainArchive: mainArchive,
 	}
 	h.MCP = mcp.NewManager(options.mcpDefs, registry, mcp.ManagerOptions{Registry: registry, Connect: options.mcpConnect})
 	h.Subagents = subagents.NewManager(subagents.Options{
@@ -361,11 +363,17 @@ func newHarness(t *testing.T, dir string, options harnessOptions) *Harness {
 			if err := childRegistry.Register(tools.NewRecallTool(childArchive, "bench-subagent-"+id)); err != nil {
 				return subagents.WorkerDeps{}, err
 			}
+			childEngine := contextengine.New("benchmark-subagent-" + id)
+			contextengine.ConfigurePipeline(childEngine, contextengine.PipelineConfig{Archive: childArchive, Counter: counter})
 			h.childTools, h.fsForChild = childRegistry, childFS
 			return subagents.WorkerDeps{Runtime: agent.Runtime{
 				Provider: &usage.Provider{Inner: h.child, Tracker: tracker, Counter: counter, Category: "subagent", AgentID: id},
 				Registry: childRegistry, Model: "mock", SystemPrompt: h.Prompt, Tokens: counter, Usage: tracker,
-				Assembler: contextengine.New("benchmark-subagent-" + id),
+				Archive: childArchive, Assembler: childEngine,
+				InvalidateContext: func() {
+					childFS.InvalidateReads()
+					contextengine.InvalidateActiveContext(childEngine)
+				},
 			}}, nil
 		},
 	})
@@ -500,6 +508,9 @@ type Result struct {
 	Latency LatencyMetrics
 	// Memory measurements
 	Memory MemoryMetrics
+	// Archive storage and retrieval bookkeeping for this isolated run.
+	ArchiveRecords int   `json:"archive_records,omitempty"`
+	ArchiveBytes   int64 `json:"archive_bytes,omitempty"`
 	// Functional checks
 	ChecksPassed []string
 	ChecksFailed []string
@@ -541,13 +552,84 @@ type RequestLatency struct {
 
 // MemoryMetrics captures Go runtime memory statistics.
 type MemoryMetrics struct {
-	InitialHeapBytes  uint64 `json:"initial_heap_bytes"`
-	PeakHeapBytes     uint64 `json:"peak_heap_bytes"`
-	FinalHeapBytes    uint64 `json:"final_heap_bytes"`
-	InitialAllocBytes uint64 `json:"initial_alloc_bytes"`
-	FinalAllocBytes   uint64 `json:"final_alloc_bytes"`
-	TotalAllocBytes   uint64 `json:"total_alloc_bytes"`
-	NumGoroutines     int    `json:"num_goroutines"`
+	InitialHeapBytes        uint64 `json:"initial_heap_bytes"`
+	PeakHeapBytes           uint64 `json:"peak_heap_bytes"`
+	FinalHeapBytes          uint64 `json:"final_heap_bytes"`
+	InitialAllocBytes       uint64 `json:"initial_alloc_bytes"`
+	FinalAllocBytes         uint64 `json:"final_alloc_bytes"`
+	TotalAllocBytes         uint64 `json:"total_alloc_bytes"`
+	TokenizerInitAllocBytes uint64 `json:"tokenizer_init_alloc_bytes,omitempty"`
+	TokenizerInitHeapBytes  uint64 `json:"tokenizer_init_heap_bytes,omitempty"`
+	NumGoroutines           int    `json:"num_goroutines"`
+}
+
+var (
+	tokenizerProbeOnce sync.Once
+	tokenizerInitAlloc uint64
+	tokenizerInitHeap  uint64
+)
+
+// primeTokenizerAndMeasure initializes the embedded tokenizer vocabulary once,
+// outside workload measurement, and records its allocation cost separately from
+// pipeline/optimization overhead.
+func primeTokenizerAndMeasure() (uint64, uint64) {
+	tokenizerProbeOnce.Do(func() {
+		var before runtime.MemStats
+		runtime.ReadMemStats(&before)
+		tokens.New().CountText("tokenizer initialization probe")
+		runtime.GC()
+		var after runtime.MemStats
+		runtime.ReadMemStats(&after)
+		if after.TotalAlloc > before.TotalAlloc {
+			tokenizerInitAlloc = after.TotalAlloc - before.TotalAlloc
+		}
+		if after.HeapAlloc > before.HeapAlloc {
+			tokenizerInitHeap = after.HeapAlloc - before.HeapAlloc
+		}
+	})
+	return tokenizerInitAlloc, tokenizerInitHeap
+}
+
+// heapPeakSampler periodically samples heap usage while a scenario runs.
+type heapPeakSampler struct {
+	stopCh chan struct{}
+	doneCh chan uint64
+	once   sync.Once
+	peak   uint64
+}
+
+func startHeapPeakSampler() *heapPeakSampler {
+	p := &heapPeakSampler{
+		stopCh: make(chan struct{}),
+		doneCh: make(chan uint64, 1),
+	}
+	go func() {
+		var peak uint64
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-p.stopCh:
+				p.doneCh <- peak
+				return
+			case <-ticker.C:
+				var stats runtime.MemStats
+				runtime.ReadMemStats(&stats)
+				if stats.HeapAlloc > peak {
+					peak = stats.HeapAlloc
+				}
+			}
+		}
+	}()
+	return p
+}
+
+func (p *heapPeakSampler) stop() uint64 {
+	p.once.Do(func() {
+		close(p.stopCh)
+		p.peak = <-p.doneCh
+	})
+	return p.peak
 }
 
 // ProfileOutput is the machine-readable JSON result for one workload.
@@ -560,10 +642,19 @@ type ProfileOutput struct {
 	Cost          CostProfile          `json:"cost,omitempty"`
 	Latency       LatencyMetrics       `json:"latency"`
 	Memory        MemoryMetrics        `json:"memory"`
+	Archive       *ArchiveMetrics      `json:"archive,omitempty"`
 	Accuracy      AccuracyProfile      `json:"accuracy"`
 	// Local estimates are always cl100k_base. Provider-reported values are
 	// recorded separately when available.
 	LocalEstimates LocalEstimates `json:"local_estimates"`
+}
+
+// ArchiveMetrics records archive storage overhead for one isolated benchmark
+// run. Records are the count of persisted archive JSONL entries across main
+// and subagent archives; bytes are the on-disk JSONL size.
+type ArchiveMetrics struct {
+	Records int   `json:"records"`
+	Bytes   int64 `json:"bytes"`
 }
 
 // ProfileConfiguration records the environment for reproducibility.
@@ -652,9 +743,14 @@ type AccuracyProfile struct {
 
 func RunScenario(t *testing.T, scenario Scenario) Result {
 	t.Helper()
+	// Initialise the tokenizer once outside the measured region so vocabulary
+	// load allocations are reported separately from optimization overhead.
+	tokenizerInitAllocBytes, tokenizerInitHeapBytes := primeTokenizerAndMeasure()
 	// Record memory baseline
 	var memBefore runtime.MemStats
 	runtime.ReadMemStats(&memBefore)
+	peakSampler := startHeapPeakSampler()
+	defer peakSampler.stop()
 	startTime := time.Now()
 
 	dir := t.TempDir()
@@ -694,6 +790,8 @@ func RunScenario(t *testing.T, scenario Scenario) Result {
 		})
 	}
 
+	mainEngine := contextengine.New("benchmark-" + scenario.Name)
+	contextengine.ConfigurePipeline(mainEngine, contextengine.PipelineConfig{Archive: h.mainArchive, Counter: h.Counter})
 	rt := agent.Runtime{
 		Provider:      &usage.Provider{Inner: mainProvider, Tracker: h.Tracker, Counter: h.Counter, Category: "main"},
 		Registry:      h.Registry,
@@ -706,7 +804,12 @@ func RunScenario(t *testing.T, scenario Scenario) Result {
 		Tokens:        h.Counter,
 		Usage:         h.Tracker,
 		OnTurnEnd:     h.MCP.EndTurn,
-		Assembler:     contextengine.New("benchmark-" + scenario.Name),
+		Archive:       h.mainArchive,
+		Assembler:     mainEngine,
+		InvalidateContext: func() {
+			h.FS.InvalidateReads()
+			contextengine.InvalidateActiveContext(mainEngine)
+		},
 	}
 	if scenario.Configure != nil {
 		scenario.Configure(t, h, &rt)
@@ -743,10 +846,18 @@ func RunScenario(t *testing.T, scenario Scenario) Result {
 		time.Sleep(time.Millisecond)
 	}
 	h.Close()
+	archiveRecords, archiveBytes := measureArchiveRoot(h.archiveRoot)
 
 	// Record memory after
+	peakHeap := peakSampler.stop()
 	var memAfter runtime.MemStats
 	runtime.ReadMemStats(&memAfter)
+	if memBefore.HeapAlloc > peakHeap {
+		peakHeap = memBefore.HeapAlloc
+	}
+	if memAfter.HeapAlloc > peakHeap {
+		peakHeap = memAfter.HeapAlloc
+	}
 
 	snapshot := h.Tracker.Snapshot(time.Now()).Session
 	requests, toolCalls := mainProvider.snapshot()
@@ -821,14 +932,19 @@ func RunScenario(t *testing.T, scenario Scenario) Result {
 			TotalWallClock: endTime.Sub(startTime),
 		},
 		Memory: MemoryMetrics{
-			InitialHeapBytes:  memBefore.HeapAlloc,
-			InitialAllocBytes: memBefore.TotalAlloc,
-			FinalHeapBytes:    memAfter.HeapAlloc,
-			FinalAllocBytes:   memAfter.TotalAlloc,
-			TotalAllocBytes:   memAfter.TotalAlloc,
-			NumGoroutines:     runtime.NumGoroutine(),
+			InitialHeapBytes:        memBefore.HeapAlloc,
+			PeakHeapBytes:           peakHeap,
+			FinalHeapBytes:          memAfter.HeapAlloc,
+			InitialAllocBytes:       memBefore.TotalAlloc,
+			FinalAllocBytes:         memAfter.TotalAlloc,
+			TotalAllocBytes:         memAfter.TotalAlloc - memBefore.TotalAlloc,
+			TokenizerInitAllocBytes: tokenizerInitAllocBytes,
+			TokenizerInitHeapBytes:  tokenizerInitHeapBytes,
+			NumGoroutines:           runtime.NumGoroutine(),
 		},
-		ChecksPassed: checks,
+		ChecksPassed:   checks,
+		ArchiveRecords: archiveRecords,
+		ArchiveBytes:   archiveBytes,
 	}
 
 	// Fix negative aux
@@ -1116,6 +1232,7 @@ func ProfileOutputFromResult(result Result, config ProfileConfiguration) Profile
 		},
 		Latency: result.Latency,
 		Memory:  result.Memory,
+		Archive: &ArchiveMetrics{Records: result.ArchiveRecords, Bytes: result.ArchiveBytes},
 		Accuracy: AccuracyProfile{
 			TaskCompleted: len(result.ChecksFailed) == 0 && result.MainRounds > 0,
 			ChecksPassed:  result.ChecksPassed,
@@ -1146,6 +1263,39 @@ func ProfileOutputFromResult(result Result, config ProfileConfiguration) Profile
 		}
 	}
 	return output
+}
+
+// measureArchiveRoot sums persisted JSONL entries and bytes under an isolated
+// benchmark archive directory. It never scans production or user state.
+func measureArchiveRoot(root string) (int, int64) {
+	records := 0
+	var bytes int64
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if filepath.Ext(path) != ".jsonl" {
+			return nil
+		}
+		info, statErr := d.Info()
+		if statErr == nil {
+			bytes += info.Size()
+		}
+		file, openErr := os.Open(path)
+		if openErr != nil {
+			return nil
+		}
+		scanner := bufio.NewScanner(file)
+		scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+		for scanner.Scan() {
+			if strings.TrimSpace(scanner.Text()) != "" {
+				records++
+			}
+		}
+		file.Close()
+		return nil
+	})
+	return records, bytes
 }
 
 func WriteFile(t *testing.T, dir, name, content string) string {

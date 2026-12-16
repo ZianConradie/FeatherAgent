@@ -127,8 +127,20 @@ type ContextUsage struct {
 }
 
 type Event struct {
-	ContextUsage      *ContextUsage `json:",omitempty"`
-	Type              EventType
+	ContextUsage *ContextUsage `json:",omitempty"`
+	Type         EventType
+	// ModelOutput is the optimized representation appended to model context
+	// for this tool result. Output remains the unchanged human-facing result.
+	ModelOutput string `json:"-"`
+	// ArchiveOutput is the original captured output preserved in the session
+	// archive before any model-facing reduction. It is never sent to clients.
+	ArchiveOutput string `json:"-"`
+	// ArchiveMetadata carries structured archive metadata from the result
+	// pipeline. It is never sent to clients.
+	ArchiveMetadata json.RawMessage `json:"-"`
+	// ArchiveRecordID is set when the result pipeline already archived the
+	// original result; session persistence must not archive it a second time.
+	ArchiveRecordID   string `json:"-"`
 	Text              string
 	Duration          time.Duration
 	ReasoningDuration time.Duration
@@ -181,6 +193,43 @@ type ToolEvent struct {
 	Stream   string
 	Data     json.RawMessage
 	ExitCode *int
+	// OriginalOutput optionally carries the unreduced captured content a tool
+	// wants preserved in the archive without transmitting it to UI clients.
+	OriginalOutput string `json:"-"`
+}
+
+// ToolResultRequest describes one completed tool result entering the
+// model-facing result pipeline. RawOutput is the tool's unchanged result;
+// Failed results also carry Err.
+type ToolResultRequest struct {
+	CallID         string
+	ToolName       string
+	Arguments      json.RawMessage
+	RawOutput      string
+	Error          string
+	Failed         bool
+	Cancelled      bool
+	ContextWindow  int
+	TokensUsed     int
+	ArtifactData   json.RawMessage
+	ProcessData    json.RawMessage
+	OriginalOutput string
+}
+
+// ToolResultResult is the deterministic model-facing representation produced
+// by a result pipeline plus the original content to preserve in the archive.
+type ToolResultResult struct {
+	ModelOutput     string
+	ArchiveOutput   string
+	ArchiveMetadata json.RawMessage
+	ArchiveRecordID string
+}
+
+// ToolResultProcessor transforms newly generated tool results before they are
+// appended to model context. The Context Engine implements this interface; a
+// runtime without one preserves the tool's raw result unchanged.
+type ToolResultProcessor interface {
+	ProcessToolResult(context.Context, ToolResultRequest) (ToolResultResult, error)
 }
 
 type EventTool interface {

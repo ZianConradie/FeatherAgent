@@ -83,6 +83,7 @@ func Resume(store *Store, id string, runtime agent.Runtime) (*Runtime, error) {
 	} else {
 		archiveSession.EnsureLoaded()
 	}
+	contextengine.ConfigurePipeline(ctxEngine, contextengine.PipelineConfig{Archive: archiveSession})
 	return &Runtime{
 		Agent:         runtime,
 		Store:         store,
@@ -141,6 +142,7 @@ func (r *Runtime) Compact(ctx context.Context) (agent.CompactionResult, error) {
 		if r.Agent.InvalidateContext != nil {
 			r.Agent.InvalidateContext()
 		}
+		contextengine.InvalidateActiveContext(r.ContextEngine)
 	}
 	return result, nil
 }
@@ -363,6 +365,7 @@ func (r *Runtime) persist(event agent.Event) error {
 		record.Type, record.Call, record.ToolName = "tool_started", event.Call, event.ToolName
 	case agent.EventToolCompleted, agent.EventToolFailed:
 		record.Type, record.Call, record.ToolName, record.Output = "tool_result", event.Call, event.ToolName, event.Output
+		record.ModelOutput = event.ModelOutput
 		if event.Call != nil {
 			record.ToolCallID = event.Call.ID
 		}
@@ -372,10 +375,20 @@ func (r *Runtime) persist(event agent.Event) error {
 		}
 		// Record tool result to context engine and archive
 		if r.ContextEngine != nil && event.Call != nil {
-			r.ContextEngine.RecordToolResult(event.ToolName, event.Call.ID, event.Output, errorString(event.Err), r.Session.ID)
+			active := event.Output
+			if event.ModelOutput != "" {
+				active = event.ModelOutput
+			}
+			r.ContextEngine.RecordToolResult(event.ToolName, event.Call.ID, active, errorString(event.Err), r.Session.ID)
 		}
-		if r.Archive != nil && event.Call != nil {
-			if err := archiveToolResult(r.Archive, event.ToolName, event.Call, event.Output, record.ID); err != nil {
+		if r.Archive != nil && event.Call != nil && event.ArchiveRecordID == "" {
+			archiveOutput := event.Output
+			if event.ArchiveOutput != "" {
+				archiveOutput = event.ArchiveOutput
+			} else if event.Err != nil {
+				archiveOutput = "tool error: " + event.Err.Error()
+			}
+			if err := archiveToolResult(r.Archive, event.ToolName, event.Call, archiveOutput, record.ID); err != nil {
 				return fmt.Errorf("archive tool result: %w", err)
 			}
 		}

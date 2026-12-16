@@ -31,6 +31,11 @@ func (e *engine) AssembleRequest(ctx context.Context, request agent.Request) (ag
 	if err := ctx.Err(); err != nil {
 		return agent.Request{}, err
 	}
+	// Observe the active model context without rewriting it. Earlier messages
+	// stay byte-for-byte stable for provider cache prefixes; the observation
+	// keeps deduplication and differential references grounded in content that
+	// is actually still present.
+	e.syncActiveContext(request.Messages)
 	return request, nil
 }
 
@@ -126,6 +131,7 @@ type engine struct {
 	contentHashes  map[string][]int     // content hash to record indices
 	archiveRecords []ContextRecord      // persistent archive records
 	archiveIndex   int                  // monotonic counter for archive records
+	pipeline       *pipelineState       // tool-result optimization pipeline
 }
 
 // New creates a new ContextEngine for the given session.
@@ -141,6 +147,7 @@ func New(sessionID string) ContextEngine {
 		contentHashes:  make(map[string][]int),
 		archiveRecords: make([]ContextRecord, 0, 32),
 		archiveIndex:   0,
+		pipeline:       newPipelineState(sessionID),
 	}
 }
 

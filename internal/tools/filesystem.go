@@ -20,6 +20,11 @@ const (
 	defaultMaxFileBytes   = 32 << 20
 	defaultMaxOutputBytes = 32 << 10
 	defaultMaxLines       = 5000
+	// maxStoredVersionBytes bounds the retained content copy used for exact
+	// differential reads. Larger files conservatively return complete pages.
+	maxStoredVersionBytes = 4 << 20
+	// maxRetainedVersionBytes bounds total retained content across paths.
+	maxRetainedVersionBytes = 32 << 20
 )
 
 type byteRange struct{ start, end int }
@@ -31,6 +36,21 @@ type readState struct {
 	whole      bool
 	ownFull    bool
 	repeated   map[string]int
+	// content is the exact file version last read while its page ranges were
+	// displayed to the model. It is cleared on compaction and bounded in size.
+	content []byte
+}
+
+// readSnapshot is an immutable copy of the read availability captured before
+// a read updates the file's state. It is used to decide whether an exact
+// differential base is still available to the model.
+type readSnapshot struct {
+	hash       string
+	size       int
+	generation uint64
+	ranges     []byteRange
+	whole      bool
+	content    []byte
 }
 
 // FileSystem shares path locks and read/baseline knowledge across file tools.
@@ -44,6 +64,7 @@ type FileSystem struct {
 	locks          map[string]*sync.Mutex
 	states         map[string]*readState
 	generation     uint64
+	versionBytes   int
 }
 
 func NewFileSystem(workDir string) (*FileSystem, error) {
@@ -243,19 +264,56 @@ func (f *FileSystem) state(path, hash string, size int) *readState {
 	defer f.mu.Unlock()
 	s := f.states[path]
 	if s == nil || s.hash != hash || s.size != size || s.generation != f.generation {
+		f.dropContentLocked(s)
 		s = &readState{hash: hash, size: size, generation: f.generation, repeated: map[string]int{}}
 		f.states[path] = s
 	}
 	return s
 }
 
-func (f *FileSystem) recordRead(path, hash string, size, start, end int, key string) (int, bool) {
+func (f *FileSystem) dropContentLocked(s *readState) {
+	if s == nil || s.content == nil {
+		return
+	}
+	f.versionBytes -= len(s.content)
+	if f.versionBytes < 0 {
+		f.versionBytes = 0
+	}
+	s.content = nil
+}
+
+func (f *FileSystem) snapshot(path string) *readSnapshot {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.states[path]
+	if s == nil {
+		return nil
+	}
+	snap := &readSnapshot{
+		hash:       s.hash,
+		size:       s.size,
+		generation: s.generation,
+		ranges:     append([]byteRange(nil), s.ranges...),
+		whole:      s.whole,
+		content:    s.content,
+	}
+	return snap
+}
+
+func (f *FileSystem) recordRead(path, hash string, size, start, end int, key string, data []byte) (int, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := f.states[path]
 	if s == nil || s.hash != hash || s.size != size || s.generation != f.generation {
+		f.dropContentLocked(s)
 		s = &readState{hash: hash, size: size, generation: f.generation, repeated: map[string]int{}}
 		f.states[path] = s
+	}
+	if len(data) > 0 && len(data) <= maxStoredVersionBytes && f.versionBytes+len(data) <= maxRetainedVersionBytes {
+		if s.content == nil {
+			s.content = data
+			f.versionBytes += len(data)
+		}
 	}
 	s.repeated[key]++
 	count := s.repeated[key]
@@ -302,6 +360,7 @@ func (f *FileSystem) knows(path, hash string, size, start, end int, whole bool) 
 
 func (f *FileSystem) invalidate(path string) {
 	f.mu.Lock()
+	f.dropContentLocked(f.states[path])
 	delete(f.states, path)
 	f.mu.Unlock()
 }
@@ -314,6 +373,9 @@ func (f *FileSystem) InvalidateReads() uint64 {
 	for _, state := range f.states {
 		state.generation = f.generation
 		state.repeated = map[string]int{}
+		// Any version content may no longer be present in active model
+		// context after compaction, so differential bases are unavailable.
+		f.dropContentLocked(state)
 		if !state.ownFull {
 			state.ranges, state.whole = nil, false
 		}
@@ -331,7 +393,13 @@ func (f *FileSystem) ContextGeneration() uint64 {
 func (f *FileSystem) establishFull(path string, data []byte) {
 	sum := sha256.Sum256(data)
 	f.mu.Lock()
-	f.states[path] = &readState{hash: hex.EncodeToString(sum[:]), size: len(data), generation: f.generation, ranges: []byteRange{{0, len(data)}}, whole: true, ownFull: true, repeated: map[string]int{}}
+	f.dropContentLocked(f.states[path])
+	state := &readState{hash: hex.EncodeToString(sum[:]), size: len(data), generation: f.generation, ranges: []byteRange{{0, len(data)}}, whole: true, ownFull: true, repeated: map[string]int{}}
+	if len(data) > 0 && len(data) <= maxStoredVersionBytes && f.versionBytes+len(data) <= maxRetainedVersionBytes {
+		state.content = data
+		f.versionBytes += len(data)
+	}
+	f.states[path] = state
 	f.mu.Unlock()
 }
 

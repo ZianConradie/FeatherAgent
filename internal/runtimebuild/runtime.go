@@ -131,6 +131,11 @@ func mockRuntime(workingDir, sessionID string, interactive bool, store *sessions
 	// Share the single authoritative archive instance for this session.
 	archiveSession := archive.OpenSession(archiveRoot(store, workingDir), sessionID)
 	ctxEngine := contextengine.New(sessionID)
+	contextengine.ConfigurePipeline(ctxEngine, contextengine.PipelineConfig{Archive: archiveSession, Counter: counter})
+	invalidateContext := func() {
+		filesystem.InvalidateReads()
+		contextengine.InvalidateActiveContext(ctxEngine)
+	}
 	if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 		FS: filesystem, WorkDir: workingDir, Skills: skillManager, Clarifications: clarifications,
 		ApproveSkill: approveSkill, Todo: todo,
@@ -147,7 +152,7 @@ func mockRuntime(workingDir, sessionID string, interactive bool, store *sessions
 	side := &usage.Provider{Inner: base, Tracker: tracker, Counter: counter, Category: "btw"}
 	// The mock provider runs a fixed, harmless script; bypass mode keeps the
 	// deterministic CLI demo working without an approval surface.
-	return agent.Runtime{Provider: provider, SideProvider: side, Registry: registry, Model: "mock", Authorizer: permissionsManager, Tokens: counter, Usage: tracker, Close: manager.Close, Archive: archiveSession, Assembler: ctxEngine}, nil
+	return agent.Runtime{Provider: provider, SideProvider: side, Registry: registry, Model: "mock", Authorizer: permissionsManager, Tokens: counter, Usage: tracker, Close: manager.Close, Archive: archiveSession, Assembler: ctxEngine, InvalidateContext: invalidateContext}, nil
 }
 
 // openSessionTodo binds the checklist to one session ID and recovers the
@@ -324,7 +329,13 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 			return agent.Runtime{}, nil, nil, nil, nil, err
 		}
 		runtime.Archive = archiveSession
-		runtime.Assembler = contextengine.New(sessionID)
+		mainEngine := contextengine.New(sessionID)
+		contextengine.ConfigurePipeline(mainEngine, contextengine.PipelineConfig{Archive: archiveSession, Counter: counter})
+		runtime.Assembler = mainEngine
+		runtime.InvalidateContext = func() {
+			filesystem.InvalidateReads()
+			contextengine.InvalidateActiveContext(mainEngine)
+		}
 		if cfg.Budget.MaxTokens > 0 || cfg.Budget.MaxCostUSD > 0 {
 			budget := &usage.Budget{Tracker: tracker, MaxTokens: cfg.Budget.MaxTokens, MaxCostUSD: cfg.Budget.MaxCostUSD}
 			if interactive {
@@ -584,7 +595,13 @@ func BuildSubagentManager(cfg config.Config, workDir, sessionID string, interact
 		// Share the single authoritative archive instance for this subagent and
 		// route its provider requests through an isolated Context Engine.
 		archiveSession := archive.OpenSession(archiveRoot(store, workDir), id)
-		childRuntime.Assembler = contextengine.New(id)
+		childEngine := contextengine.New(id)
+		contextengine.ConfigurePipeline(childEngine, contextengine.PipelineConfig{Archive: archiveSession, Counter: counter})
+		childRuntime.Assembler = childEngine
+		childRuntime.InvalidateContext = func() {
+			childFS.InvalidateReads()
+			contextengine.InvalidateActiveContext(childEngine)
+		}
 		if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 			FS: childFS, WorkDir: workDir, Skills: skillManager, Clarifications: childClarifications,
 			Searcher: searcher, Fetcher: web.NewSafeFetcher(), Extractor: searcher,

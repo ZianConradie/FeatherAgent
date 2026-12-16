@@ -1081,6 +1081,20 @@ func TestSaveAfterRealMemoryEviction(t *testing.T) {
 	if err := restarted.Load(); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
+	restarted.mu.RLock()
+	restartedCached := len(restarted.records)
+	restartedBytes := restarted.memoryBytes
+	restartedEvicted := restarted.evicted
+	restarted.mu.RUnlock()
+	if restartedCached >= recordCount {
+		t.Fatalf("reload accumulated %d of %d records in memory, want bounded cache", restartedCached, recordCount)
+	}
+	if restartedBytes > MaxMemoryBytes {
+		t.Fatalf("reloaded cache uses %d bytes, exceeds budget %d", restartedBytes, MaxMemoryBytes)
+	}
+	if restartedEvicted != recordCount-restartedCached {
+		t.Fatalf("reloaded evicted count = %d, want %d", restartedEvicted, recordCount-restartedCached)
+	}
 	records, total, _ := restarted.GetRecords(0, recordCount)
 	if total != recordCount {
 		t.Fatalf("expected %d records after restart, got %d", recordCount, total)
@@ -1090,5 +1104,86 @@ func TestSaveAfterRealMemoryEviction(t *testing.T) {
 		if records[i].Content != want {
 			t.Fatalf("record %d content mismatch after eviction+restart", i)
 		}
+	}
+}
+
+// TestBoundedLoadAndPaginatedRetrieval verifies that startup and paginated
+// disk reads never materialize the whole archive while preserving every page
+// and historical lookup in order.
+func TestBoundedLoadAndPaginatedRetrieval(t *testing.T) {
+	tmpDir := t.TempDir()
+	store := NewArchiveStore(tmpDir)
+	session := NewArchiveSession("bounded-session", store)
+
+	const recordCount = 120
+	const payloadSize = 128 * 1024
+	payload := strings.Repeat("z", payloadSize)
+	wants := make([]string, recordCount)
+	for i := 0; i < recordCount; i++ {
+		wants[i] = fmt.Sprintf("page-record-%03d:%s", i, payload)
+		if _, err := session.AddUserMessage(wants[i], ""); err != nil {
+			t.Fatalf("add record %d: %v", i, err)
+		}
+	}
+
+	restarted := NewArchiveSession("bounded-session", store)
+	if err := restarted.Load(); err != nil {
+		t.Fatalf("load archive: %v", err)
+	}
+	restarted.mu.RLock()
+	cached := len(restarted.records)
+	cacheBytes := restarted.memoryBytes
+	evicted := restarted.evicted
+	restarted.mu.RUnlock()
+	if cached >= recordCount {
+		t.Fatalf("load cached %d of %d records, want bounded cache", cached, recordCount)
+	}
+	if cacheBytes > MaxMemoryBytes {
+		t.Fatalf("loaded cache uses %d bytes, exceeds budget %d", cacheBytes, MaxMemoryBytes)
+	}
+	if evicted != recordCount-cached {
+		t.Fatalf("loaded evicted count = %d, want %d", evicted, recordCount-cached)
+	}
+	// Cached records must be the newest ones, not the oldest.
+	if len(restarted.records) > 0 && restarted.records[len(restarted.records)-1].Content != wants[recordCount-1] {
+		t.Fatal("bounded cache did not retain the newest record")
+	}
+
+	start := 0
+	for start < recordCount {
+		limit := 17
+		records, total, hasMore := restarted.GetRecords(start, limit)
+		if total != recordCount {
+			t.Fatalf("page at %d total = %d, want %d", start, total, recordCount)
+		}
+		end := start + limit
+		if end > recordCount {
+			end = recordCount
+		}
+		if len(records) != end-start {
+			t.Fatalf("page at %d returned %d records, want %d", start, len(records), end-start)
+		}
+		for i, record := range records {
+			if record.Content != wants[start+i] {
+				t.Fatalf("record %d content mismatch on page offset %d", start+i, start)
+			}
+		}
+		if hasMore != (end < recordCount) {
+			t.Fatalf("page at %d hasMore = %v, want %v", start, hasMore, end < recordCount)
+		}
+		start = end
+	}
+
+	page, _, _ := restarted.GetRecords(0, 1)
+	first, err := restarted.GetByID(page[0].ID)
+	if err != nil || first.Content != wants[0] {
+		t.Fatalf("GetByID oldest evicted record = %v, %v", first, err)
+	}
+	if count := restarted.Count(); count != recordCount {
+		t.Fatalf("Count = %d, want %d", count, recordCount)
+	}
+	matches, err := restarted.Search("page-record-000", 10)
+	if err != nil || len(matches) != 1 || matches[0].Content != wants[0] {
+		t.Fatalf("Search historical record = %d matches, err=%v", len(matches), err)
 	}
 }

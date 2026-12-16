@@ -302,7 +302,7 @@ func (a *ArchiveSession) Load() error {
 	}
 	defer file.Close()
 
-	records, memoryBytes, err := a.loadFromReader(file)
+	records, memoryBytes, evicted, err := a.loadFromReaderBounded(file)
 	if err != nil {
 		// Preserve existing archive (don't wipe it), just disable loading.
 		a.fail(err)
@@ -311,14 +311,26 @@ func (a *ArchiveSession) Load() error {
 	a.records = records
 	a.loaded = true
 	a.memoryBytes = memoryBytes
-	a.evicted = 0
+	a.evicted = evicted
 	return nil
 }
 
-// loadFromReader loads records from an io.Reader with integrity verification.
+// loadFromReader loads a bounded memory-cache view from an io.Reader with
+// integrity verification. Older records stay authoritative on disk and are
+// counted in evicted rather than accumulated in memory.
 func (a *ArchiveSession) loadFromReader(r io.Reader) ([]ArchiveRecord, int64, error) {
-	var records []ArchiveRecord
-	var totalBytes int64
+	records, memoryBytes, _, err := a.loadFromReaderBounded(r)
+	return records, memoryBytes, err
+}
+
+// loadFromReaderBounded streams records from an io.Reader, keeping only the
+// newest cache entries that fit within the existing memory budget. It returns
+// the retained cache, its estimated byte size, the count of records available
+// only on disk, and any corruption error (which leaves the archive disabled).
+func (a *ArchiveSession) loadFromReaderBounded(r io.Reader) ([]ArchiveRecord, int64, int, error) {
+	records := make([]ArchiveRecord, 0, 128)
+	var memoryBytes int64
+	evicted := 0
 	decoder := json.NewDecoder(r)
 	for {
 		var record ArchiveRecord
@@ -327,11 +339,11 @@ func (a *ArchiveSession) loadFromReader(r io.Reader) ([]ArchiveRecord, int64, er
 				break
 			}
 			// Return error for corrupted records during load
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
 		// Verify integrity - fail on corrupted records
 		if record.ID == "" || record.SessionID == "" {
-			return nil, 0, fmt.Errorf("malformed record: missing id or session_id")
+			return nil, 0, 0, fmt.Errorf("malformed record: missing id or session_id")
 		}
 		if record.SessionID != a.SessionID {
 			// Skip records from other sessions (shouldn't happen)
@@ -341,22 +353,25 @@ func (a *ArchiveSession) loadFromReader(r io.Reader) ([]ArchiveRecord, int64, er
 		if record.ContentHash != "" && record.Content != "" {
 			expectedHash := hashContent(record.Content)
 			if expectedHash != record.ContentHash {
-				return nil, 0, fmt.Errorf("corrupted record %s: content hash mismatch", record.ID)
+				return nil, 0, 0, fmt.Errorf("corrupted record %s: content hash mismatch", record.ID)
 			}
 		}
 		records = append(records, record)
-		// Estimate memory usage
-		recordBytes := int64(len(record.ID) + len(record.SessionID) + len(record.RecordType) + len(record.Content) + len(record.ContentHash) + len(record.OriginalRecordID) + len(record.FilePath) + len(record.ReadRange) + len(record.ToolName))
-		if record.ExitStatus != nil {
-			recordBytes += 8
+		memoryBytes += recordMemoryBytes(record)
+		// Keep only the newest records within the existing cache budget. This
+		// matches addRecord's eviction policy while streaming the file, so
+		// loading a large archive never holds every historical record at once.
+		for (memoryBytes > MaxMemoryBytes || len(records) > MaxRecordsInMemory) && len(records) > 1 {
+			memoryBytes -= recordMemoryBytes(records[0])
+			records[0] = ArchiveRecord{}
+			records = records[1:]
+			evicted++
+			if memoryBytes < 0 {
+				memoryBytes = 0
+			}
 		}
-		if record.Metadata != nil {
-			metaBytes, _ := json.Marshal(record.Metadata)
-			recordBytes += int64(len(metaBytes))
-		}
-		totalBytes += recordBytes
 	}
-	return records, totalBytes, nil
+	return records, memoryBytes, evicted, nil
 }
 
 // appendToFile appends a JSONL record to the archive file with fsync for crash safety.
@@ -444,7 +459,9 @@ func (a *ArchiveSession) addRecord(record ArchiveRecord) (*ArchiveRecord, error)
 		return nil, fmt.Errorf("session archive record limit exceeded (%d)", MaxRecordsPerSession)
 	}
 
-	record.ID = generateArchiveID(a.SessionID)
+	if record.ID == "" {
+		record.ID = generateArchiveID(a.SessionID)
+	}
 	record.SessionID = a.SessionID
 	record.CreatedAt = time.Now().UTC()
 	record.ContentHash = hashContent(record.Content)
@@ -468,6 +485,7 @@ func (a *ArchiveSession) addRecord(record ArchiveRecord) (*ArchiveRecord, error)
 	// is never rewritten as part of this eviction.
 	for (a.memoryBytes > MaxMemoryBytes || len(a.records) > MaxRecordsInMemory) && len(a.records) > 1 {
 		oldest := a.records[0]
+		a.records[0] = ArchiveRecord{}
 		a.records = a.records[1:]
 		a.memoryBytes -= recordMemoryBytes(oldest)
 		a.evicted++
@@ -517,7 +535,15 @@ func (a *ArchiveSession) GetDiskRecords(offset, limit int) ([]ArchiveRecord, int
 	}
 	defer file.Close()
 
-	var allRecords []ArchiveRecord
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 100
+	}
+
+	var page []ArchiveRecord
+	total := 0
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 64*1024*1024)
 	for scanner.Scan() {
@@ -535,27 +561,21 @@ func (a *ArchiveSession) GetDiskRecords(offset, limit int) ([]ArchiveRecord, int
 		if record.deleted || record.SessionID != a.SessionID {
 			continue
 		}
-		allRecords = append(allRecords, record)
+		// Stream only the requested page into memory; the rest of the archive
+		// is decoded and counted without being retained.
+		if total >= offset && len(page) < limit {
+			page = append(page, record)
+		}
+		total++
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, 0, err
 	}
 
-	total := len(allRecords)
-	if offset < 0 {
-		offset = 0
-	}
-	if limit <= 0 || limit > 1000 {
-		limit = 100
-	}
 	if offset >= total {
 		return nil, total, nil
 	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
-	return allRecords[offset:end], total, nil
+	return page, total, nil
 }
 
 // AddFileRead archives a historical file read.
@@ -588,6 +608,27 @@ func (a *ArchiveSession) AddCommandExecution(command string, exitStatus int, out
 		OriginalRecordID: originalRecordID,
 		ExitStatus:       &status,
 		FilePath:         command,
+	})
+}
+
+// AddDetailedRecord archives a record with explicit identity and structured
+// fields. The context engine uses a deterministic ID so model-facing retrieval
+// references and benchmark measurements are reproducible across equivalent
+// sessions while preserving the existing append-only format.
+func (a *ArchiveSession) AddDetailedRecord(recordID, recordType, content string, metadata map[string]any, originalRecordID, filePath, readRange, toolName string, exitStatus *int) (*ArchiveRecord, error) {
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	return a.addRecord(ArchiveRecord{
+		ID:               recordID,
+		RecordType:       recordType,
+		Content:          content,
+		Metadata:         metadata,
+		OriginalRecordID: originalRecordID,
+		FilePath:         filePath,
+		ReadRange:        readRange,
+		ToolName:         toolName,
+		ExitStatus:       exitStatus,
 	})
 }
 
@@ -800,6 +841,11 @@ func (a *ArchiveSession) matchesQuery(record ArchiveRecord, query string) bool {
 		}
 		if filePath, ok := record.Metadata["file_path"]; ok {
 			if strings.Contains(strings.ToLower(fmt.Sprint(filePath)), query) {
+				return true
+			}
+		}
+		if errText, ok := record.Metadata["error"]; ok {
+			if strings.Contains(strings.ToLower(fmt.Sprint(errText)), query) {
 				return true
 			}
 		}

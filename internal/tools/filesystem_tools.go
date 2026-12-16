@@ -15,7 +15,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/tokens"
 )
+
+// readVersionTokenizer compares complete and differential read candidates by
+// token count rather than character length.
+var readVersionTokenizer = tokens.New()
 
 type ReadFileTool struct{ FS *FileSystem }
 type EditFileTool struct{ FS *FileSystem }
@@ -84,6 +89,123 @@ func (t *ReadFileTool) CallIdentity(r json.RawMessage) string {
 	}
 	return fmt.Sprintf("%d:%s", t.FS.ContextGeneration(), hash)
 }
+
+type filePage struct {
+	lines      [][]byte
+	total      int
+	start      int
+	end        int
+	byteStart  int
+	displayEnd int
+	rendered   string
+	truncated  bool
+}
+
+func buildFilePage(data []byte, offset, limit, maxOutput, maxLines int) filePage {
+	lines := bytes.Split(data, []byte("\n"))
+	if len(data) == 0 {
+		lines = nil
+	}
+	if len(data) > 0 && data[len(data)-1] == '\n' {
+		lines = lines[:len(lines)-1]
+	}
+	total := len(lines)
+	start := offset - 1
+	if offset < 0 {
+		start = total + offset
+	}
+	if start < 0 {
+		start = 0
+	}
+	if start > total {
+		start = total
+	}
+	end := start + limit
+	if end > total {
+		end = total
+	}
+	if end-start > maxLines {
+		end = start + maxLines
+	}
+	var b strings.Builder
+	shown := 0
+	byteStart := 0
+	for i := 0; i < start; i++ {
+		byteStart += len(lines[i]) + 1
+	}
+	displayEnd := byteStart
+	for i := start; i < end; i++ {
+		line := fmt.Sprintf("%d | %s\n", i+1, lines[i])
+		if shown+len(line) > maxOutput {
+			break
+		}
+		b.WriteString(line)
+		shown += len(line)
+		displayEnd += len(lines[i]) + 1
+	}
+	if end == start {
+		displayEnd = byteStart
+	}
+	truncated := end < total || displayEnd < byteStart+rangeSize(lines, start, end)
+	return filePage{lines: lines, total: total, start: start, end: end, byteStart: byteStart, displayEnd: displayEnd, rendered: b.String(), truncated: truncated}
+}
+
+func versionLabel(hash string) string {
+	if len(hash) > 16 {
+		return hash[:16]
+	}
+	return hash
+}
+
+func pageFullyDisplayed(page filePage) bool {
+	if page.end <= page.start || page.displayEnd <= page.byteStart {
+		return false
+	}
+	return page.displayEnd >= page.byteStart+rangeSize(page.lines, page.start, page.end)
+}
+
+func snapshotHasPage(prev *readSnapshot, page filePage) bool {
+	if prev == nil || len(prev.content) == 0 && !prev.whole {
+		return false
+	}
+	if prev.whole {
+		return true
+	}
+	if page.end <= page.start || page.displayEnd <= page.byteStart {
+		return false
+	}
+	for _, r := range prev.ranges {
+		if r.start <= page.byteStart && r.end >= page.displayEnd {
+			return true
+		}
+	}
+	return false
+}
+
+func fullReadOutput(path string, page filePage, fileBytes int) string {
+	out := fmt.Sprintf("path: %s\nlines: %d\nfile_bytes: %d\noffset: %d\nnext_offset: %d\ntruncated: %t\n%s", path, page.total, fileBytes, page.start+1, page.end+1, page.truncated, page.rendered)
+	if page.truncated {
+		out += "\n[output limit reached; request a smaller page]"
+	}
+	return out
+}
+
+func omittedReadOutput(path string, page filePage, fileBytes int, baseVersion, resultVersion, affected string, warning string) string {
+	// A repeated unchanged read has identical base and result versions, so the
+	// version lines carry no additional information. Keep the established
+	// compact omission form for that case instead of spending tokens on
+	// redundant metadata. Changed-version unchanged pages retain the version
+	// fields because they explain why the same page is still being omitted.
+	if baseVersion == "" || baseVersion == resultVersion {
+		return fmt.Sprintf("path: %s\nlines: %d\nfile_bytes: %d\noffset: %d\nnext_offset: %d\ntruncated: %t\nunchanged: true\ncontent_omitted: identical to previous read\n%s", path, page.total, fileBytes, page.start+1, page.end+1, page.truncated, warning)
+	}
+	return fmt.Sprintf("path: %s\nlines: %d\nfile_bytes: %d\noffset: %d\nnext_offset: %d\ntruncated: %t\nbase_version: %s\nresult_version: %s\naffected_range: %s\nunchanged: true\ncontent_omitted: identical to previous read\n%s", path, page.total, fileBytes, page.start+1, page.end+1, page.truncated, baseVersion, resultVersion, affected, warning)
+}
+
+func diffReadOutput(path string, page filePage, fileBytes int, baseVersion, resultVersion, affected, diff string) string {
+	return fmt.Sprintf("path: %s\nlines: %d\nfile_bytes: %d\noffset: %d\nnext_offset: %d\ntruncated: %t\nbase_version: %s\nresult_version: %s\naffected_range: %s\nmode: diff\ndiff:\n--- a/%s\n+++ b/%s\n%s", path, page.total, fileBytes, page.start+1, page.end+1, page.truncated, baseVersion, resultVersion, affected, path, path, diff)
+}
+
 func (t *ReadFileTool) ExecuteWithEvents(ctx context.Context, r json.RawMessage, emit func(agent.ToolEvent) bool) (string, error) {
 	var in struct {
 		Path   string `json:"path"`
@@ -122,52 +244,9 @@ func (t *ReadFileTool) ExecuteWithEvents(ctx context.Context, r json.RawMessage,
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	lines := bytes.Split(data, []byte("\n"))
-	if len(data) == 0 {
-		lines = nil
-	}
-	if len(data) > 0 && data[len(data)-1] == '\n' {
-		lines = lines[:len(lines)-1]
-	}
-	total := len(lines)
-	start := in.Offset - 1
-	if in.Offset < 0 {
-		start = total + in.Offset
-	}
-	if start < 0 {
-		start = 0
-	}
-	if start > total {
-		start = total
-	}
-	end := start + in.Limit
-	if end > total {
-		end = total
-	}
 	_, maxOutput, maxLines := f.limits()
-	if end-start > maxLines {
-		end = start + maxLines
-	}
-	var b strings.Builder
-	shown := 0
-	byteStart := 0
-	for i := 0; i < start; i++ {
-		byteStart += len(lines[i]) + 1
-	}
-	displayEnd := byteStart
-	for i := start; i < end; i++ {
-		line := fmt.Sprintf("%d | %s\n", i+1, lines[i])
-		if shown+len(line) > maxOutput {
-			break
-		}
-		b.WriteString(line)
-		shown += len(line)
-		displayEnd += len(lines[i]) + 1
-	}
-	if end == start {
-		displayEnd = byteStart
-	}
-	key := fmt.Sprintf("%d:%d", start+1, end)
+	page := buildFilePage(data, in.Offset, in.Limit, maxOutput, maxLines)
+	key := fmt.Sprintf("%d:%d", page.start+1, page.end)
 	f.mu.Lock()
 	state := f.states[path]
 	repeat := 0
@@ -178,29 +257,81 @@ func (t *ReadFileTool) ExecuteWithEvents(ctx context.Context, r json.RawMessage,
 	if repeat >= 3 {
 		return "", errors.New("fourth identical unchanged read blocked; reread after context or file changes")
 	}
-	if end > start && displayEnd > byteStart {
-		count, _ := f.recordRead(path, hash, len(data), byteStart, displayEnd, key)
-		warning := ""
+	prev := f.snapshot(path)
+	resultVersion := versionLabel(hash)
+	warning := ""
+	if page.end > page.start && page.displayEnd > page.byteStart {
+		count, _ := f.recordRead(path, hash, len(data), page.byteStart, page.displayEnd, key, data)
 		if count == 3 {
 			warning = "Warning: same unchanged region read three times; next identical read will be blocked.\n"
 		}
-		if emit != nil {
-			payload, _ := json.Marshal(map[string]any{"path": path, "offset": start + 1, "next_offset": end + 1, "total_lines": total, "file_bytes": len(data), "truncated": end < total || displayEnd < byteStart+rangeSize(lines, start, end), "content": b.String() + warning})
-			if !emit(agent.ToolEvent{Type: agent.EventToolArtifact, Data: payload}) {
-				return "", ctx.Err()
+	}
+	mode := "full"
+	baseVersion := ""
+	affectedRange := "none"
+	diffText := ""
+	out := ""
+	hasBase := prev != nil && prev.hash != "" && prev.hash != hash && prev.generation == f.generation && (len(prev.content) > 0 || (prev.whole && prev.size == 0))
+	if repeat > 0 && snapshotHasPage(prev, page) {
+		mode = "unchanged"
+		baseVersion = resultVersion
+		out = omittedReadOutput(path, page, len(data), baseVersion, resultVersion, affectedRange, warning)
+	} else if hasBase {
+		baseVersion = versionLabel(prev.hash)
+		oldPage := buildFilePage(prev.content, in.Offset, in.Limit, maxOutput, maxLines)
+		if pageFullyDisplayed(oldPage) && pageFullyDisplayed(page) && snapshotHasPage(prev, oldPage) {
+			if oldPage.rendered == page.rendered && oldPage.total == page.total {
+				mode = "unchanged"
+				out = omittedReadOutput(path, page, len(data), baseVersion, resultVersion, affectedRange, warning)
+			} else {
+				oldSpecs := make([]string, 0, oldPage.end-oldPage.start)
+				for i := oldPage.start; i < oldPage.end; i++ {
+					oldSpecs = append(oldSpecs, string(oldPage.lines[i]))
+				}
+				newSpecs := make([]string, 0, page.end-page.start)
+				for i := page.start; i < page.end; i++ {
+					newSpecs = append(newSpecs, string(page.lines[i]))
+				}
+				diff, oldFirst, oldLast, newFirst, newLast, changed := diffPageLines(oldSpecs, newSpecs, oldPage.start+1, page.start+1)
+				if changed {
+					affectedRange = fmt.Sprintf("old lines %d-%d -> new lines %d-%d", oldFirst, oldLast, newFirst, newLast)
+					diffCandidate := diffReadOutput(path, page, len(data), baseVersion, resultVersion, affectedRange, diff)
+					fullCandidate := fullReadOutput(path, page, len(data))
+					if readVersionTokenizer.CountText(diffCandidate) < readVersionTokenizer.CountText(fullCandidate) {
+						mode = "diff"
+						diffText = diff
+						out = diffCandidate
+					}
+				} else if oldPage.rendered != page.rendered {
+					// Line numbers shifted without changing line text; include
+					// the complete new page so the model sees the new numbers.
+					mode = "full"
+				}
 			}
 		}
-		if repeat > 0 {
-			out := fmt.Sprintf("path: %s\nlines: %d\nfile_bytes: %d\noffset: %d\nnext_offset: %d\ntruncated: %t\nunchanged: true\ncontent_omitted: identical to the previous read; the earlier content remains in context\n%s", path, total, len(data), start+1, end+1, end < total || displayEnd < byteStart+rangeSize(lines, start, end), warning)
-			return out, nil
-		}
-		b.WriteString(warning)
-	} else {
-		displayEnd = byteStart
 	}
-	out := fmt.Sprintf("path: %s\nlines: %d\nfile_bytes: %d\noffset: %d\nnext_offset: %d\ntruncated: %t\n%s", path, total, len(data), start+1, end+1, end < total || displayEnd < byteStart+rangeSize(lines, start, end), b.String())
-	if displayEnd < byteStart+rangeSize(lines, start, end) {
-		out += "\n[output limit reached; request a smaller page]"
+	if out == "" {
+		out = fullReadOutput(path, page, len(data))
+		mode = "full"
+	}
+	if warning != "" && repeat == 0 && mode == "full" {
+		page.rendered += warning
+		out = fullReadOutput(path, page, len(data))
+	}
+	if page.end > page.start && page.displayEnd > page.byteStart && emit != nil {
+		artifact := map[string]any{"path": path, "offset": page.start + 1, "next_offset": page.end + 1, "total_lines": page.total, "file_bytes": len(data), "truncated": page.truncated, "content": page.rendered, "version": resultVersion, "mode": mode}
+		if baseVersion != "" {
+			artifact["base_version"] = baseVersion
+			artifact["result_version"] = resultVersion
+			artifact["affected_range"] = affectedRange
+		}
+		if diffText != "" {
+			artifact["diff"] = "--- a/" + path + "\n+++ b/" + path + "\n" + diffText
+		}
+		payload, _ := json.Marshal(artifact)
+		if !emit(agent.ToolEvent{Type: agent.EventToolArtifact, Data: payload, OriginalOutput: string(data)}) {
+			return "", ctx.Err()
+		}
 	}
 	return out, nil
 }

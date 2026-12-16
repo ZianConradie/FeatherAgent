@@ -275,6 +275,8 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 			}
 			tool, ok := registry.Get(call.Name)
 			output := ""
+			var artifactData, processData json.RawMessage
+			originalOutput := ""
 			var toolErr error
 			if !ok {
 				toolErr = fmt.Errorf("unknown tool %q", call.Name)
@@ -321,6 +323,15 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 					if eventTool, ok := tool.(EventTool); ok {
 						output, toolErr = eventTool.ExecuteWithEvents(ctx, call.Arguments, func(toolEvent ToolEvent) bool {
 							r.recordToolUsage(toolEvent)
+							switch toolEvent.Type {
+							case EventToolArtifact:
+								artifactData = append(json.RawMessage(nil), toolEvent.Data...)
+								if toolEvent.OriginalOutput != "" {
+									originalOutput = toolEvent.OriginalOutput
+								}
+							case EventProcessComplete, EventProcessFailed:
+								processData = append(json.RawMessage(nil), toolEvent.Data...)
+							}
 							return emit(Event{Type: toolEvent.Type, Call: &callCopy, ToolName: call.Name, Output: toolEvent.Output, Stream: toolEvent.Stream, Data: toolEvent.Data})
 						})
 					} else {
@@ -342,10 +353,56 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 				messages = append(messages, toolMessages...)
 				return "", ctx.Err()
 			}
-			if toolErr != nil {
+			rawToolOutput := output
+			failed := toolErr != nil
+			if failed {
 				output = "tool error: " + toolErr.Error()
+			}
+			modelContent := output
+			var processed ToolResultResult
+			hasProcessor := false
+			if processor, ok := r.Assembler.(ToolResultProcessor); ok {
+				hasProcessor = true
+				req := ToolResultRequest{
+					CallID:         call.ID,
+					ToolName:       call.Name,
+					Arguments:      call.Arguments,
+					RawOutput:      rawToolOutput,
+					Error:          "",
+					Failed:         failed,
+					ContextWindow:  r.ContextWindow,
+					TokensUsed:     estimateMessagesTokens(messages),
+					ArtifactData:   artifactData,
+					ProcessData:    processData,
+					OriginalOutput: originalOutput,
+				}
+				if failed {
+					req.Error = toolErr.Error()
+				}
+				var procErr error
+				processed, procErr = processor.ProcessToolResult(ctx, req)
+				if procErr != nil {
+					// A processing failure must not corrupt the tool exchange; fall
+					// back to the complete available result.
+					processed = ToolResultResult{ModelOutput: rawToolOutput}
+					if failed {
+						processed.ModelOutput = "tool error: " + toolErr.Error()
+						if rawToolOutput != "" {
+							processed.ModelOutput += "\n" + rawToolOutput
+						}
+					}
+					modelContent = processed.ModelOutput
+				} else {
+					modelContent = processed.ModelOutput
+				}
+			}
+			if failed {
 				callCopy := call
-				if !emit(Event{Type: EventToolFailed, Call: &callCopy, ToolName: call.Name, Err: toolErr}) {
+				event := Event{Type: EventToolFailed, Call: &callCopy, ToolName: call.Name, Err: toolErr, ModelOutput: processed.ModelOutput, ArchiveOutput: processed.ArchiveOutput, ArchiveMetadata: processed.ArchiveMetadata, ArchiveRecordID: processed.ArchiveRecordID}
+				if hasProcessor {
+					event.ModelOutput = modelContent
+				}
+				if !emit(event) {
 					return "", ctx.Err()
 				}
 			} else {
@@ -355,14 +412,29 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 					}
 				}
 				callCopy := call
-				if !emit(Event{Type: EventToolCompleted, Call: &callCopy, ToolName: call.Name, Output: output}) {
+				event := Event{Type: EventToolCompleted, Call: &callCopy, ToolName: call.Name, Output: output, ModelOutput: processed.ModelOutput, ArchiveOutput: processed.ArchiveOutput, ArchiveMetadata: processed.ArchiveMetadata, ArchiveRecordID: processed.ArchiveRecordID}
+				if hasProcessor {
+					event.ModelOutput = modelContent
+				}
+				if !emit(event) {
 					return "", ctx.Err()
 				}
 			}
-			toolMessages = append(toolMessages, Message{Role: "tool", ToolCallID: call.ID, Content: output})
+			toolMessages = append(toolMessages, Message{Role: "tool", ToolCallID: call.ID, Content: modelContent})
 		}
 		messages = append(messages, toolMessages...)
 	}
+}
+
+func estimateMessagesTokens(messages []Message) int {
+	total := 0
+	for _, message := range messages {
+		total += len(message.Content)/4 + 4
+		for _, call := range message.ToolCalls {
+			total += len(call.Name)/4 + len(call.Arguments)/4 + 8
+		}
+	}
+	return total
 }
 
 // ControlLoop accepts one turn at a time. A running turn rejects new submissions.

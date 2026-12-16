@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/interaction"
 	"net/url"
 	"os"
 	"regexp"
@@ -213,12 +214,22 @@ func redactMessages(in []agent.Message, r redactor) []agent.Message {
 func redactInteraction(i Interaction, r redactor) Interaction {
 	i.ToolName = redactText(i.ToolName, r)
 	i.Reason = redactText(i.Reason, r)
-	for n := range i.Questions {
-		i.Questions[n].Question = redactText(i.Questions[n].Question, r)
-		i.Questions[n].Recommendation = redactText(i.Questions[n].Recommendation, r)
-		for k := range i.Questions[n].Choices {
-			i.Questions[n].Choices[k] = redactText(i.Questions[n].Choices[k], r)
+	if len(i.Questions) > 0 {
+		// Clone the question and choice slices so redaction does not write into
+		// pending interactions that may be read concurrently by other callers.
+		questions := append([]interaction.Question(nil), i.Questions...)
+		for n := range questions {
+			questions[n].Question = redactText(questions[n].Question, r)
+			questions[n].Recommendation = redactText(questions[n].Recommendation, r)
+			if len(questions[n].Choices) > 0 {
+				choices := append([]string(nil), questions[n].Choices...)
+				for k := range choices {
+					choices[k] = redactText(choices[k], r)
+				}
+				questions[n].Choices = choices
+			}
 		}
+		i.Questions = questions
 	}
 	return i
 }

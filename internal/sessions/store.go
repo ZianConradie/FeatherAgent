@@ -38,8 +38,11 @@ type Record struct {
 	ToolCallID string           `json:"tool_call_id,omitempty"`
 	ToolName   string           `json:"tool_name,omitempty"`
 	Output     string           `json:"output,omitempty"`
-	Error      string           `json:"error,omitempty"`
-	AgentID    string           `json:"agent_id,omitempty"`
+	// ModelOutput is the compact, validated model-facing representation of a
+	// tool result. Output remains the original human-facing tool result.
+	ModelOutput string `json:"model_output,omitempty"`
+	Error       string `json:"error,omitempty"`
+	AgentID     string `json:"agent_id,omitempty"`
 	// Context is a compacted replacement context. The original records remain
 	// untouched; replay starts from the latest context and appends later records.
 	Context       []agent.Message `json:"context,omitempty"`
@@ -338,6 +341,9 @@ func replay(records []Record) []agent.Message {
 			content := record.Output
 			if record.Error != "" {
 				content = "tool error: " + record.Error
+			}
+			if record.ModelOutput != "" {
+				content = record.ModelOutput
 			}
 			messages = append(messages, agent.Message{Role: "tool", ToolCallID: record.ToolCallID, Content: content})
 			delete(pending, record.ToolCallID)
