@@ -263,6 +263,101 @@ subagent_concurrency: 2
 	}
 }
 
+func TestGoalSettingsLoadEditValidateAndSave(t *testing.T) {
+	model, project := configEditorModel(t, `context:
+  window_tokens: 128000
+budget:
+  max_tokens: 10
+`)
+	model.openSettingsOverlay()
+	if model.form == nil || model.form.Fields[13].Value != "" || model.form.Fields[14].Value != "0" {
+		t.Fatalf("goal defaults = %+v", model.form)
+	}
+	setFormValue(model, 13, "judge-profile")
+	setFormValue(model, 14, "-1")
+	selectFormRow(model, len(model.form.Fields))
+	pressForm(model, formEnterKey)
+	if model.form == nil || !strings.Contains(model.form.Status, "must not be negative") {
+		t.Fatalf("negative rounds not rejected: %+v", model.form)
+	}
+	if reloaded, err := config.Load(project); err != nil || reloaded.Goal.JudgeModel != "" || reloaded.Budget.MaxTokens != 10 {
+		t.Fatalf("invalid save changed config: %+v, err=%v", reloaded, err)
+	}
+	setFormValue(model, 14, "5")
+	selectFormRow(model, len(model.form.Fields))
+	pressForm(model, formEnterKey)
+	if model.form != nil {
+		t.Fatalf("save failed: %s", model.form.Status)
+	}
+	reloaded, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Goal.JudgeModel != "judge-profile" || reloaded.Goal.MaxRounds != 5 || reloaded.Context.WindowTokens != 128000 || reloaded.Budget.MaxTokens != 10 {
+		t.Fatalf("saved config = %+v", reloaded)
+	}
+}
+
+func TestGoalSettingsManagedPatchPersistsOnlyEditedGoalFields(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		model      string
+		rounds     string
+		wantModel  string
+		wantRounds int
+	}{
+		{name: "judge model only", model: "judge-profile", wantModel: "judge-profile"},
+		{name: "rounds only", rounds: "3", wantRounds: 3},
+		{name: "both", model: "judge-profile", rounds: "3", wantModel: "judge-profile", wantRounds: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model, project := configEditorModel(t, `context:
+  window_tokens: 128000
+budget:
+  max_tokens: 10
+`)
+			store := sessions.NewStore(filepath.Join(t.TempDir(), "sessions"))
+			g, err := gateway.New(gateway.Options{Store: store})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer g.Shutdown()
+			runtime, err := g.Create(context.Background(), project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			model.executionAPI = client.NewGatewayAdapter(g, store)
+			model.executionSession = runtime.Session.ID
+			model.openSettingsOverlay()
+			goalModelIndex, goalRoundsIndex := goalSettingsFieldIndices(model.form)
+			if goalModelIndex != 14 || goalRoundsIndex != 15 {
+				t.Fatalf("gateway goal field indices = %d, %d", goalModelIndex, goalRoundsIndex)
+			}
+			if tc.model != "" {
+				setFormValue(model, goalModelIndex, tc.model)
+			}
+			if tc.rounds != "" {
+				setFormValue(model, goalRoundsIndex, tc.rounds)
+			}
+			selectFormRow(model, len(model.form.Fields))
+			pressForm(model, formEnterKey)
+			if model.form != nil {
+				t.Fatalf("managed save failed: %s", model.form.Status)
+			}
+			view, err := model.executionAPI.Config(context.Background(), runtime.Session.ID, gateway.ConfigProject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if view.Layer.Goal.JudgeModel != tc.wantModel || view.Layer.Goal.MaxRounds != tc.wantRounds {
+				t.Fatalf("managed goal config = %+v", view.Layer.Goal)
+			}
+			if content, err := os.ReadFile(filepath.Join(project, ".featheragent", "config.yaml")); err != nil || !strings.Contains(string(content), "window_tokens: 128000") || !strings.Contains(string(content), "max_tokens: 10") {
+				t.Fatalf("managed goal edit changed local settings: %s, err=%v", content, err)
+			}
+		})
+	}
+}
+
 func TestConfigMenusBlockSavingWhileSubagentsActive(t *testing.T) {
 	model, project := configEditorModel(t, `providers:
   openai:

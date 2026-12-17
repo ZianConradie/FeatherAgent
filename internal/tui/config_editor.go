@@ -478,6 +478,7 @@ func (m *Model) openSettingsOverlay() {
 			return nil
 		}})
 	}
+	fields = append(fields, formField{Label: "Goal judge model (empty = main model)", Value: cfg.Goal.JudgeModel, Editable: true, Note: noteRestart}, formField{Label: "Goal maximum judging rounds (0 = unlimited)", Value: strconv.Itoa(cfg.Goal.MaxRounds), Editable: true, Note: noteRestart})
 	form := &overlayForm{
 		Scope:     scope,
 		Title:     "Settings",
@@ -554,6 +555,15 @@ func (m *Model) openSettingsOverlay() {
 		updated.Permissions.Mode = strings.TrimSpace(form.Fields[10].Value)
 		updated.SubagentConcurrency = concurrency
 		updated.MaxPanes = maxPanes
+		goalModelIndex, goalRoundsIndex := goalSettingsFieldIndices(form)
+		if goalModelIndex < 0 || goalRoundsIndex < 0 {
+			return "", errors.New("goal settings fields are missing")
+		}
+		goalRounds, err := formInt(form, goalRoundsIndex, "goal maximum judging rounds")
+		if err != nil {
+			return "", err
+		}
+		updated.Goal = config.Goal{JudgeModel: strings.TrimSpace(form.Fields[goalModelIndex].Value), MaxRounds: goalRounds}
 		if err := updated.Validate(); err != nil {
 			return "", err
 		}
@@ -593,12 +603,16 @@ func (m *Model) openSettingsOverlay() {
 }
 
 func settingsLayerConfig(l gateway.ConfigLayerView) config.Config {
-	return config.Config{Context: l.Context, Budget: l.Budget, Web: l.Web, RTK: l.RTK, Permissions: l.Permissions, SubagentConcurrency: l.SubagentConcurrency, MaxPanes: l.MaxPanes}
+	return config.Config{Context: l.Context, Budget: l.Budget, Web: l.Web, RTK: l.RTK, Permissions: l.Permissions, SubagentConcurrency: l.SubagentConcurrency, MaxPanes: l.MaxPanes, Goal: l.Goal}
 }
 func settingsFieldValues(f *overlayForm) []string {
-	v := make([]string, 13)
-	for i := range v {
+	modelIndex, roundsIndex := goalSettingsFieldIndices(f)
+	v := make([]string, 15)
+	for i := 0; i < 13; i++ {
 		v[i] = f.Fields[i].Value
+	}
+	if modelIndex >= 0 {
+		v[13], v[14] = f.Fields[modelIndex].Value, f.Fields[roundsIndex].Value
 	}
 	return v
 }
@@ -612,17 +626,28 @@ func settingsLayerFields(f *overlayForm, l gateway.ConfigLayerView) {
 			values[7] = "off"
 		}
 	}
+	modelIndex, _ := goalSettingsFieldIndices(f)
+	values = append(values, c.Goal.JudgeModel, strconv.Itoa(c.Goal.MaxRounds))
 	for i, v := range values {
-		f.Fields[i].Value = v
+		fieldIndex := i
+		if i >= 13 {
+			fieldIndex = modelIndex + i - 13
+		}
+		if fieldIndex < 0 || fieldIndex >= len(f.Fields) {
+			continue
+		}
+		f.Fields[fieldIndex].Value = v
 		if !l.Presence[settingsGroup(i)] {
-			f.Fields[i].Note = noteRestart + ", inherited"
+			f.Fields[fieldIndex].Note = noteRestart + ", inherited"
 		} else {
-			f.Fields[i].Note = noteRestart + ", explicit"
+			f.Fields[fieldIndex].Note = noteRestart + ", explicit"
 		}
 	}
 }
 func settingsGroup(i int) string {
 	switch i {
+	case 13, 14:
+		return "goal"
 	case 0:
 		return "context"
 	case 1, 2:
@@ -639,10 +664,19 @@ func settingsGroup(i int) string {
 		return "max_panes"
 	}
 }
+func goalSettingsFieldIndices(f *overlayForm) (int, int) {
+	for i, field := range f.Fields {
+		if field.Label == "Goal judge model (empty = main model)" && i+1 < len(f.Fields) && strings.HasPrefix(f.Fields[i+1].Label, "Goal maximum judging rounds") {
+			return i, i + 1
+		}
+	}
+	return -1, -1
+}
+
 func settingsPatch(f *overlayForm, c config.Config) config.ManagedPatch {
 	p := config.ManagedPatch{Fields: map[string]any{}}
 	b := f.Baseline
-	if len(b) != 13 {
+	if len(b) != 15 || len(f.Fields) < 15 {
 		return p
 	}
 	if f.Fields[0].Value != b[0] {
@@ -685,6 +719,13 @@ func settingsPatch(f *overlayForm, c config.Config) config.ManagedPatch {
 	}
 	if f.Fields[12].Value != b[12] {
 		p.Fields["max_panes"] = c.MaxPanes
+	}
+	modelIndex, roundsIndex := goalSettingsFieldIndices(f)
+	if modelIndex >= 0 && f.Fields[modelIndex].Value != b[13] {
+		p.Fields["goal.judge_model"] = c.Goal.JudgeModel
+	}
+	if roundsIndex >= 0 && f.Fields[roundsIndex].Value != b[14] {
+		p.Fields["goal.max_rounds"] = c.Goal.MaxRounds
 	}
 	if len(p.Fields) == 0 {
 		p.Fields = nil
