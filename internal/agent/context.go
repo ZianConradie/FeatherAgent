@@ -20,6 +20,9 @@ func (r *Runtime) complete(ctx context.Context, messages []Message, tools []Tool
 		if compacted, ok := r.compact(ctx, messages, tools, "context threshold", emit); ok {
 			messages = compacted
 		}
+		if ctx.Err() != nil {
+			return messages, "", nil, ctx.Err()
+		}
 	}
 	overflowRecovered := false
 	retries := 0
@@ -219,22 +222,55 @@ func (r *Runtime) compact(ctx context.Context, messages []Message, tools []ToolS
 	if r.Compactor == nil {
 		return messages, false
 	}
-	result, err := r.Compactor.Compact(ctx, CompactionRequest{
-		SystemPrompt:    r.SystemPrompt,
-		Messages:        messages,
-		Tools:           tools,
-		KeepRecent:      r.KeepRecent,
-		MaxOutputTokens: r.MaxOutputTokens,
-	})
+	if err := ctx.Err(); err != nil {
+		return messages, false
+	}
+	// Archive preservation is a precondition for replacing model-facing
+	// context: if the session archive is unavailable, original records cannot
+	// be guaranteed available through recall.
+	if r.Archive != nil && r.Archive.IsDisabled() {
+		emit(Event{Type: EventRecovery, Text: "compaction skipped: session archive unavailable", Data: compactionRecoveryData(reason, nil)})
+		return messages, false
+	}
+	if r.compactionState == nil {
+		r.compactionState = newCompactionRuntimeState()
+	}
+	signature := compactionSignature(messages, reason)
+	if r.compactionState.alreadyAttempted(signature) {
+		return messages, false
+	}
+	r.compactionState.recordAttempt(signature)
+	request := compactionRequestFor(r, messages, tools, reason)
+	result, err := r.Compactor.Compact(ctx, request)
 	if err != nil {
+		r.compactionState.recordFailure(signature)
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			data, _ := json.Marshal(map[string]any{"reason": reason, "error": err.Error()})
 			emit(Event{Type: EventRecovery, Text: "compaction failed; keeping original context: " + err.Error(), Data: data})
 		}
 		return messages, false
 	}
+	if ctx.Err() != nil {
+		r.compactionState.recordFailure(signature)
+		return messages, false
+	}
 	if result.Removed == 0 || len(result.Context) == 0 {
 		return messages, false
+	}
+	// Ensure every original record being replaced from model-facing context is
+	// retained through the persistent archive before accepting the result.
+	if preserver, ok := r.Archive.(interface {
+		PreserveCompactionOriginals(context.Context, []Message) error
+	}); ok {
+		removed := compactionRemovedMessages(messages, result.Context)
+		if err := preserver.PreserveCompactionOriginals(ctx, removed); err != nil {
+			r.compactionState.recordFailure(signature)
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				data, _ := json.Marshal(map[string]any{"reason": reason, "error": err.Error()})
+				emit(Event{Type: EventRecovery, Text: "compaction failed; original records could not be archived: " + err.Error(), Data: data})
+			}
+			return messages, false
+		}
 	}
 	data, _ := json.Marshal(map[string]any{
 		"summary": result.Summary,
@@ -245,6 +281,7 @@ func (r *Runtime) compact(ctx context.Context, messages []Message, tools []ToolS
 	if !emit(Event{Type: EventContextCompacted, Text: result.Summary, Messages: result.Context, Data: data}) {
 		return messages, false
 	}
+	r.compactionState.recordSuccess()
 	if r.InvalidateContext != nil {
 		r.InvalidateContext()
 	}

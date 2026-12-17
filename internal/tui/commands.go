@@ -15,6 +15,7 @@ var Commands = []SlashCommand{
 	{"/clear", "Clear completed tool panes", ""},
 	{"/compact", "Compact conversation context", ""},
 	{"/copy", "Copy the latest assistant message", ""},
+	{"/goal", "Start, check or stop a goal mode", "/goal <objective> · /goal status · /goal stop"},
 	{"/help", "Show available commands and shortcuts", ""},
 	{"/mcp", "Manage MCP integrations", ""},
 	{"/model", "Choose model and reasoning effort", ""},
@@ -29,10 +30,8 @@ var Commands = []SlashCommand{
 	{"/usage", "Show token and cost usage", ""},
 }
 
-// DesktopCommands is the subset genuinely implemented by the desktop client.
-// Keep it in sync with Backend.RunCommand: anything advertised here must do
-// something useful in the GUI.
 var DesktopCommands = []SlashCommand{
+	{"/goal", "Start, check or stop a goal mode", "/goal <objective> · /goal status · /goal stop"},
 	{"/cancel", "Cancel the active turn", ""},
 	{"/clear", "Clear completed tool panes", ""},
 	{"/copy", "Copy the latest assistant message", ""},
@@ -67,7 +66,7 @@ func commandHelpText() string {
 			parts = append(parts, command.Name)
 		}
 	}
-	return "Commands: " + strings.Join(parts, " · ") + "\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Installed skills can be invoked as /<skill-name>."
+	return "Commands: " + strings.Join(parts, " · ") + "\n\nEnter queues a message while a turn runs. Tab changes focus inside a client and Ctrl+Tab moves focus out of a nested subagent client; Tab also completes a slash command. PgUp/PgDn scroll. Ctrl+Enter adds a line. Goal mode: /goal <objective> starts goal mode, /goal status shows active goal, /goal stop ends it. Installed skills can be invoked as /<skill-name>."
 }
 
 func commandMatches(prefix string) []string {

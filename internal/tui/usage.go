@@ -88,13 +88,29 @@ func writeScope(out *strings.Builder, name string, totals usage.Totals) {
 	if totals.ReasoningUnknown > 0 {
 		reasoning += fmt.Sprintf(" + unknown (%d calls)", totals.ReasoningUnknown)
 	}
-	fmt.Fprintf(out, "  cached %s · reasoning %s\n", cached, reasoning)
+	writeTokens := formatTokens(totals.CacheCreationTokens)
+	if totals.CacheCreationUnknown > 0 {
+		writeTokens += fmt.Sprintf(" + unknown (%d calls)", totals.CacheCreationUnknown)
+	}
+	fmt.Fprintf(out, "  cached %s · cache write %s · uncached %s · reasoning %s\n", cached, writeTokens, formatTokens(totals.UncachedTokens), reasoning)
 	if totals.Calls == 0 {
-		out.WriteString("  cost unknown (no calls)\n")
+		out.WriteString("  estimated cost unknown (no calls)\n")
 	} else if totals.CostKnown {
-		fmt.Fprintf(out, "  cost $%.4f\n", totals.CostUSD)
+		fmt.Fprintf(out, "  estimated cost $%.4f (locally calculated)\n", totals.CostUSD)
 	} else {
-		fmt.Fprintf(out, "  cost unknown (%d unpriced calls, known subtotal $%.4f)\n", totals.CostUnknownCalls, totals.CostUSD)
+		fmt.Fprintf(out, "  estimated cost unknown (%d unpriced calls, known subtotal $%.4f)\n", totals.CostUnknownCalls, totals.CostUSD)
+	}
+	if totals.ReportedCostCalls > 0 {
+		fmt.Fprintf(out, "  provider-reported cost $%.4f (%d calls; distinct from local estimate)\n", totals.ReportedCostUSD, totals.ReportedCostCalls)
+	} else {
+		out.WriteString("  provider-reported cost not available\n")
+	}
+	fmt.Fprintf(out, "  cache economics: hit rate %.1f%% · decision confidence %.0f%% · est. cache savings $%.4f (counterfactual, not realized) · est. preserve $%.4f · est. rebuild $%.4f\n", totals.CacheHitRate*100, totals.CacheDecisionConfidence*100, totals.EstimatedCacheSavingsUSD, totals.EstimatedPreserveCostUSD, totals.EstimatedRebuildCostUSD)
+	if totals.CacheEconomicsUnknownCalls > 0 {
+		fmt.Fprintf(out, "  cache economics unknown for %d calls (pricing missing)\n", totals.CacheEconomicsUnknownCalls)
+	}
+	if totals.KeepaliveCalls > 0 || totals.EstimatedNetKeepaliveSavingsUSD != 0 {
+		fmt.Fprintf(out, "  keepalive: calls %d · tokens %s · est. cost $%.4f · est. net keepalive savings $%.4f (estimated)\n", totals.KeepaliveCalls, formatTokens(totals.KeepaliveTokens), totals.KeepaliveCostUSD, totals.EstimatedNetKeepaliveSavingsUSD)
 	}
 	fmt.Fprintf(out, "  prompt %s · tools %s · history %s · tool results %s · overhead %s\n", formatTokens(totals.PromptTokens), formatTokens(totals.ToolTokens), formatTokens(totals.HistoryTokens), formatTokens(totals.ToolResultTokens), formatTokens(totals.OverheadTokens))
 	fmt.Fprintf(out, "  RTK saved %s tokens\n", formatTokens(totals.RTKSavedTokens))

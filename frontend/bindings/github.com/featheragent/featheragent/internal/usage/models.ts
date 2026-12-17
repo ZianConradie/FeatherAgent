@@ -12,9 +12,12 @@ export class Totals {
     "InputTokens": number;
     "OutputTokens": number;
     "CachedTokens": number;
+    "CacheCreationTokens": number;
+    "UncachedTokens": number;
     "ReasoningTokens": number;
     "TotalTokens": number;
     "CachedUnknown": number;
+    "CacheCreationUnknown": number;
     "ReasoningUnknown": number;
     "EstimatedCalls": number;
     "ReportedCalls": number;
@@ -22,6 +25,18 @@ export class Totals {
     "CostUSD": number;
     "CostKnown": boolean;
     "CostUnknownCalls": number;
+    "ReportedCostUSD": number;
+    "ReportedCostCalls": number;
+    "KeepaliveCalls": number;
+    "KeepaliveTokens": number;
+    "KeepaliveCostUSD": number;
+    "EstimatedCacheSavingsUSD": number;
+    "EstimatedRebuildCostUSD": number;
+    "EstimatedPreserveCostUSD": number;
+    "EstimatedNetKeepaliveSavingsUSD": number;
+    "CacheHitRate": number;
+    "CacheDecisionConfidence": number;
+    "CacheEconomicsUnknownCalls": number;
     "PromptTokens": number;
     "ToolTokens": number;
     "HistoryTokens": number;
@@ -47,6 +62,12 @@ export class Totals {
         if (!("CachedTokens" in $$source)) {
             this["CachedTokens"] = 0;
         }
+        if (!("CacheCreationTokens" in $$source)) {
+            this["CacheCreationTokens"] = 0;
+        }
+        if (!("UncachedTokens" in $$source)) {
+            this["UncachedTokens"] = 0;
+        }
         if (!("ReasoningTokens" in $$source)) {
             this["ReasoningTokens"] = 0;
         }
@@ -55,6 +76,9 @@ export class Totals {
         }
         if (!("CachedUnknown" in $$source)) {
             this["CachedUnknown"] = 0;
+        }
+        if (!("CacheCreationUnknown" in $$source)) {
+            this["CacheCreationUnknown"] = 0;
         }
         if (!("ReasoningUnknown" in $$source)) {
             this["ReasoningUnknown"] = 0;
@@ -76,6 +100,42 @@ export class Totals {
         }
         if (!("CostUnknownCalls" in $$source)) {
             this["CostUnknownCalls"] = 0;
+        }
+        if (!("ReportedCostUSD" in $$source)) {
+            this["ReportedCostUSD"] = 0;
+        }
+        if (!("ReportedCostCalls" in $$source)) {
+            this["ReportedCostCalls"] = 0;
+        }
+        if (!("KeepaliveCalls" in $$source)) {
+            this["KeepaliveCalls"] = 0;
+        }
+        if (!("KeepaliveTokens" in $$source)) {
+            this["KeepaliveTokens"] = 0;
+        }
+        if (!("KeepaliveCostUSD" in $$source)) {
+            this["KeepaliveCostUSD"] = 0;
+        }
+        if (!("EstimatedCacheSavingsUSD" in $$source)) {
+            this["EstimatedCacheSavingsUSD"] = 0;
+        }
+        if (!("EstimatedRebuildCostUSD" in $$source)) {
+            this["EstimatedRebuildCostUSD"] = 0;
+        }
+        if (!("EstimatedPreserveCostUSD" in $$source)) {
+            this["EstimatedPreserveCostUSD"] = 0;
+        }
+        if (!("EstimatedNetKeepaliveSavingsUSD" in $$source)) {
+            this["EstimatedNetKeepaliveSavingsUSD"] = 0;
+        }
+        if (!("CacheHitRate" in $$source)) {
+            this["CacheHitRate"] = 0;
+        }
+        if (!("CacheDecisionConfidence" in $$source)) {
+            this["CacheDecisionConfidence"] = 0;
+        }
+        if (!("CacheEconomicsUnknownCalls" in $$source)) {
+            this["CacheEconomicsUnknownCalls"] = 0;
         }
         if (!("PromptTokens" in $$source)) {
             this["PromptTokens"] = 0;
@@ -112,18 +172,18 @@ export class Totals {
      * Creates a new Totals instance from a string or object.
      */
     static createFrom($$source: any = {}): Totals {
-        const $$createField19_0 = $$createType2;
-        const $$createField20_0 = $$createType2;
-        const $$createField21_0 = $$createType3;
+        const $$createField34_0 = $$createType2;
+        const $$createField35_0 = $$createType2;
+        const $$createField36_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("Models" in $$parsedSource) {
-            $$parsedSource["Models"] = $$createField19_0($$parsedSource["Models"]);
+            $$parsedSource["Models"] = $$createField34_0($$parsedSource["Models"]);
         }
         if ("Subagents" in $$parsedSource) {
-            $$parsedSource["Subagents"] = $$createField20_0($$parsedSource["Subagents"]);
+            $$parsedSource["Subagents"] = $$createField35_0($$parsedSource["Subagents"]);
         }
         if ("InternalCalls" in $$parsedSource) {
-            $$parsedSource["InternalCalls"] = $$createField21_0($$parsedSource["InternalCalls"]);
+            $$parsedSource["InternalCalls"] = $$createField36_0($$parsedSource["InternalCalls"]);
         }
         return new Totals($$parsedSource as Partial<Totals>);
     }

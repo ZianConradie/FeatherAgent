@@ -12,6 +12,7 @@ import (
 
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/archive"
+	"github.com/featheragent/featheragent/internal/cacheeconomics"
 	"github.com/featheragent/featheragent/internal/compaction"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/contextengine"
@@ -63,19 +64,17 @@ func (m *mockProvider) Stream(_ context.Context, request agent.Request) (<-chan 
 	out := make(chan agent.StreamEvent, 2)
 	errs := make(chan error)
 	lastUser := ""
-	toolWasCalled := false
+	hasToolResult := false
 	for _, message := range request.Messages {
 		if message.Role == "user" {
 			lastUser = message.Content
 		}
-		if len(message.ToolCalls) > 0 {
-			toolWasCalled = true
-		}
 		if message.Role == "tool" {
-			toolWasCalled = true
+			hasToolResult = true
 		}
 	}
-	if lastUser == "Run the harmless demo tool" && !toolWasCalled {
+	const demoToolPrompt = "Run the harmless demo tool"
+	if lastUser == demoToolPrompt && !hasToolResult {
 		found := false
 		for _, spec := range request.Tools {
 			if spec.Name == "echo" {
@@ -150,9 +149,10 @@ func mockRuntime(workingDir, sessionID string, interactive bool, store *sessions
 	base := &mockProvider{tools: demoRegistry.Specs()}
 	provider := &usage.Provider{Inner: base, Tracker: tracker, Counter: counter, Category: "main"}
 	side := &usage.Provider{Inner: base, Tracker: tracker, Counter: counter, Category: "btw"}
+	judge := &usage.Provider{Inner: base, Tracker: tracker, Counter: counter, Category: "goal-judge"}
 	// The mock provider runs a fixed, harmless script; bypass mode keeps the
 	// deterministic CLI demo working without an approval surface.
-	return agent.Runtime{Provider: provider, SideProvider: side, Registry: registry, Model: "mock", Authorizer: permissionsManager, Tokens: counter, Usage: tracker, Close: manager.Close, Archive: archiveSession, Assembler: ctxEngine, InvalidateContext: invalidateContext}, nil
+	return agent.Runtime{Provider: provider, SideProvider: side, JudgeProvider: judge, JudgeModel: "mock", Registry: registry, Model: "mock", Authorizer: permissionsManager, Tokens: counter, Usage: tracker, Close: manager.Close, Archive: archiveSession, Assembler: ctxEngine, InvalidateContext: invalidateContext}, nil
 }
 
 // openSessionTodo binds the checklist to one session ID and recovers the
@@ -206,10 +206,16 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 	var subagentManager *subagents.Manager
 	var mcpManager *mcp.Manager
 	var ownedClose func() error
+	var cacheRt *cacheRuntime
 	completed := false
 	defer func() {
-		if !completed && ownedClose != nil {
-			_ = ownedClose()
+		if !completed {
+			if cacheRt != nil {
+				_ = cacheRt.Close()
+			}
+			if ownedClose != nil {
+				_ = ownedClose()
+			}
 		}
 	}()
 	var candidatePricing map[string]usage.Pricing
@@ -226,10 +232,17 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		if activateSidecars {
 			tracker.ReplacePricing(candidatePricing)
 		}
-		runtime.Provider = &usage.Provider{Inner: runtime.Provider, Tracker: tracker, Counter: counter, Category: "main"}
-		if side, _, _, sideErr := roleClient(cfg, "main"); sideErr == nil {
-			runtime.SideProvider = &usage.Provider{Inner: side, Tracker: tracker, Counter: counter, Category: "btw"}
+		cacheRt = newCacheRuntime(cfg, sessionID, tracker, counter, cacheRuntimeOptions{})
+		runtime.Provider = cacheRt.wrap(runtime.Provider, "main", "", "", providerNameForRole(cfg, "main"), runtime.Model)
+		if side, sideModel, _, sideErr := roleClient(cfg, "main"); sideErr == nil {
+			runtime.SideProvider = cacheRt.wrap(side, "btw", "", "role:btw", providerNameForRole(cfg, "main"), sideModel)
 		}
+		if judgeProvider, judgeModel, judgeEffort, judgeProviderName, judgeErr := goalJudgeClient(cfg); judgeErr == nil {
+			runtime.JudgeProvider = cacheRt.wrap(judgeProvider, "goal-judge", "", "goal-judge", judgeProviderName, judgeModel)
+			runtime.JudgeModel = judgeModel
+			runtime.JudgeEffort = judgeEffort
+		}
+		runtime.GoalMaxRounds = cfg.Goal.MaxRounds
 		registry, filesystem, manager, err := tools.NewSystemRegistry(workingDir, cfg.RTK.Path)
 		if err != nil {
 			return agent.Runtime{}, nil, nil, nil, nil, err
@@ -237,12 +250,12 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		runtime.InvalidateContext = func() { filesystem.InvalidateReads() }
 		configureTerminal(regTool(registry, "terminal"), cfg)
 		if provider, model, effort, err := roleClient(cfg, "service_check"); err == nil {
-			manager.Classifier = &service.ModelClassifier{Provider: &usage.Provider{Inner: provider, Tracker: tracker, Counter: counter, Category: "service"}, Model: model, Effort: effort}
+			manager.Classifier = &service.ModelClassifier{Provider: cacheRt.wrap(provider, "service", "", "role:service", providerNameForRole(cfg, "service_check"), model), Model: model, Effort: effort}
 		}
 		if provider, model, effort, err := roleClient(cfg, "compaction"); err == nil {
 			_, compactionProfile, _ := cfg.ProfileForRole("compaction")
 			runtime.Compactor = &compaction.Compactor{
-				Provider:        &usage.Provider{Inner: provider, Tracker: tracker, Counter: counter, Category: "compaction"},
+				Provider:        cacheRt.wrap(provider, "compaction", "", "role:compaction", providerNameForRole(cfg, "compaction"), model),
 				Model:           model,
 				Effort:          effort,
 				KeepRecent:      cfg.KeepRecentMessages(),
@@ -264,7 +277,7 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		permissionsManager := permissions.New(mode)
 		if mode == permissions.ModeAuto {
 			if provider, model, effort, err := roleClient(cfg, "permissions"); err == nil {
-				permissionsManager.SetClassifier(&permissions.ModelClassifier{Provider: &usage.Provider{Inner: provider, Tracker: tracker, Counter: counter, Category: "permission"}, Model: model, Effort: effort})
+				permissionsManager.SetClassifier(&permissions.ModelClassifier{Provider: cacheRt.wrap(provider, "permission", "", "role:permission", providerNameForRole(cfg, "permissions"), model), Model: model, Effort: effort})
 			}
 		}
 		if interactive {
@@ -335,6 +348,9 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		runtime.InvalidateContext = func() {
 			filesystem.InvalidateReads()
 			contextengine.InvalidateActiveContext(mainEngine)
+			if cacheRt != nil {
+				cacheRt.invalidateSession(sessionID)
+			}
 		}
 		if cfg.Budget.MaxTokens > 0 || cfg.Budget.MaxCostUSD > 0 {
 			budget := &usage.Budget{Tracker: tracker, MaxTokens: cfg.Budget.MaxTokens, MaxCostUSD: cfg.Budget.MaxCostUSD}
@@ -349,7 +365,7 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 			}
 			runtime.Budget = budget
 		}
-		subagentManager = BuildSubagentManager(cfg, workingDir, sessionID, interactive, store, tracker, counter, skillManager, filesystem, manager, permissionsManager, runtime.Budget, trustStore)
+		subagentManager = buildSubagentManager(cfg, workingDir, sessionID, interactive, store, tracker, counter, skillManager, filesystem, manager, permissionsManager, runtime.Budget, trustStore, cacheRt)
 		if subagentManager != nil {
 			if err := registry.Register(&subagents.DelegateTool{Manager: subagentManager}); err != nil {
 				return agent.Runtime{}, nil, nil, nil, nil, err
@@ -399,27 +415,24 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 	goos, shell, syntax := tools.ShellEnvironment()
 	prompt = strings.TrimRight(prompt, "\n") + fmt.Sprintf("\n\nExecution environment: OS=%s; shell=%s (%s). Use only this shell syntax for terminal commands. Quote paths and values using its rules; use native environment-variable assignment and command chaining. The terminal workdir sets the command current directory, and the tool reports the process exit code. Do not assume Unix commands or POSIX syntax on Windows.\n", goos, shell, syntax)
 	runtime.SystemPrompt = prompt
+	if cacheRt != nil {
+		previousClose := runtime.Close
+		cr := cacheRt
+		runtime.Close = func() error {
+			var closeErr error
+			if previousClose != nil {
+				closeErr = previousClose()
+			}
+			return errors.Join(closeErr, cr.Close())
+		}
+	}
 	ownedClose = runtime.Close
 	completed = true
 	return runtime, skillManager, clarifications, subagentManager, candidatePricing, nil
 }
 
 func pricingFromConfig(cfg config.Config) map[string]usage.Pricing {
-	pricing := map[string]usage.Pricing{}
-	for _, profile := range cfg.Subagents {
-		if profile.Model == "" {
-			continue
-		}
-		price := cfg.PriceFor(profile.Model)
-		pricing[profile.Model] = usage.Pricing{
-			InputPerMillion:  price.InputPerMillion,
-			OutputPerMillion: price.OutputPerMillion,
-			CachedPerMillion: price.CachedPerMillion,
-			Known:            price.Known,
-			HasCachedPrice:   price.HasCached,
-		}
-	}
-	return pricing
+	return usagePricingFromConfig(cfg)
 }
 
 func budgetDetails(info agent.BudgetInfo) string {
@@ -474,6 +487,45 @@ func configureTerminal(tool agent.Tool, cfg config.Config) {
 	}
 }
 
+// goalJudgeClient resolves the optional goal judge model/profile. When unset
+// it defaults to the main role; an unknown profile name is treated as a
+// literal model override on the main provider. Failures fall back to main so
+// goal configuration never breaks ordinary runtime construction.
+func goalJudgeClient(cfg config.Config) (agent.Provider, string, string, string, error) {
+	fallback := func() (agent.Provider, string, string, string, error) {
+		provider, model, effort, err := roleClient(cfg, "main")
+		if err != nil {
+			return nil, "", "", "", err
+		}
+		return provider, model, effort, providerNameForRole(cfg, "main"), nil
+	}
+	selected := strings.TrimSpace(cfg.Goal.JudgeModel)
+	if selected == "" {
+		return fallback()
+	}
+	if roleProfile, ok := cfg.Models[selected]; ok {
+		if profile, exists := cfg.Subagents[roleProfile]; exists {
+			provider, model, effort, err := ClientForProfile(cfg, profile)
+			if err != nil {
+				return fallback()
+			}
+			return provider, model, effort, providerNameForProfile(cfg, profile), nil
+		}
+	}
+	if profile, exists := cfg.Subagents[selected]; exists {
+		provider, model, effort, err := ClientForProfile(cfg, profile)
+		if err != nil {
+			return fallback()
+		}
+		return provider, model, effort, providerNameForProfile(cfg, profile), nil
+	}
+	provider, _, effort, err := roleClient(cfg, "main")
+	if err != nil {
+		return nil, "", "", "", err
+	}
+	return provider, selected, effort, providerNameForRole(cfg, "main"), nil
+}
+
 // roleClient builds a provider for a configured role, falling back to main.
 func roleClient(cfg config.Config, role string) (agent.Provider, string, string, error) {
 	_, profile, ok := cfg.ProfileForRole(role)
@@ -492,6 +544,10 @@ func roleClient(cfg config.Config, role string) (agent.Provider, string, string,
 }
 
 func BuildSubagentManager(cfg config.Config, workDir, sessionID string, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter, skillManager *skills.Manager, filesystem *tools.FileSystem, parentProcess *tools.ProcessManager, parentPermissions *permissions.Manager, budget agent.BudgetGate, trustStore *mcp.TrustStore) *subagents.Manager {
+	return buildSubagentManager(cfg, workDir, sessionID, interactive, store, tracker, counter, skillManager, filesystem, parentProcess, parentPermissions, budget, trustStore, nil)
+}
+
+func buildSubagentManager(cfg config.Config, workDir, sessionID string, interactive bool, store *sessions.Store, tracker *usage.Tracker, counter *tokens.Counter, skillManager *skills.Manager, filesystem *tools.FileSystem, parentProcess *tools.ProcessManager, parentPermissions *permissions.Manager, budget agent.BudgetGate, trustStore *mcp.TrustStore, cache *cacheRuntime) *subagents.Manager {
 	if len(cfg.Subagents) == 0 || filesystem == nil || parentPermissions == nil {
 		return nil
 	}
@@ -515,11 +571,20 @@ func BuildSubagentManager(cfg config.Config, workDir, sessionID string, interact
 		if err != nil {
 			return subagents.WorkerDeps{}, err
 		}
-		childTracker := func(category string) *usage.Provider {
-			return &usage.Provider{Inner: provider, Tracker: tracker, Counter: counter, Category: category, AgentID: id}
+		providerName := providerNameForProfile(cfg, configured)
+		childCache := cache.child()
+		var cacheObserver *cacheeconomics.Observer
+		if childCache != nil {
+			cacheObserver = childCache.observer
+		}
+		childProvider := func(inner agent.Provider, category string) *usage.Provider {
+			if childCache != nil {
+				return childCache.wrap(inner, category, id, "", providerName, model)
+			}
+			return observedUsageProvider(inner, tracker, counter, category, id, cfg, providerName, cacheObserver)
 		}
 		childRuntime := agent.Runtime{
-			Provider:        childTracker("subagent"),
+			Provider:        childProvider(provider, "subagent"),
 			Model:           model,
 			Effort:          effort,
 			ContextWindow:   cfg.ContextWindowFor(configured),
@@ -529,13 +594,17 @@ func BuildSubagentManager(cfg config.Config, workDir, sessionID string, interact
 			Tokens:          counter,
 			Usage:           tracker,
 		}
-		if side, _, _, sideErr := ClientForProfile(cfg, configured); sideErr == nil {
-			childRuntime.SideProvider = &usage.Provider{Inner: side, Tracker: tracker, Counter: counter, Category: "subagent-btw", AgentID: id}
+		if childCache != nil {
+			childRuntime.Close = childCache.Close
 		}
-		if compactProvider, _, _, compactErr := ClientForProfile(cfg, configured); compactErr == nil {
+		if side, sideModel, _, sideErr := ClientForProfile(cfg, configured); sideErr == nil {
+			childRuntime.SideProvider = childProvider(side, "subagent-btw")
+			_ = sideModel
+		}
+		if compactProvider, compactModel, _, compactErr := ClientForProfile(cfg, configured); compactErr == nil {
 			childRuntime.Compactor = &compaction.Compactor{
-				Provider:        &usage.Provider{Inner: compactProvider, Tracker: tracker, Counter: counter, Category: "subagent-compaction", AgentID: id},
-				Model:           model,
+				Provider:        childProvider(compactProvider, "subagent-compaction"),
+				Model:           compactModel,
 				Effort:          effort,
 				KeepRecent:      cfg.KeepRecentMessages(),
 				MaxOutputTokens: cfg.MaxOutputFor(configured),
@@ -601,6 +670,27 @@ func BuildSubagentManager(cfg config.Config, workDir, sessionID string, interact
 		childRuntime.InvalidateContext = func() {
 			childFS.InvalidateReads()
 			contextengine.InvalidateActiveContext(childEngine)
+			if childCache != nil {
+				account := ""
+				if providerCfg, ok := cfg.Providers[providerName]; ok {
+					account = nonSecretAccountKey(providerName, providerCfg)
+				}
+				session := sessionID
+				if tracker != nil {
+					session = tracker.Session()
+				}
+				childCache.invalidateAgent(cacheeconomics.Partition{Provider: providerName, Account: account, Model: model, SessionID: session}, id)
+			} else if cacheObserver != nil {
+				account := ""
+				if providerCfg, ok := cfg.Providers[providerName]; ok {
+					account = nonSecretAccountKey(providerName, providerCfg)
+				}
+				session := sessionID
+				if tracker != nil {
+					session = tracker.Session()
+				}
+				cacheObserver.InvalidateAgent(cacheeconomics.Partition{Provider: providerName, Account: account, Model: model, SessionID: session}, id)
+			}
 		}
 		if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 			FS: childFS, WorkDir: workDir, Skills: skillManager, Clarifications: childClarifications,

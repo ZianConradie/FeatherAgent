@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/goal"
 	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/runtimebuild"
 	"github.com/featheragent/featheragent/internal/sessions"
@@ -56,6 +58,7 @@ type entry struct {
 	steering                   chan string
 	queue                      *pendingMessageQueue
 	queuePaused                bool
+	goal                       *goalRun
 	sequence                   uint64
 	replay                     eventRing
 	subscribers                map[uint64]*subscriber
@@ -83,6 +86,7 @@ type turn struct {
 	cancel     context.CancelFunc
 	cancelling bool
 	done       chan struct{}
+	goal       bool
 }
 type subscriber struct {
 	presentation bool
@@ -205,12 +209,24 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 	}
 	e := &entry{session: wrapped, steering: make(chan string, 32), queue: newPendingMessageQueue(), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...), pending: make(map[string]*pendingInteraction), interactionHistory: make(map[string]Interaction), subagentCancels: make(map[string]context.CancelFunc), providerHealth: make(map[string]ProviderHealth)}
 	e.redact = redactorForRuntimeConfig(meta.WorkingDir)
+	if restored, ok := loadGoalState(g.store, meta.ID); ok {
+		e.goal = &goalRun{state: restored}
+		if restored.Status == goal.StatusActive || restored.Status == goal.StatusJudging {
+			now := time.Now().UTC()
+			e.goal.state.Status = goal.StatusPaused
+			e.goal.state.PausedReason = "gateway restarted during goal execution"
+			e.goal.state.Notice = "Goal paused after gateway restart. State and last report were preserved; use /goal stop to leave goal mode or start a new goal to continue."
+			e.goal.state.UpdatedAt = now
+			e.goal.gen = 1
+			g.persistGoalStateLocked(e)
+		}
+	}
 	g.sessions[meta.ID] = e
 	tracker.SetOnRecord(func(record usage.Event) {
 		if record.SessionID != meta.ID {
 			return
 		}
-		e.publish("", agent.Event{Type: agent.EventUsage, UsageRecord: &agent.UsageRecord{Category: record.Category, Model: record.Model, InputTokens: record.InputTokens, OutputTokens: record.OutputTokens, CachedTokens: record.CachedTokens, ReasoningTokens: record.ReasoningTokens, CostUSD: record.CostUSD}}, g.replayLimit)
+		e.publish("", agent.Event{Type: agent.EventUsage, UsageRecord: &agent.UsageRecord{Category: record.Category, Model: record.Model, InputTokens: record.InputTokens, OutputTokens: record.OutputTokens, CachedTokens: record.CachedTokens, CacheCreationTokens: record.CacheCreationTokens, ReasoningTokens: record.ReasoningTokens, CachedKnown: record.CachedKnown, CacheCreationKnown: record.CacheCreationKnown, CostUSD: record.CostUSD, ProviderCostUSD: record.ProviderCostUSD}}, g.replayLimit)
 	})
 	if subs != nil {
 		g.attachSubagents(e, subs)
@@ -253,7 +269,7 @@ func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan s
 	if e.compacting {
 		return Handle{}, ErrBusy
 	}
-	if e.active != nil {
+	if e.active != nil || goalBlocksQueue(e) {
 		return Handle{}, ErrBusy
 	}
 	if e.permissionsRestartRequired {
@@ -262,14 +278,14 @@ func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan s
 	if len(e.queue.Snapshot()) > 0 {
 		return Handle{}, ErrBusy
 	}
-	h, _, err := g.startTurnLocked(e, input, steering, nil)
+	h, _, err := g.startTurnLocked(e, input, steering, nil, false)
 	return h, err
 }
 
 // startTurnLocked requires entry.mu to be held. Callers serialize configuration
 // separately when necessary; this helper never acquires either lock. It initializes runtime channels synchronously and returns them;
 // its caller owns admission and decides when a queued head can be consumed.
-func (g *Gateway) startTurnLocked(e *entry, input string, steering <-chan string, previous *turn) (Handle, *turn, error) {
+func (g *Gateway) startTurnLocked(e *entry, input string, steering <-chan string, previous *turn, goalTurn bool) (Handle, *turn, error) {
 	if e.closing || e.closed {
 		return Handle{}, nil, ErrClosed
 	}
@@ -277,7 +293,7 @@ func (g *Gateway) startTurnLocked(e *entry, input string, steering <-chan string
 		return Handle{}, nil, ErrBusy
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
-	t := &turn{id: newTurnID(), cancel: cancel, done: make(chan struct{})}
+	t := &turn{id: newTurnID(), cancel: cancel, done: make(chan struct{}), goal: goalTurn}
 	e.active = t
 	var queue <-chan string = e.steering
 	if steering != nil {
@@ -331,6 +347,10 @@ func (g *Gateway) finishTurn(e *entry, t *turn, result agent.Result) {
 	if e.active != t {
 		return
 	}
+	if g.goalTurnFinished(e, t, result) {
+		e.active = nil
+		return
+	}
 	if result.Err != nil || e.closing || e.closed || e.permissionsRestartRequired {
 		e.active = nil
 		if result.Err != nil && !e.closing && !e.closed && !e.permissionsRestartRequired && !e.queuePaused {
@@ -339,18 +359,26 @@ func (g *Gateway) finishTurn(e *entry, t *turn, result agent.Result) {
 		}
 		return
 	}
+	e.active = nil
+	g.scheduleQueueLocked(e)
+}
+
+// scheduleQueueLocked starts the FIFO head when the session is idle, unpaused
+// and not blocked by an active, judging or paused goal.
+func (g *Gateway) scheduleQueueLocked(e *entry) {
+	if e.active != nil || e.queuePaused || e.closing || e.closed || e.permissionsRestartRequired || goalBlocksQueue(e) {
+		return
+	}
 	snapshot := e.queue.Snapshot()
-	if len(snapshot) == 0 || e.queuePaused {
-		e.active = nil
+	if len(snapshot) == 0 {
 		return
 	}
 	next := snapshot[0]
-	if _, _, err := g.startTurnLocked(e, next.Text, nil, t); err != nil {
+	if _, _, err := g.startTurnLocked(e, next.Text, nil, nil, false); err != nil {
 		// The head is retained and execution is not retried automatically.
 		e.active = nil
 		return
 	}
-	// Runtime accepted the follow-up by returning channels. Consume only now.
 	got, ok := e.queue.Dequeue()
 	if !ok || got.ID != next.ID {
 		if e.active != nil && e.active.cancel != nil {
@@ -378,10 +406,16 @@ func (g *Gateway) Steer(id, text string) error {
 	g.mu.Unlock()
 	defer e.mu.Unlock()
 	if e.active == nil {
+		if e.goal != nil && e.goal.state.Status == goal.StatusJudging {
+			return g.steerGoalLocked(e, text)
+		}
 		return ErrBusy
 	}
 	select {
 	case e.steering <- text:
+		if e.goal != nil && e.goal.state.Status == goal.StatusActive {
+			return g.steerGoalLocked(e, text)
+		}
 		return nil
 	default:
 		return errors.New("session steering queue is full")
@@ -512,6 +546,22 @@ func (g *Gateway) Cancel(id string) error {
 	g.mu.Unlock()
 	t := e.active
 	compactCancel := e.compactCancel
+	if e.goal != nil && (e.goal.state.Status == goal.StatusActive || e.goal.state.Status == goal.StatusJudging) {
+		if e.goal.judgeCancel != nil {
+			e.goal.judgeCancel()
+			e.goal.judgeCancel = nil
+		}
+		e.goal.judging = false
+		e.goal.gen++
+		now := time.Now().UTC()
+		e.goal.state.Status = goal.StatusStopped
+		e.goal.state.Notice = "Goal stopped by cancellation."
+		e.goal.state.UpdatedAt = now
+		e.goal.state.CompletedAt = &now
+		g.restoreGoalPromptLocked(e)
+		g.persistGoalStateLocked(e)
+		g.publishGoalLocked(e, "stopped", GoalUpdate{Notice: e.goal.state.Notice})
+	}
 	if t != nil {
 		if !e.queuePaused {
 			e.queuePaused = true
@@ -521,6 +571,11 @@ func (g *Gateway) Cancel(id string) error {
 			t.cancelling = true
 			t.cancel()
 		}
+	} else if e.goal != nil && e.goal.state.Status == goal.StatusStopped && !e.queuePaused {
+		// Cancellation during judging has no active turn to interrupt; keep
+		// cancellation's queue-paused behavior consistent.
+		e.queuePaused = true
+		g.publishQueueLocked(e, "paused", "", "")
 	}
 	e.mu.Unlock()
 	if compactCancel != nil {
@@ -564,6 +619,12 @@ func (g *Gateway) closeEntry(e *entry) error {
 	t := e.active
 	sideDone := e.sideDone
 	compactCancel, compactDone := e.compactCancel, e.compactDone
+	if e.goal != nil && e.goal.judgeCancel != nil {
+		e.goal.gen++
+		e.goal.judgeCancel()
+		e.goal.judgeCancel = nil
+		e.goal.judging = false
+	}
 	e.mu.Unlock()
 	if manager, ok := e.session.Subagents.(*subagents.Manager); ok && manager != nil {
 		_ = manager.Close()
@@ -655,14 +716,14 @@ func (g *Gateway) Queue(id, input string) error {
 	}
 	msg := e.queue.Enqueue(input)
 	g.publishQueueLocked(e, "accepted", msg.ID, "")
-	if e.active != nil || e.queuePaused {
+	if e.active != nil || e.queuePaused || goalBlocksQueue(e) {
 		return nil
 	}
 	nexts := e.queue.Snapshot()
 	if len(nexts) == 0 || nexts[0].ID != msg.ID {
 		return nil
 	}
-	_, _, err := g.startTurnLocked(e, msg.Text, nil, nil)
+	_, _, err := g.startTurnLocked(e, msg.Text, nil, nil, false)
 	if err != nil {
 		e.active = nil
 		return err
@@ -713,7 +774,7 @@ func (g *Gateway) ResumeQueue(id string) error {
 	if wasPaused {
 		g.publishQueueLocked(e, "resumed", "", "")
 	}
-	if e.active != nil {
+	if e.active != nil || goalBlocksQueue(e) {
 		return nil
 	}
 	items := e.queue.Snapshot()
@@ -721,7 +782,7 @@ func (g *Gateway) ResumeQueue(id string) error {
 		return nil
 	}
 	m := items[0]
-	_, _, err = g.startTurnLocked(e, m.Text, nil, nil)
+	_, _, err = g.startTurnLocked(e, m.Text, nil, nil, false)
 	if err != nil {
 		e.queuePaused = true
 		return err
@@ -879,7 +940,13 @@ func (g *Gateway) subscribe(id string, after uint64, presentation bool) (*Subscr
 	if presentation {
 		visibleHistory = presentationMessages(history)
 	}
-	snapshot := Snapshot{Session: sessionMeta, Messages: redactMessages(visibleHistory, rd), Sequence: e.sequence, Queue: queueState, SideQuestions: sideHistory, ContextUsage: ctxUsage, ExecutionState: ExecutionIdle}
+	var goalSnapshot *GoalView
+	if e.goal != nil {
+		view := goalView(e.goal.state, time.Now().UTC())
+		view = redactGoalView(view, rd)
+		goalSnapshot = &view
+	}
+	snapshot := Snapshot{Session: sessionMeta, Messages: redactMessages(visibleHistory, rd), Sequence: e.sequence, Queue: queueState, SideQuestions: sideHistory, Goal: goalSnapshot, ContextUsage: ctxUsage, ExecutionState: ExecutionIdle}
 	if e.active != nil {
 		snapshot.ActiveTurnID = e.active.id
 		snapshot.ExecutionState = ExecutionRunning

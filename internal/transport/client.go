@@ -444,6 +444,17 @@ func (n *NetworkClient) ClearQueue(c context.Context, id string) error {
 func (n *NetworkClient) Steer(c context.Context, id, text string) error {
 	return n.one(c, "steer", id, rpcArgs{Input: text}, nil)
 }
+func (n *NetworkClient) StartGoal(c context.Context, id, objective string) error {
+	return n.one(c, "goal_start", id, rpcArgs{Input: objective}, nil)
+}
+func (n *NetworkClient) GoalStatus(c context.Context, id string) (*client.Goal, error) {
+	var x *client.Goal
+	e := n.one(c, "goal_status", id, rpcArgs{}, &x)
+	return x, e
+}
+func (n *NetworkClient) StopGoal(c context.Context, id string) error {
+	return n.one(c, "goal_stop", id, rpcArgs{}, nil)
+}
 func (n *NetworkClient) SideQuestion(c context.Context, id, text string) (string, error) {
 	var x string
 	e := n.one(c, "side_question", id, rpcArgs{Input: text}, &x)

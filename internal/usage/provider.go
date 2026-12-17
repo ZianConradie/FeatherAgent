@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/cacheeconomics"
 	"github.com/featheragent/featheragent/internal/tokens"
 )
 
@@ -13,11 +14,23 @@ import (
 // provider events unchanged, injecting an estimated Usage event only when the
 // provider did not report one.
 type Provider struct {
-	Inner    agent.Provider
-	Tracker  *Tracker
-	Counter  *tokens.Counter
-	Category string
-	AgentID  string
+	Inner         agent.Provider
+	Tracker       *Tracker
+	Counter       *tokens.Counter
+	Category      string
+	AgentID       string
+	CacheObserver *cacheeconomics.Observer
+	CacheProvider string
+	CacheAccount  string
+	// CacheScope separates cache-state partitions within one tracker agent
+	// (for example main requests from side questions or compaction). Empty
+	// falls back to AgentID.
+	CacheScope string
+	// RequestLifecycle brackets regular requests to prevent concurrent refreshes.
+	RequestLifecycle interface {
+		BeginRequest()
+		EndRequest()
+	}
 }
 
 func (p *Provider) Stream(ctx context.Context, req agent.Request) (<-chan agent.StreamEvent, <-chan error) {
@@ -30,6 +43,30 @@ func (p *Provider) Stream(ctx context.Context, req agent.Request) (<-chan agent.
 			errs <- errors.New("usage provider inner provider is nil")
 			return
 		}
+		if p.RequestLifecycle != nil {
+			p.RequestLifecycle.BeginRequest()
+			defer p.RequestLifecycle.EndRequest()
+			if setter, ok := p.RequestLifecycle.(interface{ SetModel(string) }); ok {
+				setter.SetModel(req.Model)
+			}
+		}
+		var cacheObs cacheeconomics.RequestObservation
+		if p.CacheObserver != nil {
+			sessionID := ""
+			if p.Tracker != nil {
+				sessionID = p.Tracker.Session()
+			}
+			scope := p.CacheScope
+			if scope == "" {
+				scope = p.AgentID
+			}
+			cacheObs = p.CacheObserver.ObserveRequest(cacheeconomics.Partition{
+				Provider:  p.CacheProvider,
+				Account:   p.CacheAccount,
+				Model:     req.Model,
+				SessionID: sessionID,
+			}, scope, p.Category, req)
+		}
 		stream, innerErrs := p.Inner.Stream(ctx, req)
 		counter := p.Counter
 		if counter == nil {
@@ -41,27 +78,43 @@ func (p *Provider) Stream(ctx context.Context, req agent.Request) (<-chan agent.
 		var reported *agent.Usage
 		recorded := false
 		record := func(usage agent.Usage) {
-			if recorded || p.Tracker == nil {
+			if recorded {
 				return
 			}
 			recorded = true
+			if p.CacheObserver != nil {
+				p.CacheObserver.ObserveNormalizedUsage(cacheObs, cacheeconomics.TokenUsage{
+					InputTokens:         usage.InputTokens,
+					CachedReadTokens:    usage.CachedTokens,
+					CacheCreationTokens: usage.CacheCreationTokens,
+					OutputTokens:        usage.OutputTokens,
+					CachedKnown:         usage.CachedKnown,
+					CacheCreationKnown:  usage.CacheCreationKnown,
+				}, usage.Reported, usage.ProviderCostUSD)
+			}
+			if p.Tracker == nil {
+				return
+			}
 			_ = p.Tracker.RecordCall(Call{
-				SessionID:        p.Tracker.Session(),
-				AgentID:          p.AgentID,
-				Model:            req.Model,
-				Category:         p.Category,
-				InputTokens:      usage.InputTokens,
-				OutputTokens:     usage.OutputTokens,
-				CachedTokens:     usage.CachedTokens,
-				ReasoningTokens:  usage.ReasoningTokens,
-				CachedKnown:      usage.CachedKnown,
-				ReasoningKnown:   usage.ReasoningKnown,
-				Reported:         usage.Reported,
-				PromptTokens:     breakdown.Prompt,
-				ToolTokens:       breakdown.Tools,
-				HistoryTokens:    breakdown.History,
-				ToolResultTokens: breakdown.ToolResults,
-				OverheadTokens:   breakdown.Overhead,
+				SessionID:           p.Tracker.Session(),
+				AgentID:             p.AgentID,
+				Model:               req.Model,
+				Category:            p.Category,
+				InputTokens:         usage.InputTokens,
+				OutputTokens:        usage.OutputTokens,
+				CachedTokens:        usage.CachedTokens,
+				CacheCreationTokens: usage.CacheCreationTokens,
+				ReasoningTokens:     usage.ReasoningTokens,
+				CachedKnown:         usage.CachedKnown,
+				CacheCreationKnown:  usage.CacheCreationKnown,
+				ReasoningKnown:      usage.ReasoningKnown,
+				Reported:            usage.Reported,
+				ProviderCostUSD:     usage.ProviderCostUSD,
+				PromptTokens:        breakdown.Prompt,
+				ToolTokens:          breakdown.Tools,
+				HistoryTokens:       breakdown.History,
+				ToolResultTokens:    breakdown.ToolResults,
+				OverheadTokens:      breakdown.Overhead,
 			})
 		}
 		for stream != nil || innerErrs != nil {

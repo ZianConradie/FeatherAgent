@@ -25,6 +25,7 @@ export class ConfigLayerView {
     "context": config$0.Context;
     "budget": config$0.Budget;
     "web": config$0.Web;
+    "cache": config$0.Cache;
     "subagent_concurrency": number;
     "max_panes": number;
     "presence": { [_ in string]?: boolean };
@@ -56,6 +57,9 @@ export class ConfigLayerView {
         if (!("web" in $$source)) {
             this["web"] = (new config$0.Web());
         }
+        if (!("cache" in $$source)) {
+            this["cache"] = (new config$0.Cache());
+        }
         if (!("subagent_concurrency" in $$source)) {
             this["subagent_concurrency"] = 0;
         }
@@ -85,8 +89,9 @@ export class ConfigLayerView {
         const $$createField6_0 = $$createType9;
         const $$createField7_0 = $$createType10;
         const $$createField8_0 = $$createType11;
-        const $$createField11_0 = $$createType12;
+        const $$createField9_0 = $$createType12;
         const $$createField12_0 = $$createType13;
+        const $$createField13_0 = $$createType14;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("providers" in $$parsedSource) {
             $$parsedSource["providers"] = $$createField0_0($$parsedSource["providers"]);
@@ -115,11 +120,14 @@ export class ConfigLayerView {
         if ("web" in $$parsedSource) {
             $$parsedSource["web"] = $$createField8_0($$parsedSource["web"]);
         }
+        if ("cache" in $$parsedSource) {
+            $$parsedSource["cache"] = $$createField9_0($$parsedSource["cache"]);
+        }
         if ("presence" in $$parsedSource) {
-            $$parsedSource["presence"] = $$createField11_0($$parsedSource["presence"]);
+            $$parsedSource["presence"] = $$createField12_0($$parsedSource["presence"]);
         }
         if ("explicit" in $$parsedSource) {
-            $$parsedSource["explicit"] = $$createField12_0($$parsedSource["explicit"]);
+            $$parsedSource["explicit"] = $$createField13_0($$parsedSource["explicit"]);
         }
         return new ConfigLayerView($$parsedSource as Partial<ConfigLayerView>);
     }
@@ -139,6 +147,7 @@ export class ConfigView {
     "context": config$0.Context;
     "budget": config$0.Budget;
     "web": config$0.Web;
+    "cache": config$0.Cache;
     "subagent_concurrency": number;
     "max_panes": number;
     "session_model"?: string;
@@ -179,6 +188,9 @@ export class ConfigView {
         if (!("web" in $$source)) {
             this["web"] = (new config$0.Web());
         }
+        if (!("cache" in $$source)) {
+            this["cache"] = (new config$0.Cache());
+        }
         if (!("subagent_concurrency" in $$source)) {
             this["subagent_concurrency"] = 0;
         }
@@ -193,7 +205,7 @@ export class ConfigView {
      * Creates a new ConfigView instance from a string or object.
      */
     static createFrom($$source: any = {}): ConfigView {
-        const $$createField0_0 = $$createType14;
+        const $$createField0_0 = $$createType15;
         const $$createField2_0 = $$createType1;
         const $$createField3_0 = $$createType2;
         const $$createField4_0 = $$createType4;
@@ -203,7 +215,8 @@ export class ConfigView {
         const $$createField8_0 = $$createType9;
         const $$createField9_0 = $$createType10;
         const $$createField10_0 = $$createType11;
-        const $$createField16_0 = $$createType15;
+        const $$createField11_0 = $$createType12;
+        const $$createField17_0 = $$createType16;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("layer" in $$parsedSource) {
             $$parsedSource["layer"] = $$createField0_0($$parsedSource["layer"]);
@@ -235,8 +248,11 @@ export class ConfigView {
         if ("web" in $$parsedSource) {
             $$parsedSource["web"] = $$createField10_0($$parsedSource["web"]);
         }
+        if ("cache" in $$parsedSource) {
+            $$parsedSource["cache"] = $$createField11_0($$parsedSource["cache"]);
+        }
         if ("restart_required" in $$parsedSource) {
-            $$parsedSource["restart_required"] = $$createField16_0($$parsedSource["restart_required"]);
+            $$parsedSource["restart_required"] = $$createField17_0($$parsedSource["restart_required"]);
         }
         return new ConfigView($$parsedSource as Partial<ConfigView>);
     }
@@ -276,7 +292,7 @@ export class QueueState {
      * Creates a new QueueState instance from a string or object.
      */
     static createFrom($$source: any = {}): QueueState {
-        const $$createField0_0 = $$createType17;
+        const $$createField0_0 = $$createType18;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("messages" in $$parsedSource) {
             $$parsedSource["messages"] = $$createField0_0($$parsedSource["messages"]);
@@ -413,13 +429,13 @@ const $$createType8 = config$0.RTK.createFrom;
 const $$createType9 = config$0.Context.createFrom;
 const $$createType10 = config$0.Budget.createFrom;
 const $$createType11 = config$0.Web.createFrom;
-const $$createType12 = $Create.Map($Create.Any, $Create.Any);
+const $$createType12 = config$0.Cache.createFrom;
 const $$createType13 = $Create.Map($Create.Any, $Create.Any);
-const $$createType14 = ConfigLayerView.createFrom;
-const $$createType15 = $Create.Array($Create.Any);
-const $$createType16 = QueuedMessage.createFrom;
-const $$createType17 = $Create.Array($$createType16);
-const $$createType18 = agent$0.Event.createFrom;
-const $$createType19 = $Create.Array($$createType18);
+const $$createType14 = $Create.Map($Create.Any, $Create.Any);
+const $$createType15 = ConfigLayerView.createFrom;
+const $$createType16 = $Create.Array($Create.Any);
+const $$createType17 = QueuedMessage.createFrom;
+const $$createType18 = $Create.Array($$createType17);
+const $$createType19 = $Create.Array($Create.Any);
 const $$createType20 = usage$0.Totals.createFrom;
 const $$createType21 = $Create.Nullable($$createType20);

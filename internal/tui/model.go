@@ -20,6 +20,7 @@ import (
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/interaction"
+	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/permissions"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/skills"
@@ -134,6 +135,7 @@ type Model struct {
 	callPanes                  map[string]layout.ID
 	queued                     []string
 	clientQueue                []gateway.QueuedMessage
+	clientQueueTexts           map[string]string
 	clientQueuePaused          bool
 	clientSideQuestions        []client.SideQuestion
 	clientSideQuestionsMu      sync.Mutex
@@ -161,6 +163,7 @@ type Model struct {
 	contextTokensValid bool
 	clientContext      gateway.ContextUsage
 	clientUsage        []client.Usage
+	mcpStatuses        []mcp.Status
 
 	status         string
 	overlay        string
@@ -218,6 +221,10 @@ type Model struct {
 	dragKind        dragKind            // what a press is currently dragging
 	dragBody        bodyDrag            // captured pane body geometry for the drag
 	dragRect        inputDrag           // captured input text rectangle for the drag
+
+	// chatAssistantClosed separates assistant text that follows a tool call or a
+	// completed turn from an earlier assistant block during incremental rendering.
+	chatAssistantClosed bool
 }
 
 // NewWithClientBrowsing keeps the existing runtime execution path but sources
@@ -372,6 +379,7 @@ func (m *Model) attachClientSession() error {
 	}
 	m.setSnapshot(messages)
 	m.clientQueue = append([]gateway.QueuedMessage(nil), sub.Snapshot.Queue.Messages...)
+	m.rememberQueueMessages(m.clientQueue)
 	m.clientQueuePaused = sub.Snapshot.Queue.Paused
 	m.applyExecutionSnapshot(client.Snapshot{ActiveTurnID: sub.Snapshot.ActiveTurnID, ExecutionState: sub.Snapshot.ExecutionState})
 	// Restore only a bounded tail of the transcript. Older records stay
@@ -382,6 +390,7 @@ func (m *Model) attachClientSession() error {
 		p := m.panes.Panes[ChatPaneID]
 		p.Blocks = nil
 		p.Content = ""
+		m.chatAssistantClosed = false
 		records := make([]sessions.Record, 0, len(history))
 		for _, r := range history {
 			records = append(records, sessions.Record{Type: r.Type, Content: r.Content})
@@ -422,6 +431,7 @@ func (m *Model) restoreClientChat(messages []agent.Message) {
 		return
 	}
 	m.panes.Panes[ChatPaneID].Blocks = nil
+	m.chatAssistantClosed = false
 	for _, msg := range messages {
 		if strings.EqualFold(strings.TrimSpace(msg.Role), "system") {
 			continue
@@ -433,6 +443,116 @@ func (m *Model) restoreClientChat(messages []agent.Message) {
 		m.addChatMessage(role, msg.Content)
 		for _, call := range msg.ToolCalls {
 			m.addChatMessage("notice", fmt.Sprintf("[tool call] %s %s", call.Name, string(call.Arguments)))
+		}
+	}
+}
+
+// restoreToolPanesFromHistory reconstructs tool pane state from authoritative
+// execution records in the snapshot, distinguishing active, completed, failed,
+// cancelled and interrupted tools. It uses the gateway's execution state plus
+// persisted lifecycle events rather than defaulting historical calls to
+// PaneCompleted.
+func (m *Model) restoreToolPanesFromHistory(messages []client.Message) {
+	if m.panes == nil {
+		return
+	}
+	// Build a map of tool calls from authoritative execution records via the
+	// client history API. Only tool calls that have explicit completion records
+	// are treated as completed; all others remain as the gateway reports them
+	// via the execution snapshot.
+	toolResults := make(map[string]struct {
+		Output   string
+		ExitCode *int
+		Failed   bool
+		At       time.Time
+	})
+
+	// Query the execution API for tool result records. This uses the bounded
+	// history pagination and does not load the entire session history.
+	if m.executionAPI != nil && m.executionSession != "" {
+		history, err := m.executionAPI.History(context.Background(), m.executionSession)
+		if err == nil {
+			for _, rec := range history {
+				// Check the record itself for tool result information
+				if rec.ToolCallID != "" && (rec.Type == "tool_result" || rec.Type == "tool_completed" || rec.Type == "tool_failed") {
+					key := rec.ToolCallID
+					tr := toolResults[key]
+					tr.Output = rec.Output
+					tr.At = rec.At
+					if rec.Error != "" {
+						tr.Failed = true
+					}
+					toolResults[key] = tr
+				}
+				// Check nested ToolResults for structured tool result data
+				for _, tr := range rec.ToolResults {
+					if tr.ToolCallID != "" {
+						key := tr.ToolCallID
+						existing := toolResults[key]
+						// Prefer ToolResult data over record data
+						if tr.Output != "" {
+							existing.Output = tr.Output
+						}
+						if tr.Error != "" {
+							existing.Failed = true
+						}
+						existing.At = tr.At
+						toolResults[key] = existing
+					}
+				}
+			}
+		}
+	}
+
+	// Fall back to snapshot messages only if no tool results were found from
+	// the execution API. This preserves behavior when the API is unavailable
+	// (e.g., during tests with synthetic snapshots).
+	if len(toolResults) == 0 {
+		for _, msg := range messages {
+			if msg.Role == "tool" && msg.ToolCallID != "" {
+				key := msg.ToolCallID
+				tr := toolResults[key]
+				tr.Output = msg.Content
+				tr.At = time.Now() // No authoritative timestamp available from messages
+				toolResults[key] = tr
+			}
+		}
+	}
+
+	// Now update panes based on what the gateway execution state tells us.
+	// Tools that are still running according to the gateway should stay running.
+	// Tools with results are completed/failed.
+	for callID, result := range toolResults {
+		layoutID := layout.ID(callID)
+		pane := m.panes.Panes[layoutID]
+		if pane == nil {
+			// Check queued panes
+			for i := range m.panes.Queue {
+				if m.panes.Queue[i].Pane.ID == layoutID {
+					pane = &m.panes.Queue[i].Pane
+					break
+				}
+			}
+		}
+		if pane == nil {
+			continue
+		}
+		// Only update if the pane is still marked as running - don't regress
+		// a pane that's already in a terminal state
+		if pane.Status == PaneRunning {
+			pane.UpdatedAt = result.At
+			pane.VisibleAt = result.At
+			if result.Output != "" {
+				pane.Content = result.Output
+			}
+			if result.ExitCode != nil {
+				pane.ExitCode = result.ExitCode
+			}
+			if result.Failed {
+				pane.Status = PaneFailed
+			} else {
+				pane.Status = PaneCompleted
+			}
 		}
 	}
 }
@@ -470,7 +590,12 @@ func (m *Model) startClientTurn(text string) tea.Cmd {
 	}
 	// Subscription exists before admission; snapshot sequence establishes the cursor.
 	m.clearCompletedPanes()
+	// Add user message to chat immediately so user sees their prompt
 	m.addChatMessage("user", text)
+	// Scroll chat to show the new message
+	if chatPane := m.panes.Panes[ChatPaneID]; chatPane != nil {
+		chatPane.Scroll = -1 // Follow bottom
+	}
 	api, id := m.executionAPI, m.executionSession
 	m.clientTurnStarted = true
 	m.turnActive = true
@@ -499,11 +624,26 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 	if wrapped.SessionID != m.executionSession || wrapped.Sequence <= m.lastSequence {
 		return nil
 	}
+	// Do not silently skip missing gateway events. Missing events may contain
+	// tool completions, assistant messages, permission requests, or execution
+	// state transitions. When a gap is detected, trigger reconnection to
+	// obtain an authoritative snapshot that includes any missed events.
 	if wrapped.Sequence != m.lastSequence+1 {
 		return m.reattachClient()
 	}
 	m.lastSequence = wrapped.Sequence
 	if wrapped.Queue != nil {
+		m.rememberQueueMessages(wrapped.Queue.State.Messages)
+		if wrapped.Queue.Action == "scheduled" && wrapped.Queue.MessageID != "" {
+			if text, ok := m.clientQueueTexts[wrapped.Queue.MessageID]; ok {
+				delete(m.clientQueueTexts, wrapped.Queue.MessageID)
+				m.addChatMessage("user", text)
+			}
+		}
+		if wrapped.Queue.Action == "cleared" {
+			m.clientQueueTexts = nil
+			m.rememberQueueMessages(wrapped.Queue.State.Messages)
+		}
 		m.clientQueue = append([]gateway.QueuedMessage(nil), wrapped.Queue.State.Messages...)
 		m.clientQueuePaused = wrapped.Queue.State.Paused
 	}
@@ -560,8 +700,12 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 		}
 	}
 	if ev.Type == "mcp.changed" && m.executionAPI != nil {
+		// Update internal MCP state without opening an unsolicited overlay.
+		// The MCP overlay should only open in response to explicit user
+		// interaction (/mcp command) or a genuinely actionable event.
+		// Background MCP status updates must not interrupt the user's workflow.
 		if statuses, err := m.executionAPI.MCPStatus(context.Background(), m.executionSession); err == nil {
-			m.overlay = mcpClientOverlay(statuses)
+			m.mcpStatuses = statuses
 		}
 	}
 	if ev.Type == agent.EventCancelled || ev.Type == agent.EventFailed {
@@ -571,7 +715,12 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 		}
 		m.panes.FailRunning(reason)
 		m.turnActive, m.clientTurnStarted, m.clientTurnID = false, false, ""
-		m.agentState, m.status = "CANCELLED", reason
+		if ev.Type == agent.EventFailed {
+			m.agentState = "FAILED"
+		} else {
+			m.agentState = "CANCELLED"
+		}
+		m.status = reason
 		if ev.Type == agent.EventCancelled && m.executionAPI != nil {
 			m.clientQueuePaused = true
 		}
@@ -583,6 +732,9 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 		m.refreshClientConfiguration()
 	}
 	if ev.Type == agent.EventStarted {
+		if wrapped.TurnID != "" {
+			m.clientTurnID = wrapped.TurnID
+		}
 		m.turnActive = true
 		m.status = "working"
 		m.agentState = "THINKING"
@@ -634,6 +786,14 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 	return nil
 }
 
+func busyAgentState(state string) bool {
+	switch state {
+	case "THINKING", "WORKING", "STREAMING", "GENERATING TOOL CALL", "WAITING":
+		return true
+	}
+	return false
+}
+
 func (m *Model) applyExecutionSnapshot(snapshot client.Snapshot) {
 	m.clientTurnID = snapshot.ActiveTurnID
 	m.turnActive = snapshot.ExecutionState == gateway.ExecutionRunning || snapshot.ExecutionState == gateway.ExecutionCancelling
@@ -641,15 +801,32 @@ func (m *Model) applyExecutionSnapshot(snapshot client.Snapshot) {
 	if m.turnActive {
 		if snapshot.ExecutionState == gateway.ExecutionCancelling {
 			m.status = "cancelling"
-		} else {
+			if !busyAgentState(m.agentState) && m.agentState != "COMPLETED" && m.agentState != "CANCELLED" && m.agentState != "FAILED" {
+				m.agentState = "THINKING"
+			}
+			return
+		}
+		// A snapshot refresh during an active turn must not erase finer-grained
+		// provider/tool activity state (STREAMING, WORKING, WAITING, etc.) or
+		// retry guidance; otherwise repeated refreshes flash THINKING/ERROR.
+		if !busyAgentState(m.agentState) && m.agentState != "FAILED" && m.agentState != "CANCELLED" {
+			m.agentState = "THINKING"
+		}
+		switch m.status {
+		case "", "ready", "event stream closed", "turn complete", "turn cancelled":
 			m.status = "working"
 		}
-		m.agentState = "THINKING"
-	} else {
+		return
+	}
+	if busyAgentState(m.agentState) || m.agentState == "" {
+		m.agentState = "READY"
 		m.status = "ready"
-		if m.agentState == "THINKING" || m.agentState == "WORKING" {
-			m.agentState = "READY"
-		}
+		return
+	}
+	// Preserve terminal state and its actionable status (for example the
+	// provider failure message) when a trailing idle snapshot refresh arrives.
+	if m.status == "" {
+		m.status = "ready"
 	}
 }
 
@@ -658,7 +835,9 @@ func (m *Model) applyClientSnapshot(snapshot client.Snapshot) {
 }
 
 func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistory bool) {
-	m.overlay = mcpClientOverlay(snapshot.MCP)
+	// Update MCP status internally without opening an unsolicited overlay.
+	// Background MCP status updates must not interrupt the user's workflow.
+	m.mcpStatuses = snapshot.MCP
 	m.clientContext = snapshot.ContextUsage
 	m.contextTokensValid = false
 	if snapshot.Todo != nil {
@@ -715,6 +894,7 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 			p.Blocks = nil
 			p.Content = ""
 			p.renderCache = nil
+			m.chatAssistantClosed = false
 
 			records := make([]sessions.Record, 0, len(history))
 			for _, r := range history {
@@ -722,6 +902,9 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 			}
 			restoreChatRecords(p, records)
 			m.restoreClientHistory(history)
+			if m.chatFollow {
+				p.Scroll = -1
+			}
 		} else {
 			m.clientHistoryOffset, m.clientHistoryTotal = oldOffset, oldTotal
 			if len(m.panes.Panes[ChatPaneID].Blocks) == 0 {
@@ -729,8 +912,19 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 			}
 		}
 	}
+	// Apply execution snapshot BEFORE restoring tool panes from history,
+	// so we can properly distinguish active vs completed tools.
 	m.applyExecutionSnapshot(snapshot)
+
+	// Restore tool panes from history records in the snapshot.
+	// This ensures completed tools are properly marked as completed,
+	// not left in RUNNING state when reconnecting.
+	if m.executionAPI != nil && restoreHistory {
+		m.restoreToolPanesFromHistory(snapshot.Messages)
+	}
+
 	m.clientQueue = append([]gateway.QueuedMessage(nil), snapshot.Queue.Messages...)
+	m.rememberQueueMessages(m.clientQueue)
 	m.clientQueuePaused = snapshot.Queue.Paused
 	m.clientSideQuestionsMu.Lock()
 	m.clientSideQuestions = append([]client.SideQuestion(nil), snapshot.SideQuestions...)
@@ -864,8 +1058,13 @@ func (m *Model) finishClientTurn(result agent.Result) {
 	m.pendingClientInteraction = nil
 	m.turnCancel = nil
 	if result.Err != nil {
-		m.status = result.Err.Error()
-		m.agentState = "FAILED"
+		if errors.Is(result.Err, context.Canceled) || errors.Is(result.Err, context.DeadlineExceeded) {
+			m.status = "turn cancelled"
+			m.agentState = "CANCELLED"
+		} else {
+			m.status = result.Err.Error()
+			m.agentState = "FAILED"
+		}
 	} else {
 		m.status = "ready"
 		if m.agentState != "CANCELLED" {
@@ -1289,8 +1488,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.status = "snapshot refresh failed: " + msg.err.Error()
 		} else {
-			if msg.snapshot.Sequence >= m.lastSequence {
+			// Only apply snapshot if it's newer than our current state.
+			// This prevents stale snapshots from regressing newer valid state.
+			if msg.snapshot.Sequence > m.lastSequence {
 				m.applyClientSnapshotState(msg.snapshot, false)
+			} else if msg.snapshot.Sequence == m.lastSequence {
+				// Same sequence: only apply if execution state is newer (running vs idle)
+				// or if our view has not yet rendered the assistant response for the
+				// current turn. Applying a same-sequence snapshot otherwise rebuilds the
+				// chat pane from bounded history and duplicates the completed assistant
+				// block.
+				if msg.snapshot.ExecutionState == gateway.ExecutionRunning && m.clientTurnID == "" {
+					// Snapshot shows running but we think we're idle - apply it.
+					m.applyClientSnapshotState(msg.snapshot, false)
+				} else if msg.snapshot.ExecutionState == gateway.ExecutionIdle && m.clientTurnID == "" && m.agentState != "COMPLETED" {
+					// We have not finished the turn locally yet; apply the idle snapshot
+					// so the client sees completion.
+					m.applyClientSnapshotState(msg.snapshot, false)
+				}
 			}
 		}
 		return m, nil
@@ -1790,16 +2005,6 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		} else {
 			return m.clientSubagentAction(parts[0], "message", parts[1])
 		}
-	case strings.HasPrefix(text, "/subagent steer ") && m.executionAPI != nil:
-		parts := strings.SplitN(strings.TrimPrefix(text, "/subagent steer "), " ", 2)
-		if len(parts) < 2 {
-			m.status = "usage: /subagent steer <id> <text>"
-		} else {
-			return m.clientSubagentAction(parts[0], "steer", parts[1])
-		}
-	case strings.HasPrefix(text, "/subagent cancel ") && m.executionAPI != nil:
-		id := strings.TrimSpace(strings.TrimPrefix(text, "/subagent cancel "))
-		return m.clientSubagentAction(id, "cancel", "")
 	case text == "/cancel":
 		if m.executionAPI != nil {
 			m.status = "cancelling"
@@ -2170,9 +2375,24 @@ func (m *Model) askSideQuestion(question string) tea.Cmd {
 	}
 }
 
+// rememberQueueMessages records queued message text by stable message ID so a
+// later "scheduled" update renders the user's prompt exactly once without
+// relying on text equality between distinct turns.
+func (m *Model) rememberQueueMessages(messages []gateway.QueuedMessage) {
+	if m.clientQueueTexts == nil {
+		m.clientQueueTexts = make(map[string]string)
+	}
+	for _, message := range messages {
+		if message.ID != "" {
+			m.clientQueueTexts[message.ID] = message.Text
+		}
+	}
+}
+
 func (m *Model) addChatMessage(role, text string) {
 	p := m.panes.Panes[ChatPaneID]
 	p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: role, Content: text})
+	m.chatAssistantClosed = false
 	if m.chatFollow {
 		p.Scroll = -1
 	}
@@ -2272,6 +2492,79 @@ func (m *Model) changeReasoningExpansion(p *Pane, index int, expanded bool) {
 	p.Scroll = clampInt(newTop, 0, maxScroll)
 }
 
+func (m *Model) restoredToolCall(id, name, arguments string) *agent.ToolCall {
+	if id == "" {
+		return nil
+	}
+	if strings.TrimSpace(arguments) == "" {
+		arguments = "{}"
+	}
+	return &agent.ToolCall{ID: id, Name: name, Arguments: json.RawMessage(arguments)}
+}
+
+// ensureRestoredToolPane materializes a historical tool pane without replaying
+// live status transitions or resetting a pane that already reached a terminal
+// state.
+func (m *Model) ensureRestoredToolPane(call *agent.ToolCall) layout.ID {
+	if call == nil || call.ID == "" || m.panes == nil {
+		return ""
+	}
+	if m.callPanes == nil {
+		m.callPanes = make(map[string]layout.ID)
+	}
+	if existing := m.callPanes[call.ID]; existing != "" && m.panes.Panes[existing] != nil {
+		return existing
+	}
+	id := layout.ID(call.ID)
+	if m.panes.Panes[id] != nil {
+		m.callPanes[call.ID] = id
+		return id
+	}
+	for i := range m.panes.Queue {
+		if m.panes.Queue[i].Pane.ID == id {
+			m.callPanes[call.ID] = id
+			return id
+		}
+	}
+	if !paneCreatesNormalPane(call.Name, call.Arguments) {
+		return ""
+	}
+	pane := paneForTool(id, call.Name, call.Arguments, time.Now())
+	visibleID, queued := m.panes.Add(pane)
+	if queued {
+		m.callPanes[call.ID] = id
+		return id
+	}
+	if visibleID != "" {
+		m.callPanes[call.ID] = visibleID
+		return visibleID
+	}
+	return ""
+}
+
+func (m *Model) applyRestoredToolResult(call *agent.ToolCall, output, errText string) {
+	if call == nil {
+		return
+	}
+	id := m.ensureRestoredToolPane(call)
+	if id == "" {
+		return
+	}
+	if errText != "" {
+		detail := output
+		if strings.TrimSpace(detail) == "" || !strings.Contains(detail, errText) {
+			detail = failedToolContent(detail, errors.New(errText))
+		}
+		m.panes.Complete(id, detail, true, nil)
+		return
+	}
+	m.panes.Complete(id, output, false, nil)
+}
+
+// restoreClientHistory reconstructs tool panes from persisted history records.
+// Paged history records carry tool calls and separate tool_result records (not
+// nested results on the tool_calls record), so every lifecycle record type is
+// replayed to ensure completed/failed tools never remain or revert to RUNNING.
 func (m *Model) restoreClientHistory(records []client.HistoryRecord) {
 	for _, r := range records {
 		switch r.Type {
@@ -2280,14 +2573,30 @@ func (m *Model) restoreClientHistory(records []client.HistoryRecord) {
 			m.finishReasoning()
 		case "tool_calls":
 			for _, c := range r.Calls {
-				call := &agent.ToolCall{ID: c.ID, Name: c.Name, Arguments: json.RawMessage(c.Arguments)}
-				m.handleEvent(agent.Event{Type: agent.EventToolStarted, ToolName: c.Name, Call: call})
+				call := m.restoredToolCall(c.ID, c.Name, c.Arguments)
+				m.ensureRestoredToolPane(call)
 				for _, result := range r.ToolResults {
 					if result.ToolCallID == c.ID {
-						m.handleEvent(agent.Event{Type: agent.EventToolOutput, Call: call, Output: result.Output})
-						m.handleEvent(agent.Event{Type: agent.EventToolCompleted, Call: call, Output: result.Output})
+						m.applyRestoredToolResult(call, result.Output, result.Error)
 					}
 				}
+			}
+		case "tool_started":
+			for _, c := range r.Calls {
+				m.ensureRestoredToolPane(m.restoredToolCall(c.ID, c.Name, c.Arguments))
+			}
+			if len(r.Calls) == 0 {
+				m.ensureRestoredToolPane(m.restoredToolCall(r.ToolCallID, r.ToolName, ""))
+			}
+		case "tool_result", "tool_completed", "tool_failed":
+			if len(r.Calls) == 0 {
+				call := m.restoredToolCall(r.ToolCallID, r.ToolName, "")
+				m.applyRestoredToolResult(call, r.Output, r.Error)
+				continue
+			}
+			for _, c := range r.Calls {
+				call := m.restoredToolCall(c.ID, c.Name, c.Arguments)
+				m.applyRestoredToolResult(call, r.Output, r.Error)
 			}
 		}
 	}
@@ -2435,6 +2744,11 @@ func (m *Model) restoreChatBlocks(rt *sessions.Runtime) {
 // already-finished blocks at their recorded chronological position.
 func restoreChatRecords(p *Pane, records []sessions.Record) bool {
 	found := false
+	// assistantOpen tracks whether the most recent block is an assistant message
+	// that subsequent assistant deltas may extend. Tool activity, reasoning,
+	// terminal records and user prompts close the run so later assistant text
+	// starts its own block instead of merging across distinct messages/turns.
+	assistantOpen := false
 	for _, r := range records {
 		switch r.Type {
 		case "system_message", "system_instruction":
@@ -2442,17 +2756,35 @@ func restoreChatRecords(p *Pane, records []sessions.Record) bool {
 		case "user_message", "steering_message", "agent_message":
 			found = true
 			p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: "user", Content: r.Content})
-		case "assistant_delta":
+			assistantOpen = false
+		case "assistant_delta", "assistant":
 			found = true
-			if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "message" && p.Blocks[len(p.Blocks)-1].Role == "assistant" {
+			if assistantOpen && len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "message" && p.Blocks[len(p.Blocks)-1].Role == "assistant" {
 				p.Blocks[len(p.Blocks)-1].Content += r.Content
 			} else {
 				p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: "assistant", Content: r.Content})
+				assistantOpen = true
 			}
+		case "response_reset":
+			// A transient retry discards provisional text streamed before the
+			// reset. Remove that trailing block and close the run so recovered
+			// deltas start a fresh assistant block.
+			if len(p.Blocks) > 0 {
+				last := p.Blocks[len(p.Blocks)-1]
+				if (last.Kind == "message" && last.Role == "assistant") || (last.Kind == "reasoning" && !last.Finished) {
+					p.Blocks = p.Blocks[:len(p.Blocks)-1]
+					p.renderCache = nil
+				}
+			}
+			assistantOpen = false
+		case "tool_calls", "tool_started", "tool_result", "tool_completed", "tool_failed",
+			"process_completed", "process_failed", "turn_completed", "turn_cancelled", "turn_failed":
+			assistantOpen = false
 		case "reasoning_delta", "reasoning_summary":
 			// Compatibility with older sessions that persisted reasoning
 			// deltas individually rather than as complete blocks.
 			found = true
+			assistantOpen = false
 			if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "reasoning" && !p.Blocks[len(p.Blocks)-1].Finished {
 				p.Blocks[len(p.Blocks)-1].Content += r.Content
 			} else {
@@ -2460,6 +2792,7 @@ func restoreChatRecords(p *Pane, records []sessions.Record) bool {
 			}
 		case "reasoning_block":
 			found = true
+			assistantOpen = false
 			if len(p.Blocks) > 0 {
 				b := &p.Blocks[len(p.Blocks)-1]
 				if b.Kind == "reasoning" && !b.Finished {
@@ -2499,10 +2832,11 @@ func (m *Model) appendChat(text string) {
 	if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "reasoning" && !p.Blocks[len(p.Blocks)-1].Finished {
 		m.finishReasoning()
 	}
-	if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "message" && p.Blocks[len(p.Blocks)-1].Role == "assistant" {
+	if !m.chatAssistantClosed && len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "message" && p.Blocks[len(p.Blocks)-1].Role == "assistant" {
 		p.Blocks[len(p.Blocks)-1].Content += text
 	} else {
 		p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: "assistant", Content: text})
+		m.chatAssistantClosed = false
 	}
 	if m.chatFollow {
 		p.Scroll = -1
@@ -2570,6 +2904,9 @@ func (m *Model) handleEvent(event agent.Event) {
 		m.appendChat(event.Text)
 	case agent.EventResponseReset:
 		m.resetProvisionalResponse()
+		m.chatAssistantClosed = false
+	case agent.EventToolCalls:
+		m.chatAssistantClosed = true
 	case agent.EventReasoningDelta:
 		m.appendReasoning(event.Text)
 	case agent.EventReasoningSummary:
@@ -2601,6 +2938,7 @@ func (m *Model) handleEvent(event agent.Event) {
 		// non-TUI clients able to observe that a clarification was requested.
 	case agent.EventToolStarted:
 		m.finishReasoning()
+		m.chatAssistantClosed = true
 		m.agentState = "WORKING"
 		if event.Call == nil || !paneCreatesNormalPane(event.ToolName, event.Call.Arguments) {
 			return
@@ -2689,6 +3027,7 @@ func (m *Model) handleEvent(event agent.Event) {
 			m.panes.Complete(m.callPanes[event.Call.ID], detail, event.Type == agent.EventToolFailed, nil)
 		}
 	case agent.EventCompleted:
+		m.chatAssistantClosed = true
 		if strings.Contains(event.Text, "compaction") {
 			m.turnActive = false
 			m.status = "compaction complete"
@@ -2700,6 +3039,7 @@ func (m *Model) handleEvent(event agent.Event) {
 		m.status = "turn complete"
 		m.clearClarification()
 	case agent.EventCancelled:
+		m.chatAssistantClosed = true
 		if strings.Contains(event.Text, "compaction") {
 			m.turnActive = false
 			m.overlay = "Compaction cancelled; context was preserved"
@@ -2711,6 +3051,7 @@ func (m *Model) handleEvent(event agent.Event) {
 		m.panes.FailRunning("tool interrupted: turn cancelled")
 		m.clearClarification()
 	case agent.EventFailed:
+		m.chatAssistantClosed = true
 		if strings.Contains(event.Text, "compaction") {
 			m.turnActive = false
 			m.overlay = "Compaction failed; context was preserved"

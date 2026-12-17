@@ -186,8 +186,8 @@ func (b *Backend) ManagedConfig(scope gateway.ConfigScope) (client.Config, error
 	return b.api.Config(context.Background(), id, scope)
 }
 func managedClientConfig(m config.ManagedConfig) client.Config {
-	layer := gateway.ConfigLayerView{Providers: m.Providers, Models: m.Models, Subagents: m.Subagents, MCP: m.MCP, Permissions: m.Permissions, RTK: m.RTK, Context: m.Context, Budget: m.Budget, Web: m.Web, SubagentConcurrency: m.SubagentConcurrency, MaxPanes: m.MaxPanes, Presence: m.Presence, Explicit: m.Explicit}
-	return gateway.ConfigView{Scope: gateway.ConfigGlobal, Layer: layer, Providers: m.Providers, Models: m.Models, Subagents: m.Subagents, MCP: m.MCP, Permissions: m.Permissions, RTK: m.RTK, Context: m.Context, Budget: m.Budget, Web: m.Web, SubagentConcurrency: m.SubagentConcurrency, MaxPanes: m.MaxPanes}
+	layer := gateway.ConfigLayerView{Providers: m.Providers, Models: m.Models, Subagents: m.Subagents, MCP: m.MCP, Permissions: m.Permissions, RTK: m.RTK, Context: m.Context, Budget: m.Budget, Web: m.Web, Cache: m.Cache, SubagentConcurrency: m.SubagentConcurrency, MaxPanes: m.MaxPanes, Presence: m.Presence, Explicit: m.Explicit}
+	return gateway.ConfigView{Scope: gateway.ConfigGlobal, Layer: layer, Providers: m.Providers, Models: m.Models, Subagents: m.Subagents, MCP: m.MCP, Permissions: m.Permissions, RTK: m.RTK, Context: m.Context, Budget: m.Budget, Web: m.Web, Cache: m.Cache, SubagentConcurrency: m.SubagentConcurrency, MaxPanes: m.MaxPanes}
 }
 func (b *Backend) UpdateManagedConfig(scope gateway.ConfigScope, patch config.ManagedPatch) error {
 
@@ -259,12 +259,52 @@ func (b *Backend) UpdateSessionConfig(model, effort, permission *string) error {
 func (b *Backend) SlashCommands() []tui.SlashCommand {
 	return append([]tui.SlashCommand(nil), tui.DesktopCommands...)
 }
+func (b *Backend) GoalStatus() (*client.Goal, error) {
+	b.mu.Lock()
+	id := b.active
+	b.mu.Unlock()
+	if id == "" {
+		return nil, errors.New("no session selected")
+	}
+	return b.api.GoalStatus(context.Background(), id)
+}
+func (b *Backend) StartGoal(objective string) error {
+	b.mu.Lock()
+	id := b.active
+	b.mu.Unlock()
+	if id == "" {
+		return errors.New("no session selected")
+	}
+	return b.api.StartGoal(context.Background(), id, objective)
+}
+func (b *Backend) StopGoal() error {
+	b.mu.Lock()
+	id := b.active
+	b.mu.Unlock()
+	if id == "" {
+		return errors.New("no session selected")
+	}
+	return b.api.StopGoal(context.Background(), id)
+}
 func (b *Backend) RunCommand(command string) error {
 	text := strings.TrimSpace(command)
 	name, arg, _ := strings.Cut(text, " ")
 	switch name {
 	case "/cancel":
 		return b.Cancel()
+	case "/goal":
+		if arg == "" || arg == "status" {
+			g, err := b.GoalStatus()
+			if err != nil {
+				return err
+			}
+			b.emit("desktop:goal", g)
+			return nil
+		}
+		if arg == "stop" {
+			return b.StopGoal()
+		}
+		return b.StartGoal(arg)
 	case "/clear":
 		b.emit("desktop:command", map[string]string{"command": "clear"})
 		return nil

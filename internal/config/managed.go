@@ -40,6 +40,8 @@ type ManagedConfig struct {
 	Context             Context                `json:"context"`
 	Budget              Budget                 `json:"budget"`
 	Web                 Web                    `json:"web"`
+	Goal                Goal                   `json:"goal"`
+	Cache               Cache                  `json:"cache"`
 	SubagentConcurrency int                    `json:"subagent_concurrency"`
 	MCP                 map[string]Integration `json:"mcp,omitempty"`
 	MaxPanes            int                    `json:"max_panes"`
@@ -103,6 +105,12 @@ func ReadManaged(workDir string, scope Scope) (ManagedConfig, error) {
 		if _, ok := layer["web"]; ok {
 			out.Web = explicit.Web
 		}
+		if _, ok := layer["goal"]; ok {
+			out.Goal = explicit.Goal
+		}
+		if _, ok := layer["cache"]; ok {
+			out.Cache = explicit.Cache
+		}
 		if _, ok := layer["subagent_concurrency"]; ok {
 			out.SubagentConcurrency = explicit.SubagentConcurrency
 		}
@@ -112,18 +120,21 @@ func ReadManaged(workDir string, scope Scope) (ManagedConfig, error) {
 	}
 	out.Explicit = layer
 	out.Presence = make(map[string]bool)
-	for _, key := range []string{"providers", "models", "subagents", "permissions", "rtk", "context", "budget", "web", "subagent_concurrency", "max_panes", "mcp"} {
+	for _, key := range []string{"providers", "models", "subagents", "permissions", "rtk", "context", "budget", "web", "goal", "cache", "subagent_concurrency", "max_panes", "mcp"} {
 		_, out.Presence[key] = layer[key]
 	}
 	return out, nil
 }
 func managed(c Config, s Scope) ManagedConfig {
-	return ManagedConfig{Scope: s, Providers: cloneProviders(c.Providers), Models: cloneModels(c.Models), Subagents: cloneProfiles(c.Subagents), Permissions: c.Permissions, RTK: c.RTK, Context: c.Context, Budget: c.Budget, Web: c.Web, SubagentConcurrency: c.SubagentConcurrency, MaxPanes: c.MaxPanes, MCP: cloneIntegrations(c.MCP)}
+	return ManagedConfig{Scope: s, Providers: cloneProviders(c.Providers), Models: cloneModels(c.Models), Subagents: cloneProfiles(c.Subagents), Permissions: c.Permissions, RTK: c.RTK, Context: c.Context, Budget: c.Budget, Web: c.Web, Goal: c.Goal, Cache: c.Cache, SubagentConcurrency: c.SubagentConcurrency, MaxPanes: c.MaxPanes, MCP: cloneIntegrations(c.MCP)}
 }
 func cloneProviders(in map[string]Provider) map[string]Provider {
 	o := make(map[string]Provider, len(in))
 	for k, v := range in {
-		o[k] = v
+		copy := v
+		copy.Cache.Controls = append([]string(nil), v.Cache.Controls...)
+		copy.Cache.UsageFields = append([]string(nil), v.Cache.UsageFields...)
+		o[k] = copy
 	}
 	return o
 }
@@ -162,6 +173,8 @@ type ManagedPatch struct {
 	Context             *Context               `json:"context,omitempty"`
 	Budget              *Budget                `json:"budget,omitempty"`
 	Web                 *Web                   `json:"web,omitempty"`
+	Goal                *Goal                  `json:"goal,omitempty"`
+	Cache               *Cache                 `json:"cache,omitempty"`
 	SubagentConcurrency *int                   `json:"subagent_concurrency,omitempty"`
 	MaxPanes            *int                   `json:"max_panes,omitempty"`
 	MCP                 map[string]Integration `json:"mcp,omitempty"`
@@ -214,6 +227,12 @@ func UpdateManaged(workDir string, scope Scope, p ManagedPatch) error {
 	if p.Web != nil {
 		candidate.Web = *p.Web
 	}
+	if p.Goal != nil {
+		candidate.Goal = *p.Goal
+	}
+	if p.Cache != nil {
+		candidate.Cache = *p.Cache
+	}
 	if p.SubagentConcurrency != nil {
 		candidate.SubagentConcurrency = *p.SubagentConcurrency
 	}
@@ -243,14 +262,14 @@ func UpdateManaged(workDir string, scope Scope, p ManagedPatch) error {
 			if provider == nil {
 				delete(entries, name)
 			} else {
-				entries[name] = map[string]any{"base_url": provider.BaseURL, "api_key_env": provider.APIKeyEnv}
+				entries[name] = providerToMap(*provider)
 			}
 		}
 	}
 	if p.Providers != nil {
 		entries := map[string]any{}
 		for n, v := range p.Providers {
-			entries[n] = map[string]any{"base_url": v.BaseURL, "api_key_env": v.APIKeyEnv}
+			entries[n] = providerToMap(v)
 		}
 		layer["providers"] = entries
 	}
@@ -285,6 +304,12 @@ func UpdateManaged(workDir string, scope Scope, p ManagedPatch) error {
 	}
 	if p.Web != nil {
 		layer["web"] = *p.Web
+	}
+	if p.Goal != nil {
+		layer["goal"] = *p.Goal
+	}
+	if p.Cache != nil {
+		layer["cache"] = *p.Cache
 	}
 	if p.SubagentConcurrency != nil {
 		layer["subagent_concurrency"] = *p.SubagentConcurrency
@@ -380,6 +405,18 @@ func applyManagedFields(c *Config, fields map[string]any) error {
 				return fmt.Errorf("invalid %s", k)
 			}
 			c.MaxPanes = x
+		case "goal.judge_model":
+			x, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Goal.JudgeModel = x
+		case "goal.max_rounds":
+			x, ok := numericInt(v)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Goal.MaxRounds = x
 		default:
 			return fmt.Errorf("unsupported managed setting %q", k)
 		}

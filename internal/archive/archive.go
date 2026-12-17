@@ -13,6 +13,7 @@ package archive
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -684,6 +685,94 @@ func (a *ArchiveSession) AddCompaction(summary string, removedCount int, origina
 		"summary":       summary,
 	}
 	return a.AddRecord("compaction", summary, metadata, originalRecordID)
+}
+
+// PreserveCompactionOriginals ensures original messages removed from
+// model-facing context remain available through the persistent archive and
+// recall system. Already archived content is not duplicated. A disabled or
+// failing archive returns an error so callers can refuse replacement.
+func (a *ArchiveSession) PreserveCompactionOriginals(ctx context.Context, messages []agent.Message) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if a.IsDisabled() {
+		if err := a.LastError(); err != nil {
+			return fmt.Errorf("archive is disabled: %w", err)
+		}
+		return ErrArchiveDisabled
+	}
+	for _, message := range messages {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		content := message.Content
+		if content == "" && len(message.ToolCalls) == 0 && message.ToolCallID == "" {
+			continue
+		}
+		if content != "" && a.hasArchivedContent(content) {
+			continue
+		}
+		var err error
+		switch message.Role {
+		case "system":
+			_, err = a.AddSystemPrompt(content, "")
+		case "user":
+			_, err = a.AddUserMessage(content, "")
+		case "assistant":
+			_, err = a.AddAssistantMessage(message.Content, message.ToolCalls, "")
+		case "tool":
+			toolName := message.ToolCallID
+			if toolName == "" {
+				toolName = "tool"
+			}
+			_, err = a.AddToolResult(toolName, content, "")
+		default:
+			_, err = a.AddRecord("message", content, map[string]any{"role": message.Role}, "")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *ArchiveSession) hasArchivedContent(content string) bool {
+	if content == "" {
+		return false
+	}
+	a.mu.RLock()
+	for i := range a.records {
+		if !a.records[i].deleted && a.records[i].Content == content {
+			a.mu.RUnlock()
+			return true
+		}
+	}
+	a.mu.RUnlock()
+	path := SessionArchivePath(a.Store, a.SessionID)
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 64*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var record ArchiveRecord
+		if json.Unmarshal(line, &record) != nil {
+			continue
+		}
+		if record.deleted || record.SessionID != a.SessionID {
+			continue
+		}
+		if record.Content == content {
+			return true
+		}
+	}
+	return false
 }
 
 // GetRecords returns archived records with pagination. Disk is authoritative:

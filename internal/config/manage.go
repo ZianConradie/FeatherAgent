@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -80,6 +81,32 @@ func writeConfigLayer(path string, layer map[string]any) error {
 }
 
 // setConfigValue writes one nested key, creating intermediate maps as needed.
+func providerToMap(provider Provider) map[string]any {
+	data, err := yaml.Marshal(provider)
+	if err != nil {
+		return map[string]any{"base_url": provider.BaseURL, "api_key_env": provider.APIKeyEnv}
+	}
+	var out map[string]any
+	if err := yaml.Unmarshal(data, &out); err != nil || out == nil {
+		out = map[string]any{}
+	}
+	out["base_url"] = provider.BaseURL
+	out["api_key_env"] = provider.APIKeyEnv
+	return out
+}
+
+func providerFromMap(entry map[string]any) Provider {
+	data, err := yaml.Marshal(entry)
+	if err != nil {
+		return Provider{}
+	}
+	var provider Provider
+	if err := yaml.Unmarshal(data, &provider); err != nil {
+		return Provider{}
+	}
+	return provider
+}
+
 func setConfigValue(layer map[string]any, value any, keys ...string) {
 	current := layer
 	for _, key := range keys[:len(keys)-1] {
@@ -185,16 +212,14 @@ func SaveProviders(workDir string, providers map[string]Provider) error {
 			if !ok {
 				continue
 			}
-			baseURL, _ := entry["base_url"].(string)
-			apiKeyEnv, _ := entry["api_key_env"].(string)
-			projectProviders[name] = Provider{BaseURL: baseURL, APIKeyEnv: apiKeyEnv}
+			projectProviders[name] = providerFromMap(entry)
 		}
 	}
 	// Write only entries the project layer owns or that were actually edited.
 	// An unchanged inherited provider stays global instead of being shadowed.
 	for name, provider := range providers {
 		previous, existed := existing.Providers[name]
-		if _, inProject := projectProviders[name]; inProject || !existed || previous != provider {
+		if _, inProject := projectProviders[name]; inProject || !existed || !reflect.DeepEqual(previous, provider) {
 			projectProviders[name] = provider
 		}
 	}
@@ -205,7 +230,7 @@ func SaveProviders(workDir string, providers map[string]Provider) error {
 	}
 	entries := make(map[string]any, len(projectProviders))
 	for name, provider := range projectProviders {
-		entries[name] = map[string]any{"base_url": provider.BaseURL, "api_key_env": provider.APIKeyEnv}
+		entries[name] = providerToMap(provider)
 	}
 	projectLayer["providers"] = entries
 	return writeConfigLayer(projectPath, projectLayer)
@@ -245,5 +270,7 @@ func SaveSettings(workDir string, cfg Config) error {
 	setConfigValue(layer, cfg.Permissions.Mode, "permissions", "mode")
 	setConfigValue(layer, cfg.SubagentConcurrency, "subagent_concurrency")
 	setConfigValue(layer, cfg.MaxPanes, "max_panes")
+	setConfigValue(layer, cfg.Goal.JudgeModel, "goal", "judge_model")
+	setConfigValue(layer, cfg.Goal.MaxRounds, "goal", "max_rounds")
 	return writeConfigLayer(path, layer)
 }

@@ -50,13 +50,16 @@ type StreamEvent struct {
 }
 
 type Usage struct {
-	InputTokens     int
-	OutputTokens    int
-	CachedTokens    int
-	ReasoningTokens int
-	CachedKnown     bool
-	ReasoningKnown  bool
-	Reported        bool
+	InputTokens         int
+	OutputTokens        int
+	CachedTokens        int // cache read tokens; subset of InputTokens
+	CacheCreationTokens int // cache write tokens; subset of InputTokens
+	ReasoningTokens     int
+	CachedKnown         bool
+	CacheCreationKnown  bool
+	ReasoningKnown      bool
+	Reported            bool
+	ProviderCostUSD     *float64
 }
 
 // TotalTokens never adds cached or reasoning tokens: providers already include
@@ -159,13 +162,17 @@ type Event struct {
 }
 
 type UsageRecord struct {
-	Category        string   `json:"category"`
-	Model           string   `json:"model,omitempty"`
-	InputTokens     int      `json:"input_tokens"`
-	OutputTokens    int      `json:"output_tokens"`
-	CachedTokens    int      `json:"cached_tokens"`
-	ReasoningTokens int      `json:"reasoning_tokens"`
-	CostUSD         *float64 `json:"cost_usd,omitempty"`
+	Category            string   `json:"category"`
+	Model               string   `json:"model,omitempty"`
+	InputTokens         int      `json:"input_tokens"`
+	OutputTokens        int      `json:"output_tokens"`
+	CachedTokens        int      `json:"cached_tokens"`
+	CacheCreationTokens int      `json:"cache_creation_tokens,omitempty"`
+	ReasoningTokens     int      `json:"reasoning_tokens"`
+	CachedKnown         bool     `json:"cached_known,omitempty"`
+	CacheCreationKnown  bool     `json:"cache_creation_known,omitempty"`
+	CostUSD             *float64 `json:"cost_usd,omitempty"`
+	ProviderCostUSD     *float64 `json:"provider_cost_usd,omitempty"`
 }
 
 // PermissionRequest is the operation a tool is about to perform.
@@ -297,14 +304,69 @@ type UsageSink interface {
 	RecordRTK(RTKSavings)
 }
 
+// Preservation categories describe context that progressive compaction must
+// keep available either verbatim in model-facing context or through the
+// persistent archive and recall path.
+const (
+	PreserveActiveObjectives   = "active_objectives"
+	PreserveUserConstraints    = "user_constraints"
+	PreserveRecentMessages     = "recent_messages"
+	PreserveUnresolvedErrors   = "unresolved_errors"
+	PreserveToolCallIntegrity  = "tool_call_pairing"
+	PreserveImportantDecisions = "important_decisions"
+	PreserveArchiveRecall      = "archive_recall"
+)
+
+// PreservationRule describes one category that progressive compaction must
+// keep available across a compaction pass.
+type PreservationRule struct {
+	Category string
+	Intent   string
+	Required bool
+}
+
+// DefaultPreservationRules returns the full preservation contract used by
+// progressive compaction in the production runtime.
+func DefaultPreservationRules() []PreservationRule {
+	return []PreservationRule{
+		{Category: PreserveActiveObjectives, Intent: "active objectives must remain available", Required: true},
+		{Category: PreserveUserConstraints, Intent: "user constraints must remain available", Required: true},
+		{Category: PreserveRecentMessages, Intent: "recent messages must remain in model-facing context", Required: true},
+		{Category: PreserveUnresolvedErrors, Intent: "unresolved errors and blocked steps must remain available", Required: true},
+		{Category: PreserveToolCallIntegrity, Intent: "valid tool-call/result pairings must stay intact", Required: true},
+		{Category: PreserveImportantDecisions, Intent: "important decisions must remain available", Required: true},
+		{Category: PreserveArchiveRecall, Intent: "original records must remain available via archive and recall", Required: true},
+	}
+}
+
 // CompactionRequest asks a compactor to summarize older context while keeping
 // recent messages and valid tool pairings intact.
+//
+// The progressive fields are optional: zero values preserve the original
+// all-older-context behavior for callers and tests that only set the legacy
+// fields.
 type CompactionRequest struct {
 	SystemPrompt    string
 	Messages        []Message
 	Tools           []ToolSpec
 	KeepRecent      int
 	MaxOutputTokens int
+
+	// Reason identifies why compaction was requested (context threshold,
+	// context overflow, manual, resume).
+	Reason string
+	// ContextWindow is the model context window in tokens.
+	ContextWindow int
+	// CurrentTokens is the estimated size of the current model-facing request.
+	CurrentTokens int
+	// TargetTokens is the desired model-facing context size after compaction.
+	// Progressive compaction removes only the oldest context needed to reach
+	// this target and leaves headroom below the trigger threshold.
+	TargetTokens int
+	// MaxRemoved bounds how many original messages a single pass may remove.
+	MaxRemoved int
+	// Preserve lists the categories whose intent must survive the pass.
+	Preserve []PreservationRule
 }
 
 // CompactionResult is a complete replacement context, not a mutation of the
@@ -347,26 +409,33 @@ func (e *RetryableError) Error() string { return e.Err.Error() }
 func (e *RetryableError) Unwrap() error { return e.Err }
 
 type Runtime struct {
-	Provider          Provider
-	SideProvider      Provider
-	Registry          *Registry
-	Authorizer        Authorizer
-	Model             string
-	Effort            string
-	SystemPrompt      string
-	History           []Message
-	ContextWindow     int
-	MaxOutputTokens   int
-	CompactAt         float64
-	KeepRecent        int
-	Tokens            TokenCounter
-	Compactor         Compactor
-	Usage             UsageSink
-	Budget            BudgetGate
-	Mailbox           Mailbox
-	InvalidateContext func()
-	RetryBase         time.Duration
-	Close             func() error
+	Provider     Provider
+	SideProvider Provider
+	// JudgeProvider is used by goal mode for isolated completion judging.
+	JudgeProvider        Provider
+	JudgeModel           string
+	JudgeEffort          string
+	JudgeMaxOutputTokens int
+	GoalMaxRounds        int
+	JudgeTimeout         time.Duration
+	Registry             *Registry
+	Authorizer           Authorizer
+	Model                string
+	Effort               string
+	SystemPrompt         string
+	History              []Message
+	ContextWindow        int
+	MaxOutputTokens      int
+	CompactAt            float64
+	KeepRecent           int
+	Tokens               TokenCounter
+	Compactor            Compactor
+	Usage                UsageSink
+	Budget               BudgetGate
+	Mailbox              Mailbox
+	InvalidateContext    func()
+	RetryBase            time.Duration
+	Close                func() error
 	// OnTurnEnd removes tools registered dynamically during the turn.
 	OnTurnEnd func()
 	// MCP holds an optional integration manager for interface overlays.
@@ -380,6 +449,12 @@ type Runtime struct {
 	// Assembler, when set, assembles every provider request. Production
 	// runtimes inject the session Context Engine here.
 	Assembler RequestAssembler
+	// DisableProgressiveCompaction restores the legacy single-shot compaction
+	// request shape. It exists for reproducible baseline comparisons only.
+	DisableProgressiveCompaction bool
+	// compactionState tracks in-runtime progressive compaction attempts so an
+	// unchanged over-threshold context is not summarized repeatedly.
+	compactionState *compactionRuntimeState
 }
 
 type dynamicEntry struct {

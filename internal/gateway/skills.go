@@ -121,7 +121,7 @@ func (g *Gateway) InvokeSkill(ctx context.Context, session, name, request string
 		e.mu.Unlock()
 		return Handle{}, ErrBusy
 	}
-	h, _, err := g.startTurnLocked(e, prompt, nil, nil)
+	h, _, err := g.startTurnLocked(e, prompt, nil, nil, false)
 	e.mu.Unlock()
 	return h, err
 }

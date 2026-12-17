@@ -252,6 +252,8 @@ type ContextSnapshot struct {
 	ArchiveCount int `json:"archive_count"`
 	// CompactionCount is the number of compaction events.
 	CompactionCount int `json:"compaction_count"`
+	// RecordCount is the number of records in the snapshot.
+	RecordCount int `json:"record_count"`
 }
 
 // ContextEngine is the interface for context management operations.

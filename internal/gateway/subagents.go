@@ -3,7 +3,6 @@ package gateway
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -16,6 +15,10 @@ import (
 )
 
 var ErrSubagentNotFound = errors.New("subagent not found in session")
+
+// ErrSubagentDirectControl rejects direct user control of individual workers at
+// the gateway boundary. Observation and main-agent orchestration remain allowed.
+var ErrSubagentDirectControl = errors.New("direct user control of subagents is not permitted; the main agent manages subagents")
 
 type SubagentInfo struct {
 	ID, SessionID, Profile, Task string
@@ -203,47 +206,22 @@ func (g *Gateway) GetSubagent(session, id string) (SubagentInfo, error) {
 	return redactSubagentInfo(info, e.redact), nil
 }
 func (g *Gateway) CancelSubagent(session, id string) error {
-	_, m, err := g.subagentManager(session)
-	if err != nil {
+	if _, _, err := g.subagentManager(session); err != nil {
 		return err
 	}
-	if m == nil {
-		return ErrSubagentNotFound
-	}
-	if _, ok := m.Worker(id); !ok {
-		return ErrSubagentNotFound
-	}
-	return m.Cancel(id)
+	return ErrSubagentDirectControl
 }
 func (g *Gateway) SteerSubagent(session, id, text string) error {
-	_, m, err := g.subagentManager(session)
-	if err != nil {
+	if _, _, err := g.subagentManager(session); err != nil {
 		return err
 	}
-	if m == nil {
-		return ErrSubagentNotFound
-	}
-	w, ok := m.Worker(id)
-	if !ok {
-		return ErrSubagentNotFound
-	}
-	if !w.Steer(text) {
-		return fmt.Errorf("subagent cannot accept steering")
-	}
-	return nil
+	return ErrSubagentDirectControl
 }
 func (g *Gateway) MessageSubagent(session, id, text string) error {
-	_, m, err := g.subagentManager(session)
-	if err != nil {
+	if _, _, err := g.subagentManager(session); err != nil {
 		return err
 	}
-	if m == nil {
-		return ErrSubagentNotFound
-	}
-	if _, ok := m.Worker(id); !ok {
-		return ErrSubagentNotFound
-	}
-	return m.Send("parent", id, text)
+	return ErrSubagentDirectControl
 }
 func (g *Gateway) SubagentHistory(session, id string) ([]agent.Event, error) {
 	info, err := g.GetSubagent(session, id)

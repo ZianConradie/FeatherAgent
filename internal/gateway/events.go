@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/goal"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/sessions"
@@ -22,6 +23,7 @@ type Event struct {
 	Event        agent.Event         `json:"event,omitempty"`
 	Queue        *QueueUpdate        `json:"queue,omitempty"`
 	SideQuestion *SideQuestionUpdate `json:"side_question,omitempty"`
+	Goal         *GoalUpdate         `json:"goal,omitempty"`
 }
 
 type QueuedMessage struct {
@@ -36,6 +38,42 @@ type QueueState struct {
 type SideQuestionUpdate struct {
 	Action   string       `json:"action"`
 	Question SideQuestion `json:"question"`
+}
+
+// GoalView is the client-facing snapshot of persistent goal mode state.
+type GoalView struct {
+	ID                 string             `json:"id"`
+	Objective          string             `json:"objective"`
+	EffectiveObjective string             `json:"effective_objective"`
+	Amendments         []goal.Amendment   `json:"amendments,omitempty"`
+	Status             goal.Status        `json:"status"`
+	JudgeModel         string             `json:"judge_model,omitempty"`
+	Rounds             int                `json:"rounds"`
+	MaxRounds          int                `json:"max_rounds"`
+	StartedAt          time.Time          `json:"started_at"`
+	UpdatedAt          time.Time          `json:"updated_at"`
+	CompletedAt        *time.Time         `json:"completed_at,omitempty"`
+	ElapsedSeconds     int64              `json:"elapsed_seconds"`
+	LastReport         string             `json:"last_report,omitempty"`
+	Feedback           string             `json:"feedback,omitempty"`
+	Judging            []goal.JudgeRecord `json:"judging,omitempty"`
+	JudgingCostUSD     float64            `json:"judging_cost_usd"`
+	JudgingCostKnown   bool               `json:"judging_cost_known"`
+	JudgingTokens      int64              `json:"judging_tokens"`
+	JudgingCalls       int64              `json:"judging_calls"`
+	PausedReason       string             `json:"paused_reason,omitempty"`
+	Notice             string             `json:"notice,omitempty"`
+}
+
+// GoalUpdate is an incremental goal status or judge verdict event.
+type GoalUpdate struct {
+	Action  string        `json:"action"`
+	Goal    GoalView      `json:"goal"`
+	Round   int           `json:"round,omitempty"`
+	Report  string        `json:"report,omitempty"`
+	Verdict *goal.Verdict `json:"verdict,omitempty"`
+	Error   string        `json:"error,omitempty"`
+	Notice  string        `json:"notice,omitempty"`
 }
 type QueueUpdate struct {
 	Action    string     `json:"action"`
@@ -97,6 +135,7 @@ type Snapshot struct {
 	Sequence       uint64            `json:"sequence"`
 	Queue          QueueState        `json:"queue"`
 	SideQuestions  []SideQuestion    `json:"side_questions,omitempty"`
+	Goal           *GoalView         `json:"goal,omitempty"`
 	Todo           *tools.TodoState  `json:"todo,omitempty"`
 }
 

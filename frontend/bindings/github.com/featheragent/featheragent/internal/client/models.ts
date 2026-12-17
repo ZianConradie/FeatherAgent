@@ -16,6 +16,9 @@ import * as gateway$0 from "../gateway/models.js";
 import * as mcp$0 from "../mcp/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as sessions$0 from "../sessions/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as tools$0 from "../tools/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -24,9 +27,51 @@ import * as time$0 from "../../../../../time/models.js";
 export const Config = gateway$0.ConfigView;
 export type Config = gateway$0.ConfigView;
 
+/**
+ * HistoryPage is a bounded chronological slice of a transcript. Next is the
+ * exclusive offset for the next page; Total permits navigation to older pages.
+ */
+export class HistoryPage {
+    "Records": HistoryRecord[];
+    "Offset": number;
+    "Total": number;
+    "HasMore": boolean;
+
+    /** Creates a new HistoryPage instance. */
+    constructor($$source: Partial<HistoryPage> = {}) {
+        if (!("Records" in $$source)) {
+            this["Records"] = [];
+        }
+        if (!("Offset" in $$source)) {
+            this["Offset"] = 0;
+        }
+        if (!("Total" in $$source)) {
+            this["Total"] = 0;
+        }
+        if (!("HasMore" in $$source)) {
+            this["HasMore"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new HistoryPage instance from a string or object.
+     */
+    static createFrom($$source: any = {}): HistoryPage {
+        const $$createField0_0 = $$createType1;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("Records" in $$parsedSource) {
+            $$parsedSource["Records"] = $$createField0_0($$parsedSource["Records"]);
+        }
+        return new HistoryPage($$parsedSource as Partial<HistoryPage>);
+    }
+}
+
 export class HistoryRecord {
     "ID": string;
     "Type": string;
+    "TurnID": string;
     "At": string;
     "Content": string;
     "Calls": ToolCall[];
@@ -45,6 +90,9 @@ export class HistoryRecord {
         }
         if (!("Type" in $$source)) {
             this["Type"] = "";
+        }
+        if (!("TurnID" in $$source)) {
+            this["TurnID"] = "";
         }
         if (!("At" in $$source)) {
             this["At"] = "0001-01-01T00:00:00.000Z";
@@ -84,14 +132,14 @@ export class HistoryRecord {
      * Creates a new HistoryRecord instance from a string or object.
      */
     static createFrom($$source: any = {}): HistoryRecord {
-        const $$createField3_0 = $$createType1;
-        const $$createField5_0 = $$createType3;
+        const $$createField4_0 = $$createType3;
+        const $$createField6_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("Calls" in $$parsedSource) {
-            $$parsedSource["Calls"] = $$createField3_0($$parsedSource["Calls"]);
+            $$parsedSource["Calls"] = $$createField4_0($$parsedSource["Calls"]);
         }
         if ("ToolResults" in $$parsedSource) {
-            $$parsedSource["ToolResults"] = $$createField5_0($$parsedSource["ToolResults"]);
+            $$parsedSource["ToolResults"] = $$createField6_0($$parsedSource["ToolResults"]);
         }
         return new HistoryRecord($$parsedSource as Partial<HistoryRecord>);
     }
@@ -145,7 +193,7 @@ export class Interaction {
      * Creates a new Interaction instance from a string or object.
      */
     static createFrom($$source: any = {}): Interaction {
-        const $$createField1_0 = $$createType5;
+        const $$createField1_0 = $$createType7;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("Questions" in $$parsedSource) {
             $$parsedSource["Questions"] = $$createField1_0($$parsedSource["Questions"]);
@@ -186,7 +234,7 @@ export class Message {
      * Creates a new Message instance from a string or object.
      */
     static createFrom($$source: any = {}): Message {
-        const $$createField1_0 = $$createType1;
+        const $$createField1_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("ToolCalls" in $$parsedSource) {
             $$parsedSource["ToolCalls"] = $$createField1_0($$parsedSource["ToolCalls"]);
@@ -215,7 +263,7 @@ export class Question {
      * Creates a new Question instance from a string or object.
      */
     static createFrom($$source: any = {}): Question {
-        const $$createField1_0 = $$createType6;
+        const $$createField1_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("Options" in $$parsedSource) {
             $$parsedSource["Options"] = $$createField1_0($$parsedSource["Options"]);
@@ -227,10 +275,11 @@ export class Question {
 export const QueueState = gateway$0.QueueState;
 export type QueueState = gateway$0.QueueState;
 
-export class Usage {
- SessionID=''; Category=''; Type=''; InputTokens=0; OutputTokens=0; CachedTokens=0; ReasoningTokens=0; CachedKnown=false; ReasoningKnown=false; CostUSD?:number; CostKnown=false; SavedTokens=0; At='';
- static createFrom(source:any={}):Usage{return Object.assign(new Usage(),source)}
-}
+export const SearchMatch = sessions$0.SearchMatch;
+export type SearchMatch = sessions$0.SearchMatch;
+
+export const SearchOptions = sessions$0.SearchOptions;
+export type SearchOptions = sessions$0.SearchOptions;
 
 export class Session {
     "ID": string;
@@ -246,7 +295,9 @@ export class Session {
         if (!("WorkingDir" in $$source)) {
             this["WorkingDir"] = "";
         }
-        if (!("Title" in $$source)) { this["Title"] = ""; }
+        if (!("Title" in $$source)) {
+            this["Title"] = "";
+        }
         if (!("CreatedAt" in $$source)) {
             this["CreatedAt"] = "0001-01-01T00:00:00.000Z";
         }
@@ -330,16 +381,16 @@ export class Snapshot {
      * Creates a new Snapshot instance from a string or object.
      */
     static createFrom($$source: any = {}): Snapshot {
-        const $$createField0_0 = $$createType8;
-        const $$createField3_0 = $$createType10;
-        const $$createField4_0 = $$createType11;
-        const $$createField5_0 = $$createType12;
-        const $$createField6_0 = $$createType14;
-        const $$createField7_0 = $$createType16;
-        const $$createField8_0 = $$createType17;
-        const $$createField9_0 = $$createType19;
-        const $$createField10_0 = $$createType21;
-        const $$createField11_0 = $$createType23;
+        const $$createField0_0 = $$createType10;
+        const $$createField3_0 = $$createType12;
+        const $$createField4_0 = $$createType13;
+        const $$createField5_0 = $$createType14;
+        const $$createField6_0 = $$createType16;
+        const $$createField7_0 = $$createType18;
+        const $$createField8_0 = $$createType19;
+        const $$createField9_0 = $$createType21;
+        const $$createField10_0 = $$createType23;
+        const $$createField11_0 = $$createType25;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("Todo" in $$parsedSource) {
             $$parsedSource["Todo"] = $$createField0_0($$parsedSource["Todo"]);
@@ -413,6 +464,7 @@ export class ToolResult {
     "Output": string;
     "Error": string;
     "AgentID": string;
+    "TurnID": string;
     "At": string;
     "Duration": time$0.Duration;
 
@@ -433,6 +485,9 @@ export class ToolResult {
         if (!("AgentID" in $$source)) {
             this["AgentID"] = "";
         }
+        if (!("TurnID" in $$source)) {
+            this["TurnID"] = "";
+        }
         if (!("At" in $$source)) {
             this["At"] = "0001-01-01T00:00:00.000Z";
         }
@@ -452,30 +507,159 @@ export class ToolResult {
     }
 }
 
-// Private type creation functions
-const $$createType0 = ToolCall.createFrom;
-const $$createType1 = $Create.Array($$createType0);
-const $$createType2 = ToolResult.createFrom;
-const $$createType3 = $Create.Array($$createType2);
-const $$createType4 = Question.createFrom;
-const $$createType5 = $Create.Array($$createType4);
-const $$createType6 = $Create.Array($Create.Any);
-const $$createType7 = tools$0.TodoState.createFrom;
-const $$createType8 = $Create.Nullable($$createType7);
-const $$createType9 = mcp$0.Status.createFrom;
-const $$createType10 = $Create.Array($$createType9);
-const $$createType11 = agent$0.ContextUsage.createFrom;
-const $$createType12 = gateway$0.QueueState.createFrom;
-const $$createType13 = gateway$0.SideQuestion.createFrom;
-const $$createType14 = $Create.Array($$createType13);
-const $$createType15 = gateway$0.SubagentView.createFrom;
-const $$createType16 = $Create.Array($$createType15);
-const $$createType17 = Session.createFrom;
-const $$createType18 = Message.createFrom;
-const $$createType19 = $Create.Array($$createType18);
-const $$createType20 = Interaction.createFrom;
-const $$createType21 = $Create.Array($$createType20);
-const $$createType22 = gateway$0.ConfigView.createFrom;
-const $$createType23 = $Create.Nullable($$createType22);
+export class Usage {
+    "SessionID": string;
+    "Category": string;
+    "InputTokens": number;
+    "OutputTokens": number;
+    "CachedTokens": number;
+    "CacheCreationTokens": number;
+    "ReasoningTokens": number;
+    "AgentID": string;
+    "Model": string;
+    "Type": string;
+    "PromptTokens": number;
+    "ToolTokens": number;
+    "HistoryTokens": number;
+    "ToolResultTokens": number;
+    "OverheadTokens": number;
+    "CachedKnown": boolean;
+    "CacheCreationKnown": boolean;
+    "ReasoningKnown": boolean;
+    "Reported": boolean;
+    "CostKnown": boolean;
+    "CostUSD": number | null;
+    "ProviderCostUSD": number | null;
+    "EstimatedCacheSavingsUSD": number | null;
+    "EstimatedPreserveCostUSD": number | null;
+    "EstimatedRebuildCostUSD": number | null;
+    "EstimatedNetKeepaliveSavingsUSD": number | null;
+    "CacheDecisionConfidence": number;
+    "At": string;
 
-export class HistoryPage { Records:HistoryRecord[]=[];Offset=0;Total=0;HasMore=false;constructor(s:Partial<HistoryPage>={}){Object.assign(this,s)}static createFrom(s:any={}){if(typeof s==='string')s=JSON.parse(s);return new HistoryPage({...s,Records:(s.Records||[]).map((r:any)=>HistoryRecord.createFrom(r))})}}
+    /** Creates a new Usage instance. */
+    constructor($$source: Partial<Usage> = {}) {
+        if (!("SessionID" in $$source)) {
+            this["SessionID"] = "";
+        }
+        if (!("Category" in $$source)) {
+            this["Category"] = "";
+        }
+        if (!("InputTokens" in $$source)) {
+            this["InputTokens"] = 0;
+        }
+        if (!("OutputTokens" in $$source)) {
+            this["OutputTokens"] = 0;
+        }
+        if (!("CachedTokens" in $$source)) {
+            this["CachedTokens"] = 0;
+        }
+        if (!("CacheCreationTokens" in $$source)) {
+            this["CacheCreationTokens"] = 0;
+        }
+        if (!("ReasoningTokens" in $$source)) {
+            this["ReasoningTokens"] = 0;
+        }
+        if (!("AgentID" in $$source)) {
+            this["AgentID"] = "";
+        }
+        if (!("Model" in $$source)) {
+            this["Model"] = "";
+        }
+        if (!("Type" in $$source)) {
+            this["Type"] = "";
+        }
+        if (!("PromptTokens" in $$source)) {
+            this["PromptTokens"] = 0;
+        }
+        if (!("ToolTokens" in $$source)) {
+            this["ToolTokens"] = 0;
+        }
+        if (!("HistoryTokens" in $$source)) {
+            this["HistoryTokens"] = 0;
+        }
+        if (!("ToolResultTokens" in $$source)) {
+            this["ToolResultTokens"] = 0;
+        }
+        if (!("OverheadTokens" in $$source)) {
+            this["OverheadTokens"] = 0;
+        }
+        if (!("CachedKnown" in $$source)) {
+            this["CachedKnown"] = false;
+        }
+        if (!("CacheCreationKnown" in $$source)) {
+            this["CacheCreationKnown"] = false;
+        }
+        if (!("ReasoningKnown" in $$source)) {
+            this["ReasoningKnown"] = false;
+        }
+        if (!("Reported" in $$source)) {
+            this["Reported"] = false;
+        }
+        if (!("CostKnown" in $$source)) {
+            this["CostKnown"] = false;
+        }
+        if (!("CostUSD" in $$source)) {
+            this["CostUSD"] = null;
+        }
+        if (!("ProviderCostUSD" in $$source)) {
+            this["ProviderCostUSD"] = null;
+        }
+        if (!("EstimatedCacheSavingsUSD" in $$source)) {
+            this["EstimatedCacheSavingsUSD"] = null;
+        }
+        if (!("EstimatedPreserveCostUSD" in $$source)) {
+            this["EstimatedPreserveCostUSD"] = null;
+        }
+        if (!("EstimatedRebuildCostUSD" in $$source)) {
+            this["EstimatedRebuildCostUSD"] = null;
+        }
+        if (!("EstimatedNetKeepaliveSavingsUSD" in $$source)) {
+            this["EstimatedNetKeepaliveSavingsUSD"] = null;
+        }
+        if (!("CacheDecisionConfidence" in $$source)) {
+            this["CacheDecisionConfidence"] = 0;
+        }
+        if (!("At" in $$source)) {
+            this["At"] = "0001-01-01T00:00:00.000Z";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new Usage instance from a string or object.
+     */
+    static createFrom($$source: any = {}): Usage {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new Usage($$parsedSource as Partial<Usage>);
+    }
+}
+
+// Private type creation functions
+const $$createType0 = HistoryRecord.createFrom;
+const $$createType1 = $Create.Array($$createType0);
+const $$createType2 = ToolCall.createFrom;
+const $$createType3 = $Create.Array($$createType2);
+const $$createType4 = ToolResult.createFrom;
+const $$createType5 = $Create.Array($$createType4);
+const $$createType6 = Question.createFrom;
+const $$createType7 = $Create.Array($$createType6);
+const $$createType8 = $Create.Array($Create.Any);
+const $$createType9 = tools$0.TodoState.createFrom;
+const $$createType10 = $Create.Nullable($$createType9);
+const $$createType11 = mcp$0.Status.createFrom;
+const $$createType12 = $Create.Array($$createType11);
+const $$createType13 = agent$0.ContextUsage.createFrom;
+const $$createType14 = gateway$0.QueueState.createFrom;
+const $$createType15 = gateway$0.SideQuestion.createFrom;
+const $$createType16 = $Create.Array($$createType15);
+const $$createType17 = gateway$0.SubagentView.createFrom;
+const $$createType18 = $Create.Array($$createType17);
+const $$createType19 = Session.createFrom;
+const $$createType20 = Message.createFrom;
+const $$createType21 = $Create.Array($$createType20);
+const $$createType22 = Interaction.createFrom;
+const $$createType23 = $Create.Array($$createType22);
+const $$createType24 = gateway$0.ConfigView.createFrom;
+const $$createType25 = $Create.Nullable($$createType24);

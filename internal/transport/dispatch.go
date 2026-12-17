@@ -83,6 +83,12 @@ func (s *Server) dispatch(r *http.Request, q envelope) (any, error) {
 		return nil, s.API.ClearQueue(c, a.Session)
 	case "steer":
 		return nil, s.API.Steer(c, a.Session, a.Input)
+	case "goal_start":
+		return nil, s.API.StartGoal(c, a.Session, a.Input)
+	case "goal_status":
+		return s.API.GoalStatus(c, a.Session)
+	case "goal_stop":
+		return nil, s.API.StopGoal(c, a.Session)
 	case "side_question":
 		return s.API.SideQuestion(c, a.Session, a.Input)
 	case "provider_health":

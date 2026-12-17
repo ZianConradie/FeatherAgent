@@ -3,10 +3,14 @@
 
 export {
     Budget,
+    Cache,
+    CacheKeepalive,
     Context,
     Integration,
+    ManagedPatch,
     Permissions,
     Provider,
+    ProviderCacheSpec,
     RTK,
     Scope,
     Subagent,

@@ -10,7 +10,10 @@ func (m *Model) rebindClientSession(id string) error {
 	if m.executionAPI == nil {
 		return nil
 	}
-	m.CloseClient()
+	if m.attachment != nil {
+		m.attachment.Close()
+		m.attachment = nil
+	}
 	m.clearPreviousSessionState()
 	m.executionSession = id
 	m.pendingClientInteraction = nil

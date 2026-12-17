@@ -14,7 +14,7 @@ export class ViewState {
     "session": client$0.Session;
     "sessions": client$0.Session[];
     "snapshot": client$0.Snapshot;
-    "history": client$0.HistoryRecord[];
+    "history"?: client$0.HistoryRecord[];
     "history_page": client$0.HistoryPage;
     "interactions": client$0.Interaction[];
     "error"?: string;
@@ -33,10 +33,9 @@ export class ViewState {
         if (!("snapshot" in $$source)) {
             this["snapshot"] = (new client$0.Snapshot());
         }
-        if (!("history" in $$source)) {
-            this["history"] = [];
+        if (!("history_page" in $$source)) {
+            this["history_page"] = (new client$0.HistoryPage());
         }
-        if (!("history_page" in $$source)) this["history_page"] = new client$0.HistoryPage();
         if (!("interactions" in $$source)) {
             this["interactions"] = [];
         }
@@ -52,7 +51,8 @@ export class ViewState {
         const $$createField2_0 = $$createType1;
         const $$createField3_0 = $$createType2;
         const $$createField4_0 = $$createType4;
-        const $$createField5_0 = $$createType6;
+        const $$createField5_0 = $$createType5;
+        const $$createField6_0 = $$createType7;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("session" in $$parsedSource) {
             $$parsedSource["session"] = $$createField1_0($$parsedSource["session"]);
@@ -66,9 +66,11 @@ export class ViewState {
         if ("history" in $$parsedSource) {
             $$parsedSource["history"] = $$createField4_0($$parsedSource["history"]);
         }
-        if ("history_page" in $$parsedSource) $$parsedSource["history_page"] = client$0.HistoryPage.createFrom($$parsedSource["history_page"]);
+        if ("history_page" in $$parsedSource) {
+            $$parsedSource["history_page"] = $$createField5_0($$parsedSource["history_page"]);
+        }
         if ("interactions" in $$parsedSource) {
-            $$parsedSource["interactions"] = $$createField5_0($$parsedSource["interactions"]);
+            $$parsedSource["interactions"] = $$createField6_0($$parsedSource["interactions"]);
         }
         return new ViewState($$parsedSource as Partial<ViewState>);
     }
@@ -80,5 +82,6 @@ const $$createType1 = $Create.Array($$createType0);
 const $$createType2 = client$0.Snapshot.createFrom;
 const $$createType3 = client$0.HistoryRecord.createFrom;
 const $$createType4 = $Create.Array($$createType3);
-const $$createType5 = client$0.Interaction.createFrom;
-const $$createType6 = $Create.Array($$createType5);
+const $$createType5 = client$0.HistoryPage.createFrom;
+const $$createType6 = client$0.Interaction.createFrom;
+const $$createType7 = $Create.Array($$createType6);

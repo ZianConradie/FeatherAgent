@@ -401,6 +401,9 @@ func (m *Manager) Delegate(profileName, task, suppliedContext string) (*Worker, 
 	if deps.Runtime.Registry != nil {
 		if _, recursive := deps.Runtime.Registry.Get("delegate"); recursive {
 			cancel()
+			if deps.Runtime.Close != nil {
+				_ = deps.Runtime.Close()
+			}
 			if deps.Process != nil {
 				_ = deps.Process.Close()
 			}
@@ -413,6 +416,9 @@ func (m *Manager) Delegate(profileName, task, suppliedContext string) (*Worker, 
 	if deps.Process != nil && m.parentProcess != nil {
 		if err := deps.Process.SetParent(m.parentProcess); err != nil {
 			cancel()
+			if deps.Runtime.Close != nil {
+				_ = deps.Runtime.Close()
+			}
 			if deps.Process != nil {
 				_ = deps.Process.Close()
 			}
@@ -439,6 +445,7 @@ func (m *Manager) Delegate(profileName, task, suppliedContext string) (*Worker, 
 		m.active--
 		m.mu.Unlock()
 		cancel()
+		worker.closeRuntime()
 		worker.closeProcess()
 		return nil, errors.New("subagent manager is closed")
 	}
@@ -766,6 +773,7 @@ func (w *Worker) DrainMessages() []agent.Message {
 func (w *Worker) run() {
 	defer close(w.done)
 	defer w.manager.finish(w)
+	defer w.closeRuntime()
 	prompt := w.Task
 	if w.Context != "" {
 		prompt += "\n\nSupplied context:\n" + w.Context
@@ -855,6 +863,12 @@ func (w *Worker) persist(event PersistedEvent) {
 func (w *Worker) closeProcess() {
 	if w.Process != nil {
 		_ = w.Process.Close()
+	}
+}
+
+func (w *Worker) closeRuntime() {
+	if w.Runtime.Close != nil {
+		_ = w.Runtime.Close()
 	}
 }
 

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -547,6 +548,222 @@ func TestClientPermissionChangePreservesGatewayEnforcement(t *testing.T) {
 	if err != nil || decision.Allowed {
 		t.Fatalf("session permission manager failed to enforce plan mode: decision=%+v err=%v", decision, err)
 	}
+}
+
+func mockProviderFixture(t *testing.T) (*Model, client.API, *gateway.Gateway, string) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "config-home"))
+	store := sessions.NewStore(root + "/sessions")
+	g, err := gateway.New(gateway.Options{Store: store, UsageStore: usage.NewStore(root + "/usage.jsonl"), Live: false, Interactive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := g.Create(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Do not override the mock provider; Live:false already set it up.
+	api := client.NewGatewayAdapter(g, store)
+	m, err := NewClientModel(api, runtime.Session.ID)
+	if err != nil {
+		_ = g.Shutdown()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if m.attachment != nil {
+			m.attachment.Close()
+		}
+		_ = g.Shutdown()
+	})
+	return m, api, g, runtime.Session.ID
+}
+
+func TestClientChatPresentationAcrossTwoTurnsWithToolCall(t *testing.T) {
+	m, api, g, id := mockProviderFixture(t)
+	m.width, m.height = 100, 36
+
+	// First turn: ordinary prompt, no tool call.
+	_ = id
+	cmd := m.startTurn("First question")
+	if cmd == nil {
+		t.Fatal("first turn did not start")
+	}
+	if err := runClientTurn(t, m, api, cmd); err != nil {
+		t.Fatalf("first turn did not complete: %v", err)
+	}
+
+	// After the first turn, the user prompt must appear exactly once and the
+	// assistant response must have its own block.
+	if !singleUserBlockContains(m, "First question") {
+		t.Fatalf("first user prompt missing or duplicated: %+v", chatBlocks(m))
+	}
+	if !assistantBlockContains(m, "FeatherAgent mock run complete.") {
+		t.Fatalf("first assistant response missing: %+v", chatBlocks(m))
+	}
+	if countAssistantBlocks(m) != 1 {
+		t.Fatalf("expected one assistant block after first turn, got %d: %+v", countAssistantBlocks(m), chatBlocks(m))
+	}
+
+	// Second turn: request the mock demo tool so the provider emits a tool call.
+	cmd = m.startTurn("Run the harmless demo tool")
+	if cmd == nil {
+		t.Fatal("second turn did not start")
+	}
+	if err := runClientTurn(t, m, api, cmd); err != nil {
+		t.Fatalf("second turn did not complete: %v", err)
+	}
+
+	// After the second turn, the second user prompt must appear exactly once.
+	if !singleUserBlockContains(m, "Run the harmless demo tool") {
+		t.Fatalf("second user prompt missing or duplicated: %+v", chatBlocks(m))
+	}
+	if countUserBlocks(m, "First question") != 1 {
+		t.Fatalf("first user prompt duplicated across turns: %+v", chatBlocks(m))
+	}
+	if countUserBlocks(m, "Run the harmless demo tool") != 1 {
+		t.Fatalf("second user prompt not present exactly once: %+v", chatBlocks(m))
+	}
+
+	// The assistant response for the second turn must have its own block,
+	// separate from the first assistant block.
+	if countAssistantBlocks(m) != 2 {
+		t.Fatalf("expected two assistant blocks after two turns, got %d: %+v", countAssistantBlocks(m), chatBlocks(m))
+	}
+	if !assistantBlockContains(m, "FeatherAgent mock run complete.") {
+		t.Fatalf("second assistant response missing: %+v", chatBlocks(m))
+	}
+
+	// Streaming deltas must combine within the correct assistant block, not
+	// create extra blocks. The mock provider emits a single TextDelta per turn,
+	// so each assistant block should contain exactly one rendered response.
+	for _, b := range chatBlocks(m) {
+		if b.Role == "assistant" && strings.Contains(b.Content, "FeatherAgent mock run complete.") {
+			if strings.Count(b.Content, "FeatherAgent mock run complete.") != 1 {
+				t.Fatalf("assistant block combined deltas incorrectly: %q", b.Content)
+			}
+		}
+	}
+
+	// Tool calls must separate assistant blocks appropriately: the demo tool
+	// should open a tool pane that completes, and the chat should still contain
+	// two distinct assistant blocks.
+	if _, ok := m.panes.Panes[layout.ID("demo-1")]; !ok {
+		t.Fatalf("demo tool pane missing after tool call: %+v", m.callPanes)
+	}
+	if m.panes.Panes[layout.ID("demo-1")].Status != PaneCompleted {
+		t.Fatalf("demo tool pane not completed: %+v", m.panes.Panes[layout.ID("demo-1")])
+	}
+
+	_ = g.Shutdown()
+}
+
+func chatBlocks(m *Model) []ChatBlock {
+	return m.panes.Panes[ChatPaneID].Blocks
+}
+
+func countUserBlocks(m *Model, want string) int {
+	count := 0
+	for _, b := range chatBlocks(m) {
+		if b.Role == "user" && strings.Contains(b.Content, want) {
+			count++
+		}
+	}
+	return count
+}
+
+func singleUserBlockContains(m *Model, want string) bool {
+	blocks := chatBlocks(m)
+	found := false
+	for _, b := range blocks {
+		if b.Role == "user" && strings.Contains(b.Content, want) {
+			if found {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+func countAssistantBlocks(m *Model) int {
+	count := 0
+	for _, b := range chatBlocks(m) {
+		if b.Role == "assistant" {
+			count++
+		}
+	}
+	return count
+}
+
+func assistantBlockContains(m *Model, want string) bool {
+	for _, b := range chatBlocks(m) {
+		if b.Role == "assistant" && strings.Contains(b.Content, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func runClientTurn(t *testing.T, m *Model, api client.API, cmd tea.Cmd) error {
+	deadline := time.After(3 * time.Second)
+	go func() { _ = cmd() }()
+	rounds := 0
+	for m.turnActive {
+		select {
+		case wrapped, ok := <-m.attachment.Events:
+			if !ok {
+				return errors.New("client event stream closed before turn completed")
+			}
+			t.Logf("consume event seq=%d type=%s turn=%s", wrapped.Sequence, wrapped.Event.Type, wrapped.TurnID)
+			m.consumeClientEvent(wrapped)
+			rounds++
+		case <-deadline:
+			return errors.New("timed out waiting for turn completion")
+		}
+	}
+	t.Logf("turnActive=false blocks=%d seq=%d", len(m.panes.Panes[ChatPaneID].Blocks), m.lastSequence)
+	// Consume the client result message that closes the turn.
+	select {
+	case msg, ok := <-m.attachment.Events:
+		if ok {
+			t.Logf("post-turn event seq=%d type=%s", msg.Sequence, msg.Event.Type)
+			m.consumeClientEvent(msg)
+		}
+	case <-time.After(time.Second):
+		// Some paths complete without a further event; tolerate that.
+	}
+	t.Logf("after result blocks=%d seq=%d", len(m.panes.Panes[ChatPaneID].Blocks), m.lastSequence)
+	// Refresh the authoritative snapshot through the same client API the TUI
+	// uses, so tool panes reflect completion via the subscription path.
+	if sub, err := api.Subscribe(context.Background(), m.executionSession, 0); err == nil {
+		defer sub.Close()
+		t.Logf("refresh snapshot seq=%d msgs=%d blocks before=%d", sub.Snapshot.Sequence, len(sub.Snapshot.Messages), len(m.panes.Panes[ChatPaneID].Blocks))
+		for i, msg := range sub.Snapshot.Messages {
+			t.Logf("  snapshot msg[%d] role=%s content=%q toolcalls=%d", i, msg.Role, msg.Content, len(msg.ToolCalls))
+		}
+		before := m.panes.Panes[ChatPaneID].Blocks
+		for i, b := range before {
+			t.Logf("  before block[%d] kind=%s role=%s finished=%v content=%q", i, b.Kind, b.Role, b.Finished, b.Content)
+		}
+		// Inspect the bounded history tail that applyClientSnapshotState will replay.
+		tail, tailErr := m.boundedClientHistoryTail(context.Background())
+		if tailErr == nil {
+			t.Logf("refresh bounded history tail records=%d", len(tail))
+			for i, r := range tail {
+				t.Logf("  history tail[%d] type=%s content=%q", i, r.Type, r.Content)
+			}
+		} else {
+			t.Logf("refresh bounded history tail error: %v", tailErr)
+		}
+		m.applyClientSnapshot(sub.Snapshot)
+		after := m.panes.Panes[ChatPaneID].Blocks
+		t.Logf("refresh blocks after=%d", len(after))
+		for i, b := range after {
+			t.Logf("  after block[%d] kind=%s role=%s finished=%v content=%q", i, b.Kind, b.Role, b.Finished, b.Content)
+		}
+	}
+	return nil
 }
 
 func TestClientUsageOverlayUsesGatewayAccountingAndContext(t *testing.T) {

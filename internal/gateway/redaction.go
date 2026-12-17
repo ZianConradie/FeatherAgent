@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/goal"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"net/url"
 	"os"
@@ -235,6 +236,19 @@ func redactInteraction(i Interaction, r redactor) Interaction {
 }
 func redactGatewayEvent(e Event, r redactor) Event {
 	e.Event = redactEvent(e.Event, r)
+	if e.Goal != nil {
+		g := *e.Goal
+		g.Goal = redactGoalView(g.Goal, r)
+		g.Report = redactText(g.Report, r)
+		g.Error = redactText(g.Error, r)
+		g.Notice = redactText(g.Notice, r)
+		if g.Verdict != nil {
+			v := *g.Verdict
+			v.Feedback = redactText(v.Feedback, r)
+			g.Verdict = &v
+		}
+		e.Goal = &g
+	}
 	if e.Queue != nil {
 		q := *e.Queue
 		q.State.Messages = append([]QueuedMessage(nil), e.Queue.State.Messages...)
@@ -340,3 +354,27 @@ func (g *Gateway) ClientRedactor(session string) ClientRedactor {
 }
 func (r ClientRedactor) Text(s string) string                 { return redactText(s, r.r) }
 func (r ClientRedactor) Arguments(raw json.RawMessage) string { return string(redactJSON(raw, r.r)) }
+
+func redactGoalView(g GoalView, r redactor) GoalView {
+	g.Objective = redactText(g.Objective, r)
+	g.EffectiveObjective = redactText(g.EffectiveObjective, r)
+	g.LastReport = redactText(g.LastReport, r)
+	g.Feedback = redactText(g.Feedback, r)
+	g.PausedReason = redactText(g.PausedReason, r)
+	g.Notice = redactText(g.Notice, r)
+	g.Amendments = append([]goal.Amendment(nil), g.Amendments...)
+	for i := range g.Amendments {
+		g.Amendments[i].Text = redactText(g.Amendments[i].Text, r)
+	}
+	g.Judging = append([]goal.JudgeRecord(nil), g.Judging...)
+	for i := range g.Judging {
+		g.Judging[i].Report = redactText(g.Judging[i].Report, r)
+		g.Judging[i].Error = redactText(g.Judging[i].Error, r)
+		if g.Judging[i].Verdict != nil {
+			v := *g.Judging[i].Verdict
+			v.Feedback = redactText(v.Feedback, r)
+			g.Judging[i].Verdict = &v
+		}
+	}
+	return g
+}

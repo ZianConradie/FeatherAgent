@@ -131,33 +131,37 @@ func TestGatewayConcurrentSubagentsMessageSteerAndCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = g.MessageSubagent(s.Session.ID, w1.ID, "check this"); err != nil {
-		t.Fatal(err)
+	if err = g.MessageSubagent(s.Session.ID, w1.ID, "check this"); !errors.Is(err, ErrSubagentDirectControl) {
+		t.Fatalf("direct message must be rejected, got %v", err)
 	}
-	if err = g.SteerSubagent(s.Session.ID, w2.ID, "focus tests"); err != nil {
-		t.Fatal(err)
+	if err = g.SteerSubagent(s.Session.ID, w2.ID, "focus tests"); !errors.Is(err, ErrSubagentDirectControl) {
+		t.Fatalf("direct steer must be rejected, got %v", err)
 	}
-	if err = g.CancelSubagent(s.Session.ID, w1.ID); err != nil {
-		t.Fatal(err)
+	if err = g.CancelSubagent(s.Session.ID, w1.ID); !errors.Is(err, ErrSubagentDirectControl) {
+		t.Fatalf("direct cancel must be rejected, got %v", err)
 	}
+	if w1.Status() == subagents.StatusCancelled {
+		t.Fatalf("rejected direct cancel must not cancel worker: %s", w1.Status())
+	}
+	if err = g.CancelSubagent(s.Session.ID, w2.ID); !errors.Is(err, ErrSubagentDirectControl) {
+		t.Fatalf("direct cancel must be rejected, got %v", err)
+	}
+	if w2.Status() == subagents.StatusCancelled {
+		t.Fatalf("rejected direct cancel must not cancel second worker: %s", w2.Status())
+	}
+	close(p.release)
 	select {
 	case <-w1.DoneChan():
-	case <-time.After(time.Second):
-		t.Fatal("worker cancellation did not finish")
-	}
-	if w1.Status() != subagents.StatusCancelled {
-		t.Fatalf("status %s", w1.Status())
-	}
-	if err = g.CancelSubagent(s.Session.ID, w2.ID); err != nil {
-		t.Fatal(err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not finish after release")
 	}
 	select {
 	case <-w2.DoneChan():
-	case <-time.After(time.Second):
-		t.Fatal("second worker cancellation did not finish")
+	case <-time.After(2 * time.Second):
+		t.Fatal("second worker did not finish after release")
 	}
-	if err = g.MessageSubagent(other.Session.ID, w2.ID, "x"); !errors.Is(err, ErrSubagentNotFound) {
-		t.Fatalf("wrong session worker operation: %v", err)
+	if err = g.MessageSubagent(other.Session.ID, w2.ID, "x"); !errors.Is(err, ErrSubagentDirectControl) {
+		t.Fatalf("other session direct message must be rejected, got %v", err)
 	}
 }
 

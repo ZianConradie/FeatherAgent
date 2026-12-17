@@ -3,15 +3,19 @@
 
 export {
     Config,
+    HistoryPage,
     HistoryRecord,
     Interaction,
     Message,
     Question,
     QueueState,
+    SearchMatch,
+    SearchOptions,
     Session,
     SideQuestion,
     Snapshot,
     Subagent,
     ToolCall,
-    ToolResult
+    ToolResult,
+    Usage
 } from "./models.js";

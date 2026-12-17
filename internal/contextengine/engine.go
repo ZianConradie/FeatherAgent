@@ -431,6 +431,7 @@ func (e *engine) Snapshot() ContextSnapshot {
 		TotalTokens: totalTokens,
 		SnapshotAt:  time.Now().UTC(),
 		SessionID:   e.sessionID,
+		RecordCount: len(records),
 	}
 }
 

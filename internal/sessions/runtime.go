@@ -115,11 +115,20 @@ func (r *Runtime) Compact(ctx context.Context) (agent.CompactionResult, error) {
 	if err != nil {
 		return agent.CompactionResult{}, err
 	}
+	currentTokens := 0
+	if r.Agent.Tokens != nil {
+		currentTokens = r.Agent.Tokens.CountRequest(r.Agent.SystemPrompt, session.Messages, nil)
+	}
 	result, err := r.Agent.Compactor.Compact(ctx, agent.CompactionRequest{
 		SystemPrompt:    r.Agent.SystemPrompt,
 		Messages:        session.Messages,
 		KeepRecent:      r.Agent.KeepRecent,
 		MaxOutputTokens: r.Agent.MaxOutputTokens,
+		Reason:          "manual",
+		ContextWindow:   r.Agent.ContextWindow,
+		CurrentTokens:   currentTokens,
+		TargetTokens:    compactionTargetTokens(r.Agent.ContextWindow, r.Agent.CompactAt),
+		Preserve:        agent.DefaultPreservationRules(),
 	})
 	if err != nil {
 		return agent.CompactionResult{}, err
@@ -130,6 +139,13 @@ func (r *Runtime) Compact(ctx context.Context) (agent.CompactionResult, error) {
 		return agent.CompactionResult{}, err
 	}
 	if result.Removed > 0 {
+		// Original records must remain available through archive + recall before
+		// model-facing context is replaced.
+		if r.Archive != nil {
+			if err := r.Archive.PreserveCompactionOriginals(ctx, session.Messages); err != nil {
+				return agent.CompactionResult{}, fmt.Errorf("preserve original records: %w", err)
+			}
+		}
 		if err := r.appendRecord(Record{Type: "compaction", Content: result.Summary, Context: result.Context}); err != nil {
 			return agent.CompactionResult{}, err
 		}
@@ -138,6 +154,9 @@ func (r *Runtime) Compact(ctx context.Context) (agent.CompactionResult, error) {
 				return agent.CompactionResult{}, fmt.Errorf("archive compaction: %w", err)
 			}
 		}
+		if r.ContextEngine != nil {
+			r.ContextEngine.RecordCompaction(result.Summary, result.Removed, r.Session.ID)
+		}
 		r.updateAgentHistory(result.Context)
 		if r.Agent.InvalidateContext != nil {
 			r.Agent.InvalidateContext()
@@ -145,6 +164,20 @@ func (r *Runtime) Compact(ctx context.Context) (agent.CompactionResult, error) {
 		contextengine.InvalidateActiveContext(r.ContextEngine)
 	}
 	return result, nil
+}
+
+func compactionTargetTokens(window int, compactAt float64) int {
+	if window <= 0 {
+		return 0
+	}
+	if compactAt <= 0 || compactAt > 1 {
+		compactAt = 0.8
+	}
+	target := int(float64(window) * compactAt * 0.65)
+	if target < 1 {
+		target = 1
+	}
+	return target
 }
 
 func (r *Runtime) RunWithSteering(ctx context.Context, input string, steering <-chan string) (<-chan agent.Event, <-chan agent.Result) {
@@ -258,9 +291,16 @@ func (r *Runtime) runWithSteering(ctx context.Context, input string, steering <-
 					cancel()
 				}
 			}
-			select {
-			case out <- event:
-			case <-ctx.Done():
+			// Cancellation is lifecycle-critical: a cancelled/failed terminal
+			// event must reach consumers even after the turn context is done,
+			// otherwise clients see the turn stay active with no terminal state.
+			if event.Type == agent.EventCompleted || event.Type == agent.EventCancelled || event.Type == agent.EventFailed {
+				out <- event
+			} else {
+				select {
+				case out <- event:
+				case <-ctx.Done():
+				}
 			}
 		}
 		// An interrupted stream may end without a terminal event or a reasoning
@@ -348,6 +388,10 @@ func (r *Runtime) persist(event agent.Event) error {
 		// Aggregate deltas - don't persist individual deltas
 		// Final assistant message is recorded on EventCompleted or next assistant event
 		record.Type, record.Content = "assistant_delta", event.Text
+	case agent.EventResponseReset:
+		// Mark provisional pre-retry streamed text so history restoration does
+		// not resurrect it after a snapshot refresh.
+		record.Type = "response_reset"
 	case agent.EventReasoningDelta, agent.EventReasoningSummary:
 		return nil
 	case agent.EventReasoningBlockDone, agent.EventReasoningDone:

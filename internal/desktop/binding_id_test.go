@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	frontendBindingCall = regexp.MustCompile(`(?m)^export function ([A-Za-z0-9_]+)\([^)]*\)[^\n]*\$Call\.ByID\((\d+)`)
+	frontendBindingCall = regexp.MustCompile(`(?m)^export function ([A-Za-z0-9_]+)\([^)]*\)[^\n]*\n?[ \t]*(?:return )?\$Call\.ByID\((\d+)`)
 	frontendDesktop     = regexp.MustCompile(`Desktop\.([A-Za-z0-9_]+)`)
 )
 

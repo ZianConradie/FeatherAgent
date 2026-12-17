@@ -27,6 +27,64 @@ type Config struct {
 	// SubagentConcurrency caps simultaneously running disposable workers.
 	SubagentConcurrency int `yaml:"subagent_concurrency,omitempty" json:"subagent_concurrency,omitempty"`
 	MaxPanes            int `yaml:"max_panes,omitempty" json:"max_panes,omitempty"`
+	// Goal configures goal-mode judging. JudgeModel defaults to the main model
+	// profile when empty, and zero MaxRounds means unlimited rounds.
+	Goal Goal `yaml:"goal,omitempty" json:"goal,omitempty"`
+	// Cache configures optional cache economics behavior. Keepalive is
+	// disabled by default and requires explicit opt-in because it can
+	// initiate additional billable provider requests.
+	Cache Cache `yaml:"cache,omitempty" json:"cache,omitempty"`
+}
+
+// Goal configures goal-mode orchestration.
+type Goal struct {
+	JudgeModel string `yaml:"judge_model,omitempty" json:"judge_model,omitempty"`
+	MaxRounds  int    `yaml:"max_rounds,omitempty" json:"max_rounds,omitempty"`
+}
+
+// Cache configures optional cache behavior. It intentionally contains only
+// explicit opt-in settings that can cause billable requests.
+type Cache struct {
+	Keepalive CacheKeepalive `yaml:"keepalive,omitempty" json:"keepalive,omitempty"`
+}
+
+// CacheKeepalive configures optional adaptive cache refresh. Zero value is
+// disabled; when enabled every limit must be positive and bounded.
+type CacheKeepalive struct {
+	Enabled               bool    `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	MaxIdleSeconds        int     `yaml:"max_idle_seconds,omitempty" json:"max_idle_seconds,omitempty"`
+	MinIntervalSeconds    int     `yaml:"min_interval_seconds,omitempty" json:"min_interval_seconds,omitempty"`
+	MaxRequests           int     `yaml:"max_requests,omitempty" json:"max_requests,omitempty"`
+	MaxRequestsPerHour    int     `yaml:"max_requests_per_hour,omitempty" json:"max_requests_per_hour,omitempty"`
+	MaxSpendUSD           float64 `yaml:"max_spend_usd,omitempty" json:"max_spend_usd,omitempty"`
+	MinExpectedSavingsUSD float64 `yaml:"min_expected_savings_usd,omitempty" json:"min_expected_savings_usd,omitempty"`
+	ContinueProbability   float64 `yaml:"continue_probability,omitempty" json:"continue_probability,omitempty"`
+	ExpectedOutputTokens  int     `yaml:"expected_output_tokens,omitempty" json:"expected_output_tokens,omitempty"`
+	RefreshLeadSeconds    int     `yaml:"refresh_lead_seconds,omitempty" json:"refresh_lead_seconds,omitempty"`
+	RequestTimeoutSeconds int     `yaml:"request_timeout_seconds,omitempty" json:"request_timeout_seconds,omitempty"`
+}
+
+// CacheWritePerMTok pricing is configured on model profiles so unknown
+// provider prices are never guessed.
+func (k CacheKeepalive) Validate() error {
+	if k.MaxIdleSeconds < 0 || k.MinIntervalSeconds < 0 || k.MaxRequests < 0 || k.MaxRequestsPerHour < 0 || k.ExpectedOutputTokens < 0 || k.RefreshLeadSeconds < 0 || k.RequestTimeoutSeconds < 0 {
+		return errors.New("cache.keepalive limits must not be negative")
+	}
+	if k.RequestTimeoutSeconds > 300 {
+		return errors.New("cache.keepalive.request_timeout_seconds must be between 0 and 300")
+	}
+	if k.MaxSpendUSD < 0 || k.MinExpectedSavingsUSD < 0 {
+		return errors.New("cache.keepalive monetary limits must not be negative")
+	}
+	if k.ContinueProbability < 0 || k.ContinueProbability > 1 {
+		return errors.New("cache.keepalive.continue_probability must be between 0 and 1")
+	}
+	if k.Enabled {
+		if k.MaxIdleSeconds <= 0 || k.MinIntervalSeconds <= 0 || k.MaxRequests <= 0 || k.MaxRequestsPerHour <= 0 || k.MaxSpendUSD <= 0 {
+			return errors.New("cache.keepalive requires positive max_idle_seconds, min_interval_seconds, max_requests, max_requests_per_hour and max_spend_usd when enabled")
+		}
+	}
+	return nil
 }
 
 // Integration describes one lazily launched MCP server. Credential-bearing
@@ -138,20 +196,40 @@ type RTK struct {
 }
 
 type Provider struct {
-	BaseURL   string `yaml:"base_url" json:"base_url"`
-	APIKeyEnv string `yaml:"api_key_env" json:"api_key_env"`
+	BaseURL   string            `yaml:"base_url" json:"base_url"`
+	APIKeyEnv string            `yaml:"api_key_env" json:"api_key_env"`
+	Cache     ProviderCacheSpec `yaml:"cache,omitempty" json:"cache,omitempty"`
+}
+
+// ProviderCacheSpec carries explicit provider cache capability configuration.
+// Empty values remain unknown; built-in behavior is used only for documented
+// official endpoints or an explicitly selected profile.
+type ProviderCacheSpec struct {
+	Profile                string   `yaml:"profile,omitempty" json:"profile,omitempty"`
+	Support                string   `yaml:"support,omitempty" json:"support,omitempty"`
+	Matching               string   `yaml:"matching,omitempty" json:"matching,omitempty"`
+	MinPrefixTokens        *int     `yaml:"min_prefix_tokens,omitempty" json:"min_prefix_tokens,omitempty"`
+	BlockGranularityTokens *int     `yaml:"block_granularity_tokens,omitempty" json:"block_granularity_tokens,omitempty"`
+	LifetimeSeconds        *int     `yaml:"lifetime_seconds,omitempty" json:"lifetime_seconds,omitempty"`
+	RefreshSupported       *bool    `yaml:"refresh_supported,omitempty" json:"refresh_supported,omitempty"`
+	Automatic              *bool    `yaml:"automatic,omitempty" json:"automatic,omitempty"`
+	Explicit               *bool    `yaml:"explicit,omitempty" json:"explicit,omitempty"`
+	Controls               []string `yaml:"controls,omitempty" json:"controls,omitempty"`
+	UsageFields            []string `yaml:"usage_fields,omitempty" json:"usage_fields,omitempty"`
+	Source                 string   `yaml:"source,omitempty" json:"source,omitempty"`
 }
 
 type Subagent struct {
-	Provider        string   `yaml:"provider,omitempty" json:"provider,omitempty"`
-	Model           string   `yaml:"model" json:"model"`
-	Effort          string   `yaml:"effort,omitempty" json:"effort,omitempty"`
-	Description     string   `yaml:"description" json:"description"`
-	ContextWindow   int      `yaml:"context_window,omitempty" json:"context_window,omitempty"`
-	MaxOutputTokens int      `yaml:"max_output_tokens,omitempty" json:"max_output_tokens,omitempty"`
-	InputPerMTok    *float64 `yaml:"input_per_mtok,omitempty" json:"input_per_mtok,omitempty"`
-	OutputPerMTok   *float64 `yaml:"output_per_mtok,omitempty" json:"output_per_mtok,omitempty"`
-	CachedPerMTok   *float64 `yaml:"cached_per_mtok,omitempty" json:"cached_per_mtok,omitempty"`
+	Provider          string   `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Model             string   `yaml:"model" json:"model"`
+	Effort            string   `yaml:"effort,omitempty" json:"effort,omitempty"`
+	Description       string   `yaml:"description" json:"description"`
+	ContextWindow     int      `yaml:"context_window,omitempty" json:"context_window,omitempty"`
+	MaxOutputTokens   int      `yaml:"max_output_tokens,omitempty" json:"max_output_tokens,omitempty"`
+	InputPerMTok      *float64 `yaml:"input_per_mtok,omitempty" json:"input_per_mtok,omitempty"`
+	OutputPerMTok     *float64 `yaml:"output_per_mtok,omitempty" json:"output_per_mtok,omitempty"`
+	CachedPerMTok     *float64 `yaml:"cached_per_mtok,omitempty" json:"cached_per_mtok,omitempty"`
+	CacheWritePerMTok *float64 `yaml:"cache_write_per_mtok,omitempty" json:"cache_write_per_mtok,omitempty"`
 }
 
 func (c Config) validateIntegrations() error {
@@ -331,6 +409,12 @@ func (c Config) Validate() error {
 	if c.MaxPanes != 0 && (c.MaxPanes < 1 || c.MaxPanes > 32) {
 		return fmt.Errorf("max_panes must be between 1 and 32")
 	}
+	if c.Goal.MaxRounds < 0 {
+		return errors.New("goal.max_rounds must not be negative")
+	}
+	if strings.ContainsAny(c.Goal.JudgeModel, "\x00") {
+		return errors.New("goal.judge_model must not contain NUL bytes")
+	}
 	if err := c.validateIntegrations(); err != nil {
 		return err
 	}
@@ -342,6 +426,12 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(provider.APIKeyEnv) != provider.APIKeyEnv || strings.ContainsAny(provider.APIKeyEnv, "=\x00") {
 			return fmt.Errorf("provider %q api_key_env must be an environment variable name", name)
 		}
+		if err := validateProviderCacheSpec(name, provider.Cache); err != nil {
+			return err
+		}
+	}
+	if err := c.Cache.Keepalive.Validate(); err != nil {
+		return err
 	}
 	for role, profileName := range c.Models {
 		if role == "" || profileName == "" {
@@ -399,7 +489,7 @@ func (c Config) Validate() error {
 		if profile.ContextWindow < 0 || profile.MaxOutputTokens < 0 {
 			return fmt.Errorf("subagent %q context limits must not be negative", name)
 		}
-		for _, price := range []*float64{profile.InputPerMTok, profile.OutputPerMTok, profile.CachedPerMTok} {
+		for _, price := range []*float64{profile.InputPerMTok, profile.OutputPerMTok, profile.CachedPerMTok, profile.CacheWritePerMTok} {
 			if price != nil && *price < 0 {
 				return fmt.Errorf("subagent %q prices must not be negative", name)
 			}
@@ -409,6 +499,43 @@ func (c Config) Validate() error {
 }
 
 // ContextWindowFor returns the profile context window with a global fallback.
+func validateProviderCacheSpec(provider string, spec ProviderCacheSpec) error {
+	profile := strings.ToLower(strings.TrimSpace(spec.Profile))
+	switch profile {
+	case "", "unknown", "custom", "openai", "openai-automatic", "anthropic", "anthropic-explicit":
+	default:
+		return fmt.Errorf("provider %q cache.profile %q is unsupported", provider, spec.Profile)
+	}
+	switch strings.ToLower(strings.TrimSpace(spec.Support)) {
+	case "", "unknown", "automatic", "explicit", "unsupported":
+	default:
+		return fmt.Errorf("provider %q cache.support %q is unsupported", provider, spec.Support)
+	}
+	switch strings.ToLower(strings.TrimSpace(spec.Matching)) {
+	case "", "unknown", "prefix", "exact":
+	default:
+		return fmt.Errorf("provider %q cache.matching %q is unsupported", provider, spec.Matching)
+	}
+	if spec.MinPrefixTokens != nil && *spec.MinPrefixTokens < 0 {
+		return fmt.Errorf("provider %q cache.min_prefix_tokens must not be negative", provider)
+	}
+	if spec.BlockGranularityTokens != nil && *spec.BlockGranularityTokens < 0 {
+		return fmt.Errorf("provider %q cache.block_granularity_tokens must not be negative", provider)
+	}
+	if spec.LifetimeSeconds != nil && *spec.LifetimeSeconds < 0 {
+		return fmt.Errorf("provider %q cache.lifetime_seconds must not be negative", provider)
+	}
+	for _, value := range append(append([]string{spec.Source}, spec.Controls...), spec.UsageFields...) {
+		if strings.ContainsRune(value, '\x00') {
+			return fmt.Errorf("provider %q cache strings must not contain NUL bytes", provider)
+		}
+	}
+	if spec.Automatic != nil && spec.Explicit != nil && *spec.Automatic && *spec.Explicit {
+		return fmt.Errorf("provider %q cache cannot be both automatic and explicit", provider)
+	}
+	return nil
+}
+
 func (c Config) ContextWindowFor(profile Subagent) int {
 	if profile.ContextWindow > 0 {
 		return profile.ContextWindow
@@ -453,11 +580,13 @@ func (c Config) WebCacheTTL() time.Duration {
 
 // Price describes optional per-million-token pricing from a profile.
 type Price struct {
-	InputPerMillion  float64
-	OutputPerMillion float64
-	CachedPerMillion float64
-	Known            bool
-	HasCached        bool
+	InputPerMillion      float64
+	OutputPerMillion     float64
+	CachedPerMillion     float64
+	CacheWritePerMillion float64
+	Known                bool
+	HasCached            bool
+	HasCacheWrite        bool
 }
 
 func (c Config) PriceFor(model string) Price {
@@ -474,6 +603,10 @@ func (c Config) PriceFor(model string) Price {
 		if profile.CachedPerMTok != nil {
 			price.CachedPerMillion = *profile.CachedPerMTok
 			price.HasCached = true
+		}
+		if profile.CacheWritePerMTok != nil {
+			price.CacheWritePerMillion = *profile.CacheWritePerMTok
+			price.HasCacheWrite = true
 		}
 		return price
 	}

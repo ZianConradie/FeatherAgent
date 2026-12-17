@@ -11,6 +11,7 @@ import (
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/gateway"
+	"github.com/featheragent/featheragent/internal/goal"
 	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tools"
@@ -50,6 +51,8 @@ type QueuedMessage = gateway.QueuedMessage
 type QueueState = gateway.QueueState
 type SideQuestion = gateway.SideQuestion
 type QueueUpdate = gateway.QueueUpdate
+type Goal = gateway.GoalView
+type GoalUpdate = gateway.GoalUpdate
 
 type Snapshot struct {
 	Todo           *tools.TodoState
@@ -59,6 +62,7 @@ type Snapshot struct {
 	ContextUsage   gateway.ContextUsage
 	Queue          QueueState
 	SideQuestions  []SideQuestion
+	Goal           *Goal
 	Subagents      []Subagent
 	Session        Session
 	Messages       []Message
@@ -77,6 +81,7 @@ type Event struct {
 	Event             agent.Event
 	Queue             *QueueUpdate
 	SideQuestion      *gateway.SideQuestionUpdate
+	Goal              *GoalUpdate
 }
 type Subscription struct {
 	Snapshot         Snapshot
@@ -121,15 +126,21 @@ type Compaction struct {
 	Cancel func()
 }
 type Usage struct {
-	SessionID                                                                 string
-	Category                                                                  string
-	InputTokens, OutputTokens, CachedTokens, ReasoningTokens                  int64
-	AgentID, Model, Type                                                      string
-	PromptTokens, ToolTokens, HistoryTokens, ToolResultTokens, OverheadTokens int64
-	CachedKnown, ReasoningKnown, Reported                                     bool
-	CostKnown                                                                 bool
-	CostUSD                                                                   *float64
-	At                                                                        time.Time
+	SessionID                                                                     string
+	Category                                                                      string
+	InputTokens, OutputTokens, CachedTokens, CacheCreationTokens, ReasoningTokens int64
+	AgentID, Model, Type                                                          string
+	PromptTokens, ToolTokens, HistoryTokens, ToolResultTokens, OverheadTokens     int64
+	CachedKnown, CacheCreationKnown, ReasoningKnown, Reported                     bool
+	CostKnown                                                                     bool
+	CostUSD                                                                       *float64
+	ProviderCostUSD                                                               *float64
+	EstimatedCacheSavingsUSD                                                      *float64
+	EstimatedPreserveCostUSD                                                      *float64
+	EstimatedRebuildCostUSD                                                       *float64
+	EstimatedNetKeepaliveSavingsUSD                                               *float64
+	CacheDecisionConfidence                                                       float64
+	At                                                                            time.Time
 }
 type Config = gateway.ConfigView
 type ConfigUpdate = gateway.ConfigUpdate
@@ -155,6 +166,9 @@ type API interface {
 	ResumeQueue(context.Context, string) error
 	ClearQueue(context.Context, string) error
 	Steer(context.Context, string, string) error
+	StartGoal(context.Context, string, string) error
+	GoalStatus(context.Context, string) (*Goal, error)
+	StopGoal(context.Context, string) error
 	SideQuestion(context.Context, string, string) (string, error)
 	ProviderHealth(context.Context, string) (gateway.ProviderHealthReport, error)
 	Subscribe(context.Context, string, uint64) (*Subscription, error)
@@ -282,6 +296,31 @@ func (a *GatewayAdapter) Steer(c context.Context, id, input string) error {
 	}
 	return a.Gateway.Steer(id, input)
 }
+func (a *GatewayAdapter) StartGoal(c context.Context, id, objective string) error {
+	if err := c.Err(); err != nil {
+		return err
+	}
+	return a.Gateway.StartGoal(c, id, objective)
+}
+func (a *GatewayAdapter) GoalStatus(c context.Context, id string) (*Goal, error) {
+	if err := c.Err(); err != nil {
+		return nil, err
+	}
+	view, err := a.Gateway.GoalStatus(id)
+	if err != nil || view == nil {
+		return nil, err
+	}
+	copy := *view
+	copy.Amendments = append([]goal.Amendment(nil), view.Amendments...)
+	copy.Judging = append([]goal.JudgeRecord(nil), view.Judging...)
+	return &copy, nil
+}
+func (a *GatewayAdapter) StopGoal(c context.Context, id string) error {
+	if err := c.Err(); err != nil {
+		return err
+	}
+	return a.Gateway.StopGoal(id)
+}
 func (a *GatewayAdapter) ProviderHealth(c context.Context, id string) (gateway.ProviderHealthReport, error) {
 	if err := c.Err(); err != nil {
 		return gateway.ProviderHealthReport{}, err
@@ -331,7 +370,7 @@ func (a *GatewayAdapter) subscribe(c context.Context, id string, after uint64, p
 	out := &Subscription{Snapshot: copySnapshot(s.Snapshot), RecoveryRequired: s.RecoveryRequired, done: done}
 	out.close = func() { stop(); s.Close() }
 	for _, x := range s.Replay {
-		out.Replay = append(out.Replay, Event{SessionID: x.SessionID, TurnID: x.TurnID, Sequence: x.Sequence, Event: x.Event, Queue: x.Queue, SideQuestion: x.SideQuestion})
+		out.Replay = append(out.Replay, Event{SessionID: x.SessionID, TurnID: x.TurnID, Sequence: x.Sequence, Event: x.Event, Queue: x.Queue, SideQuestion: x.SideQuestion, Goal: x.Goal})
 	}
 	out.Events = convertEvents(s.Events, streamCtx.Done())
 	go func() {
@@ -360,7 +399,7 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 					return
 				}
 				select {
-				case out <- Event{SessionID: x.SessionID, TurnID: x.TurnID, Sequence: x.Sequence, Event: x.Event, Queue: x.Queue, SideQuestion: x.SideQuestion}:
+				case out <- Event{SessionID: x.SessionID, TurnID: x.TurnID, Sequence: x.Sequence, Event: x.Event, Queue: x.Queue, SideQuestion: x.SideQuestion, Goal: x.Goal}:
 				case <-done:
 					return
 				}
@@ -371,6 +410,12 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 }
 func copySnapshot(s gateway.Snapshot) Snapshot {
 	o := Snapshot{ActiveTurnID: s.ActiveTurnID, ExecutionState: s.ExecutionState, MCP: append([]mcp.Status(nil), s.MCP...), Session: meta(s.Session), Sequence: s.Sequence, ContextUsage: s.ContextUsage, Subagents: append([]Subagent(nil), s.Subagents...), Queue: QueueState{Paused: s.Queue.Paused, Messages: append([]QueuedMessage(nil), s.Queue.Messages...)}, SideQuestions: append([]SideQuestion(nil), s.SideQuestions...), Todo: s.Todo}
+	if s.Goal != nil {
+		g := *s.Goal
+		g.Amendments = append([]goal.Amendment(nil), s.Goal.Amendments...)
+		g.Judging = append([]goal.JudgeRecord(nil), s.Goal.Judging...)
+		o.Goal = &g
+	}
 	if s.Configuration != nil {
 		cfg := *s.Configuration
 		cfg.Providers = cloneProviderMap(cfg.Providers)
@@ -557,7 +602,7 @@ func (a *GatewayAdapter) Usage(c context.Context, id string) ([]Usage, error) {
 	}
 	out := make([]Usage, 0, len(es))
 	for _, x := range es {
-		out = append(out, Usage{SessionID: x.SessionID, Category: x.Category, AgentID: x.AgentID, Type: x.Type, InputTokens: int64(x.InputTokens), OutputTokens: int64(x.OutputTokens), CachedTokens: int64(x.CachedTokens), ReasoningTokens: int64(x.ReasoningTokens), PromptTokens: int64(x.PromptTokens), ToolTokens: int64(x.ToolTokens), HistoryTokens: int64(x.HistoryTokens), ToolResultTokens: int64(x.ToolResultTokens), OverheadTokens: int64(x.OverheadTokens), CachedKnown: x.CachedKnown, ReasoningKnown: x.ReasoningKnown, Reported: x.Reported, CostKnown: x.CostUSD != nil, Model: x.Model, CostUSD: x.CostUSD, At: x.At})
+		out = append(out, Usage{SessionID: x.SessionID, Category: x.Category, AgentID: x.AgentID, Type: x.Type, InputTokens: int64(x.InputTokens), OutputTokens: int64(x.OutputTokens), CachedTokens: int64(x.CachedTokens), CacheCreationTokens: int64(x.CacheCreationTokens), ReasoningTokens: int64(x.ReasoningTokens), PromptTokens: int64(x.PromptTokens), ToolTokens: int64(x.ToolTokens), HistoryTokens: int64(x.HistoryTokens), ToolResultTokens: int64(x.ToolResultTokens), OverheadTokens: int64(x.OverheadTokens), CachedKnown: x.CachedKnown, CacheCreationKnown: x.CacheCreationKnown, ReasoningKnown: x.ReasoningKnown, Reported: x.Reported, CostKnown: x.CostUSD != nil, Model: x.Model, CostUSD: x.CostUSD, ProviderCostUSD: x.ProviderCostUSD, EstimatedCacheSavingsUSD: x.CacheSavingsUSD, EstimatedPreserveCostUSD: x.PreserveCostUSD, EstimatedRebuildCostUSD: x.RebuildCostUSD, EstimatedNetKeepaliveSavingsUSD: x.EstimatedKeepaliveSavingsUSD, CacheDecisionConfidence: x.CacheConfidence, At: x.At})
 	}
 	return out, nil
 }

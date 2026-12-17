@@ -28,6 +28,64 @@ export class Budget {
 }
 
 /**
+ * Cache configures optional cache behavior. It intentionally contains only
+ * explicit opt-in settings that can cause billable requests.
+ */
+export class Cache {
+    "keepalive"?: CacheKeepalive;
+
+    /** Creates a new Cache instance. */
+    constructor($$source: Partial<Cache> = {}) {
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new Cache instance from a string or object.
+     */
+    static createFrom($$source: any = {}): Cache {
+        const $$createField0_0 = $$createType0;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("keepalive" in $$parsedSource) {
+            $$parsedSource["keepalive"] = $$createField0_0($$parsedSource["keepalive"]);
+        }
+        return new Cache($$parsedSource as Partial<Cache>);
+    }
+}
+
+/**
+ * CacheKeepalive configures optional adaptive cache refresh. Zero value is
+ * disabled; when enabled every limit must be positive and bounded.
+ */
+export class CacheKeepalive {
+    "enabled"?: boolean;
+    "max_idle_seconds"?: number;
+    "min_interval_seconds"?: number;
+    "max_requests"?: number;
+    "max_requests_per_hour"?: number;
+    "max_spend_usd"?: number;
+    "min_expected_savings_usd"?: number;
+    "continue_probability"?: number;
+    "expected_output_tokens"?: number;
+    "refresh_lead_seconds"?: number;
+    "request_timeout_seconds"?: number;
+
+    /** Creates a new CacheKeepalive instance. */
+    constructor($$source: Partial<CacheKeepalive> = {}) {
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CacheKeepalive instance from a string or object.
+     */
+    static createFrom($$source: any = {}): CacheKeepalive {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new CacheKeepalive($$parsedSource as Partial<CacheKeepalive>);
+    }
+}
+
+/**
  * Context configures reactive compaction and global fallbacks for model
  * context windows. Per-profile values take precedence.
  */
@@ -84,9 +142,9 @@ export class Integration {
      * Creates a new Integration instance from a string or object.
      */
     static createFrom($$source: any = {}): Integration {
-        const $$createField4_0 = $$createType0;
-        const $$createField5_0 = $$createType1;
-        const $$createField7_0 = $$createType1;
+        const $$createField4_0 = $$createType1;
+        const $$createField5_0 = $$createType2;
+        const $$createField7_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -98,6 +156,89 @@ export class Integration {
             $$parsedSource["headers"] = $$createField7_0($$parsedSource["headers"]);
         }
         return new Integration($$parsedSource as Partial<Integration>);
+    }
+}
+
+/**
+ * UpdateManaged writes only fields explicitly present in the patch. Existing
+ * file format and unrelated YAML keys are preserved through existing helpers.
+ */
+export class ManagedPatch {
+    "provider_changes"?: { [_ in string]?: Provider | null };
+    "fields"?: { [_ in string]?: any };
+    "providers"?: { [_ in string]?: Provider };
+    "models"?: { [_ in string]?: string };
+    "subagents"?: { [_ in string]?: Subagent };
+    "permissions"?: Permissions | null;
+    "rtk"?: RTK | null;
+    "context"?: Context | null;
+    "budget"?: Budget | null;
+    "web"?: Web | null;
+    "cache"?: Cache | null;
+    "subagent_concurrency"?: number | null;
+    "max_panes"?: number | null;
+    "mcp"?: { [_ in string]?: Integration };
+
+    /** Creates a new ManagedPatch instance. */
+    constructor($$source: Partial<ManagedPatch> = {}) {
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ManagedPatch instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ManagedPatch {
+        const $$createField0_0 = $$createType5;
+        const $$createField1_0 = $$createType6;
+        const $$createField2_0 = $$createType7;
+        const $$createField3_0 = $$createType2;
+        const $$createField4_0 = $$createType9;
+        const $$createField5_0 = $$createType11;
+        const $$createField6_0 = $$createType13;
+        const $$createField7_0 = $$createType15;
+        const $$createField8_0 = $$createType17;
+        const $$createField9_0 = $$createType19;
+        const $$createField10_0 = $$createType21;
+        const $$createField13_0 = $$createType23;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("provider_changes" in $$parsedSource) {
+            $$parsedSource["provider_changes"] = $$createField0_0($$parsedSource["provider_changes"]);
+        }
+        if ("fields" in $$parsedSource) {
+            $$parsedSource["fields"] = $$createField1_0($$parsedSource["fields"]);
+        }
+        if ("providers" in $$parsedSource) {
+            $$parsedSource["providers"] = $$createField2_0($$parsedSource["providers"]);
+        }
+        if ("models" in $$parsedSource) {
+            $$parsedSource["models"] = $$createField3_0($$parsedSource["models"]);
+        }
+        if ("subagents" in $$parsedSource) {
+            $$parsedSource["subagents"] = $$createField4_0($$parsedSource["subagents"]);
+        }
+        if ("permissions" in $$parsedSource) {
+            $$parsedSource["permissions"] = $$createField5_0($$parsedSource["permissions"]);
+        }
+        if ("rtk" in $$parsedSource) {
+            $$parsedSource["rtk"] = $$createField6_0($$parsedSource["rtk"]);
+        }
+        if ("context" in $$parsedSource) {
+            $$parsedSource["context"] = $$createField7_0($$parsedSource["context"]);
+        }
+        if ("budget" in $$parsedSource) {
+            $$parsedSource["budget"] = $$createField8_0($$parsedSource["budget"]);
+        }
+        if ("web" in $$parsedSource) {
+            $$parsedSource["web"] = $$createField9_0($$parsedSource["web"]);
+        }
+        if ("cache" in $$parsedSource) {
+            $$parsedSource["cache"] = $$createField10_0($$parsedSource["cache"]);
+        }
+        if ("mcp" in $$parsedSource) {
+            $$parsedSource["mcp"] = $$createField13_0($$parsedSource["mcp"]);
+        }
+        return new ManagedPatch($$parsedSource as Partial<ManagedPatch>);
     }
 }
 
@@ -125,6 +266,7 @@ export class Permissions {
 export class Provider {
     "base_url": string;
     "api_key_env": string;
+    "cache"?: ProviderCacheSpec;
 
     /** Creates a new Provider instance. */
     constructor($$source: Partial<Provider> = {}) {
@@ -142,8 +284,54 @@ export class Provider {
      * Creates a new Provider instance from a string or object.
      */
     static createFrom($$source: any = {}): Provider {
+        const $$createField2_0 = $$createType24;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("cache" in $$parsedSource) {
+            $$parsedSource["cache"] = $$createField2_0($$parsedSource["cache"]);
+        }
         return new Provider($$parsedSource as Partial<Provider>);
+    }
+}
+
+/**
+ * ProviderCacheSpec carries explicit provider cache capability configuration.
+ * Empty values remain unknown; built-in behavior is used only for documented
+ * official endpoints or an explicitly selected profile.
+ */
+export class ProviderCacheSpec {
+    "profile"?: string;
+    "support"?: string;
+    "matching"?: string;
+    "min_prefix_tokens"?: number | null;
+    "block_granularity_tokens"?: number | null;
+    "lifetime_seconds"?: number | null;
+    "refresh_supported"?: boolean | null;
+    "automatic"?: boolean | null;
+    "explicit"?: boolean | null;
+    "controls"?: string[];
+    "usage_fields"?: string[];
+    "source"?: string;
+
+    /** Creates a new ProviderCacheSpec instance. */
+    constructor($$source: Partial<ProviderCacheSpec> = {}) {
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ProviderCacheSpec instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ProviderCacheSpec {
+        const $$createField9_0 = $$createType1;
+        const $$createField10_0 = $$createType1;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("controls" in $$parsedSource) {
+            $$parsedSource["controls"] = $$createField9_0($$parsedSource["controls"]);
+        }
+        if ("usage_fields" in $$parsedSource) {
+            $$parsedSource["usage_fields"] = $$createField10_0($$parsedSource["usage_fields"]);
+        }
+        return new ProviderCacheSpec($$parsedSource as Partial<ProviderCacheSpec>);
     }
 }
 
@@ -198,6 +386,7 @@ export class Subagent {
     "input_per_mtok"?: number | null;
     "output_per_mtok"?: number | null;
     "cached_per_mtok"?: number | null;
+    "cache_write_per_mtok"?: number | null;
 
     /** Creates a new Subagent instance. */
     constructor($$source: Partial<Subagent> = {}) {
@@ -246,5 +435,28 @@ export class Web {
 }
 
 // Private type creation functions
-const $$createType0 = $Create.Array($Create.Any);
-const $$createType1 = $Create.Map($Create.Any, $Create.Any);
+const $$createType0 = CacheKeepalive.createFrom;
+const $$createType1 = $Create.Array($Create.Any);
+const $$createType2 = $Create.Map($Create.Any, $Create.Any);
+const $$createType3 = Provider.createFrom;
+const $$createType4 = $Create.Nullable($$createType3);
+const $$createType5 = $Create.Map($Create.Any, $$createType4);
+const $$createType6 = $Create.Map($Create.Any, $Create.Any);
+const $$createType7 = $Create.Map($Create.Any, $$createType3);
+const $$createType8 = Subagent.createFrom;
+const $$createType9 = $Create.Map($Create.Any, $$createType8);
+const $$createType10 = Permissions.createFrom;
+const $$createType11 = $Create.Nullable($$createType10);
+const $$createType12 = RTK.createFrom;
+const $$createType13 = $Create.Nullable($$createType12);
+const $$createType14 = Context.createFrom;
+const $$createType15 = $Create.Nullable($$createType14);
+const $$createType16 = Budget.createFrom;
+const $$createType17 = $Create.Nullable($$createType16);
+const $$createType18 = Web.createFrom;
+const $$createType19 = $Create.Nullable($$createType18);
+const $$createType20 = Cache.createFrom;
+const $$createType21 = $Create.Nullable($$createType20);
+const $$createType22 = Integration.createFrom;
+const $$createType23 = $Create.Map($Create.Any, $$createType22);
+const $$createType24 = ProviderCacheSpec.createFrom;
