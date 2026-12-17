@@ -129,6 +129,8 @@ type Model struct {
 	clientModel                string
 	clientExecutionMode        string
 	clientUsageCost            string
+	clientGoal                 *client.Goal
+	goalChatKeys               map[string]struct{}
 	input                      textarea.Model
 	panes                      *PaneManager
 	focus                      layout.ID
@@ -360,6 +362,10 @@ func (m *Model) attachClientSession() error {
 	m.lastSequence = sub.Snapshot.Sequence
 	m.clientContext = sub.Snapshot.ContextUsage
 	m.contextTokensValid = false
+	if sub.Snapshot.Goal != nil {
+		m.applyGoal(sub.Snapshot.Goal)
+		m.showGoal(sub.Snapshot.Goal)
+	}
 	m.clientModel, m.clientExecutionMode, m.clientPermissionMode, m.clientUsageCost = "unknown", "gateway", "unknown", "unknown"
 	if cfg := sub.Snapshot.Configuration; cfg != nil {
 		m.clientModel = cfg.SessionModel
@@ -650,6 +656,9 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 	if wrapped.SideQuestion != nil {
 		m.applySideQuestionUpdate(*wrapped.SideQuestion)
 	}
+	if wrapped.Goal != nil {
+		m.applyGoalUpdate(*wrapped.Goal)
+	}
 	if wrapped.Queue != nil && wrapped.Queue.Action == "paused" && m.clientTurnID != "" {
 		m.status = "cancelling"
 	}
@@ -839,6 +848,10 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 	// Background MCP status updates must not interrupt the user's workflow.
 	m.mcpStatuses = snapshot.MCP
 	m.clientContext = snapshot.ContextUsage
+	if snapshot.Goal != nil {
+		m.applyGoal(snapshot.Goal)
+		m.showGoal(snapshot.Goal)
+	}
 	m.contextTokensValid = false
 	if snapshot.Todo != nil {
 		m.renderTodo(*snapshot.Todo)
@@ -1328,6 +1341,30 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.jumpToSearchMatch(msg)
 		return m, nil
+	case clientGoalMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.status = "goal status failed: " + msg.err.Error()
+		} else {
+			m.applyGoal(msg.goal)
+			m.showGoal(msg.goal)
+		}
+		return m, nil
+	case clientGoalActionMsg:
+		if m.staleClientSession(msg.session) {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.status = "goal action failed: " + msg.err.Error()
+			return m, nil
+		}
+		api := m.executionAPI
+		return m, func() tea.Msg {
+			g, err := api.GoalStatus(context.Background(), msg.session)
+			return clientGoalMsg{session: msg.session, goal: g, err: err}
+		}
 	case clientEventMsg:
 		if msg.subscription == nil || msg.subscription != m.attachment {
 			return m, nil
@@ -1944,6 +1981,8 @@ func (m *Model) handleInput(text string) tea.Cmd {
 	m.history = append(m.history, text)
 	m.historyAt = -1
 	switch {
+	case strings.HasPrefix(text, "/goal") && (text == "/goal" || strings.HasPrefix(text, "/goal ")):
+		return m.goalCommand(strings.TrimSpace(strings.TrimPrefix(text, "/goal")))
 	case text == "/copy":
 		for i := len(m.snapshot) - 1; i >= 0; i-- {
 			msg := m.snapshot[i]
@@ -2566,6 +2605,7 @@ func (m *Model) applyRestoredToolResult(call *agent.ToolCall, output, errText st
 // nested results on the tool_calls record), so every lifecycle record type is
 // replayed to ensure completed/failed tools never remain or revert to RUNNING.
 func (m *Model) restoreClientHistory(records []client.HistoryRecord) {
+	m.restoreGoalHistory(records)
 	for _, r := range records {
 		switch r.Type {
 		case "reasoning_block":

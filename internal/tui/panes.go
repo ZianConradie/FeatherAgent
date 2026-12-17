@@ -38,6 +38,7 @@ type ChatBlock struct {
 	Manual    bool          `json:"manual,omitempty"`
 	Finished  bool          `json:"finished,omitempty"`
 	StartedAt time.Time     `json:"-"`
+	GoalKey   string        `json:"goal_key,omitempty"`
 }
 
 type Pane struct {
