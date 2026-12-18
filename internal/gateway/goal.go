@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +14,6 @@ import (
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/goal"
 	"github.com/featheragent/featheragent/internal/sessions"
-	"github.com/featheragent/featheragent/internal/usage"
 )
 
 var goalCounter atomic.Uint64
@@ -23,22 +24,82 @@ type goalRun struct {
 	judging          bool
 	judgeCancel      context.CancelFunc
 	baseSystemPrompt string
+	basePromptSet    bool
+	judgeUsage       judgeUsageTotals
+}
+
+// judgeUsageTotals is the cumulative session judge usage applied to a goal.
+// Deltas are computed from this cumulative baseline under entry.mu so an
+// overlapping stale judge cannot count the same provider calls twice.
+type judgeUsageTotals struct {
+	calls        int64
+	tokens       int64
+	input        int64
+	output       int64
+	cached       int64
+	cost         float64
+	unknownCalls int64
+}
+
+func (g *Gateway) judgeUsageSnapshot(e *entry) judgeUsageTotals {
+	if e.session.Usage == nil {
+		return judgeUsageTotals{}
+	}
+	t := e.session.Usage.Snapshot(time.Now().UTC()).Session
+	return judgeUsageTotals{
+		calls:        t.JudgeCalls,
+		tokens:       t.JudgeTokens,
+		input:        t.JudgeInputTokens,
+		output:       t.JudgeOutputTokens,
+		cached:       t.JudgeCachedTokens,
+		cost:         t.JudgeCostUSD,
+		unknownCalls: t.JudgeCostUnknownCalls,
+	}
+}
+
+func (u judgeUsageTotals) delta(prev judgeUsageTotals) (judgeUsageTotals, bool) {
+	if u.calls < prev.calls {
+		return judgeUsageTotals{}, false
+	}
+	d := judgeUsageTotals{
+		calls:        u.calls - prev.calls,
+		tokens:       u.tokens - prev.tokens,
+		input:        u.input - prev.input,
+		output:       u.output - prev.output,
+		cached:       u.cached - prev.cached,
+		cost:         u.cost - prev.cost,
+		unknownCalls: u.unknownCalls - prev.unknownCalls,
+	}
+	if d.calls < 0 {
+		d.calls = 0
+	}
+	if d.calls == 0 {
+		return judgeUsageTotals{}, false
+	}
+	return d, true
 }
 
 type judgeParams struct {
-	id          string
-	gen         uint64
-	round       int
-	objective   string
-	report      string
-	model       string
-	effort      string
-	maxOutput   int
-	maxRounds   int
-	retryBase   time.Duration
-	timeout     time.Duration
-	provider    agent.Provider
-	usageBefore usage.Totals
+	id        string
+	gen       uint64
+	round     int
+	objective string
+	report    string
+	model     string
+	effort    string
+	maxOutput int
+	maxRounds int
+	retryBase time.Duration
+	timeout   time.Duration
+	provider  agent.Provider
+}
+
+func cloneTimePointer(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	copy := *t
+	return &copy
 }
 
 func goalView(state goal.State, now time.Time) GoalView {
@@ -70,7 +131,7 @@ func goalView(state goal.State, now time.Time) GoalView {
 		MaxRounds:          state.MaxRounds,
 		StartedAt:          state.StartedAt,
 		UpdatedAt:          state.UpdatedAt,
-		CompletedAt:        state.CompletedAt,
+		CompletedAt:        cloneTimePointer(state.CompletedAt),
 		ElapsedSeconds:     elapsed,
 		LastReport:         state.LastReport,
 		Feedback:           state.LastFeedback,
@@ -84,47 +145,56 @@ func goalView(state goal.State, now time.Time) GoalView {
 	}
 }
 
-func loadGoalState(store *sessions.Store, sessionID string) (goal.State, bool) {
+func loadGoalState(store *sessions.Store, sessionID string) (goal.State, bool, error) {
 	if store == nil {
-		return goal.State{}, false
+		return goal.State{}, false, nil
 	}
 	session, err := store.Load(sessionID)
 	if err != nil {
-		return goal.State{}, false
+		return goal.State{}, false, err
 	}
 	for i := len(session.Records) - 1; i >= 0; i-- {
 		r := session.Records[i]
-		if r.Type != "goal_state" || strings.TrimSpace(r.Content) == "" {
+		if r.Type != "goal_state" {
 			continue
+		}
+		if strings.TrimSpace(r.Content) == "" {
+			return goal.State{}, false, errors.New("goal state record is empty")
 		}
 		var state goal.State
-		if err := json.Unmarshal([]byte(r.Content), &state); err != nil || state.ID == "" {
-			continue
+		if err := json.Unmarshal([]byte(r.Content), &state); err != nil {
+			return goal.State{}, false, fmt.Errorf("decode goal state: %w", err)
+		}
+		if state.ID == "" {
+			return goal.State{}, false, errors.New("goal state record is missing goal identity")
 		}
 		state.Recompute()
-		return state, true
+		return state, true, nil
 	}
-	return goal.State{}, false
+	return goal.State{}, false, nil
 }
 
 func goalBlocksQueue(e *entry) bool {
 	return e.goal != nil && e.goal.state.BlocksQueue()
 }
 
-func (g *Gateway) persistGoalStateLocked(e *entry) {
+func (g *Gateway) persistGoalStateLocked(e *entry) error {
 	if e.goal == nil || e.session.Store == nil {
-		return
+		return nil
 	}
 	data, err := json.Marshal(e.goal.state)
 	if err != nil {
-		return
+		return fmt.Errorf("encode goal state: %w", err)
 	}
-	_ = e.session.Store.Append(e.session.Session.ID, sessions.Record{Type: "goal_state", Content: string(data), At: time.Now().UTC()})
+	if err := e.session.Store.Append(e.session.Session.ID, sessions.Record{Type: "goal_state", Content: string(data), At: time.Now().UTC()}); err != nil {
+		return fmt.Errorf("persist goal state: %w", err)
+	}
+	return nil
 }
 
-func (g *Gateway) persistGoalVerdictLocked(e *entry, round int, report string, verdict *goal.Verdict, accepted bool, judgeErr string) {
+func (g *Gateway) persistGoalVerdictLocked(e *entry, round int, report string, verdict *goal.Verdict, accepted bool, judgeErr string) error {
 	if e.session.Store == nil {
-		return
+		return nil
 	}
 	goalID := ""
 	if e.goal != nil {
@@ -140,9 +210,12 @@ func (g *Gateway) persistGoalVerdictLocked(e *entry, round int, report string, v
 	}{GoalID: goalID, Round: round, Report: report, Verdict: verdict, Accepted: accepted, Error: judgeErr}
 	data, err := json.Marshal(payload)
 	if err != nil {
-		return
+		return fmt.Errorf("encode goal verdict: %w", err)
 	}
-	_ = e.session.Store.Append(e.session.Session.ID, sessions.Record{Type: "goal_verdict", Content: string(data), At: time.Now().UTC()})
+	if err := e.session.Store.Append(e.session.Session.ID, sessions.Record{Type: "goal_verdict", Content: string(data), At: time.Now().UTC()}); err != nil {
+		return fmt.Errorf("persist goal verdict: %w", err)
+	}
+	return nil
 }
 
 func (g *Gateway) publishGoalLocked(e *entry, action string, update GoalUpdate) {
@@ -184,17 +257,24 @@ func (g *Gateway) updateGoalPromptLocked(e *entry) {
 	if e.goal == nil {
 		return
 	}
-	if e.goal.baseSystemPrompt == "" {
+	if !e.goal.basePromptSet {
 		e.goal.baseSystemPrompt = e.session.Agent.SystemPrompt
+		e.goal.basePromptSet = true
 	}
 	e.session.Agent.SystemPrompt = strings.TrimRight(e.goal.baseSystemPrompt, "\n") + "\n\n" + goal.ObjectiveGuidance(e.goal.state)
 }
 
 func (g *Gateway) restoreGoalPromptLocked(e *entry) {
-	if e.goal == nil || e.goal.baseSystemPrompt == "" {
+	if e.goal == nil || !e.goal.basePromptSet {
 		return
 	}
 	e.session.Agent.SystemPrompt = e.goal.baseSystemPrompt
+}
+
+func (g *Gateway) resumeQueueAfterGoalLocked(e *entry) {
+	if e.active == nil && !e.queuePaused {
+		g.scheduleQueueLocked(e)
+	}
 }
 
 func (g *Gateway) pauseGoalLocked(e *entry, reason, notice string) {
@@ -204,6 +284,7 @@ func (g *Gateway) pauseGoalLocked(e *entry, reason, notice string) {
 	e.goal.state.Status = goal.StatusPaused
 	e.goal.state.PausedReason = reason
 	e.goal.state.Notice = notice
+	e.goal.state.CompletedAt = nil
 	e.goal.state.UpdatedAt = time.Now().UTC()
 	if e.goal.judgeCancel != nil {
 		e.goal.judgeCancel()
@@ -212,11 +293,43 @@ func (g *Gateway) pauseGoalLocked(e *entry, reason, notice string) {
 	e.goal.judging = false
 	e.goal.gen++
 	g.restoreGoalPromptLocked(e)
-	g.persistGoalStateLocked(e)
+	if err := g.persistGoalStateLocked(e); err != nil {
+		e.goal.state.Notice = strings.TrimSpace(notice + " Persistence failed: " + err.Error())
+		notice = e.goal.state.Notice
+	}
 	g.publishGoalLocked(e, "paused", GoalUpdate{Error: reason, Notice: notice})
+	g.resumeQueueAfterGoalLocked(e)
+}
+
+func newGoalID() string {
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err == nil {
+		return "goal-" + hex.EncodeToString(random[:])
+	}
+	return fmt.Sprintf("goal-%d-%d", time.Now().UTC().UnixNano(), goalCounter.Add(1))
+}
+
+func (g *Gateway) goalPersistFailureLocked(e *entry, round int, report string, err error) {
+	if e.goal == nil {
+		return
+	}
+	reason := "goal persistence failed: " + err.Error()
+	notice := "Goal paused because goal state could not be persisted. State and last report were preserved."
+	e.goal.state.Status = goal.StatusPaused
+	e.goal.state.PausedReason = reason
+	e.goal.state.Notice = notice
+	e.goal.state.CompletedAt = nil
+	e.goal.state.UpdatedAt = time.Now().UTC()
+	e.goal.gen++
+	g.restoreGoalPromptLocked(e)
+	g.publishGoalLocked(e, "paused", GoalUpdate{Round: round, Report: report, Error: reason, Notice: notice})
+	g.resumeQueueAfterGoalLocked(e)
 }
 
 func (g *Gateway) startGoalTurnLocked(e *entry, input string) error {
+	if e.compacting {
+		return ErrBusy
+	}
 	g.updateGoalPromptLocked(e)
 	_, _, err := g.startTurnLocked(e, input, nil, nil, true)
 	return err
@@ -290,17 +403,23 @@ func (g *Gateway) StartGoal(ctx context.Context, id, objective string) error {
 	if maxRounds < 0 {
 		maxRounds = 0
 	}
-	goalID := fmt.Sprintf("goal-%d", goalCounter.Add(1))
+	goalID := newGoalID()
 	state := goal.New(goalID, objective, judgeModel, maxRounds, now)
-	e.goal = &goalRun{state: state, gen: 1, baseSystemPrompt: e.session.Agent.SystemPrompt}
-	g.persistGoalStateLocked(e)
+	baseJudgeUsage := g.judgeUsageSnapshot(e)
+	e.goal = &goalRun{state: state, gen: 1, baseSystemPrompt: e.session.Agent.SystemPrompt, basePromptSet: true, judgeUsage: baseJudgeUsage}
+	if err := g.persistGoalStateLocked(e); err != nil {
+		e.goal = nil
+		return err
+	}
 	g.publishGoalLocked(e, "started", GoalUpdate{})
 	if err := g.startGoalTurnLocked(e, objective); err != nil {
 		e.goal.state.Status = goal.StatusStopped
 		e.goal.state.PausedReason = err.Error()
 		e.goal.state.UpdatedAt = time.Now().UTC()
 		g.restoreGoalPromptLocked(e)
-		g.persistGoalStateLocked(e)
+		if persistErr := g.persistGoalStateLocked(e); persistErr != nil {
+			err = errors.Join(err, persistErr)
+		}
 		g.publishGoalLocked(e, "paused", GoalUpdate{Error: err.Error(), Notice: "Goal could not start."})
 		return err
 	}
@@ -333,12 +452,12 @@ func (g *Gateway) StopGoal(id string) error {
 	e.goal.state.UpdatedAt = now
 	e.goal.state.CompletedAt = &now
 	g.restoreGoalPromptLocked(e)
-	g.persistGoalStateLocked(e)
+	err = g.persistGoalStateLocked(e)
 	g.publishGoalLocked(e, "stopped", GoalUpdate{Notice: e.goal.state.Notice})
 	if e.active == nil && !e.queuePaused {
 		g.scheduleQueueLocked(e)
 	}
-	return nil
+	return err
 }
 
 // GoalStatus returns the latest goal state for a session, or nil when no goal
@@ -367,7 +486,7 @@ func (g *Gateway) goalTurnFinished(e *entry, t *turn, result agent.Result) bool 
 		return false
 	}
 	if result.Err != nil || e.closing || e.closed || e.permissionsRestartRequired {
-		if !e.closing && !e.closed && !e.permissionsRestartRequired {
+		if result.Err != nil && !e.closing && !e.closed && !e.permissionsRestartRequired {
 			reason := "main agent turn failed: " + result.Err.Error()
 			g.pauseGoalLocked(e, reason, "Goal paused because the main agent turn failed. State and last report were preserved.")
 		} else if e.goal.state.Status == goal.StatusActive {
@@ -376,7 +495,12 @@ func (g *Gateway) goalTurnFinished(e *entry, t *turn, result agent.Result) bool 
 			e.goal.state.UpdatedAt = time.Now().UTC()
 			e.goal.gen++
 			g.restoreGoalPromptLocked(e)
-			g.persistGoalStateLocked(e)
+			if err := g.persistGoalStateLocked(e); err != nil {
+				e.goal.state.Notice = strings.TrimSpace(e.goal.state.Notice + " Persistence failed: " + err.Error())
+			}
+			if !e.closing && !e.closed {
+				g.publishGoalLocked(e, "paused", GoalUpdate{Error: e.goal.state.PausedReason, Notice: e.goal.state.Notice})
+			}
 		}
 		return true
 	}
@@ -393,31 +517,32 @@ func (g *Gateway) goalTurnFinished(e *entry, t *turn, result agent.Result) bool 
 	e.goal.judgeCancel = cancel
 	e.goal.judging = true
 	round := e.goal.state.Rounds
-	g.persistGoalStateLocked(e)
+	if err := g.persistGoalStateLocked(e); err != nil {
+		cancel()
+		e.goal.judgeCancel = nil
+		e.goal.judging = false
+		g.pauseGoalLocked(e, "goal persistence failed: "+err.Error(), "Goal paused because judging state could not be persisted.")
+		return true
+	}
 	g.publishGoalLocked(e, "judging", GoalUpdate{Round: round, Report: report})
 
 	provider := e.session.Agent.JudgeProvider
 	if provider == nil {
 		provider = e.session.Agent.Provider
 	}
-	var before usage.Totals
-	if e.session.Usage != nil {
-		before = e.session.Usage.Snapshot(time.Now()).Session
-	}
 	params := judgeParams{
-		id:          e.goal.state.ID,
-		gen:         gen,
-		round:       round,
-		objective:   e.goal.state.Effective,
-		report:      report,
-		model:       e.goal.state.JudgeModel,
-		effort:      e.session.Agent.JudgeEffort,
-		maxOutput:   e.session.Agent.JudgeMaxOutputTokens,
-		maxRounds:   e.goal.state.MaxRounds,
-		retryBase:   e.session.Agent.RetryBase,
-		timeout:     e.session.Agent.JudgeTimeout,
-		provider:    provider,
-		usageBefore: before,
+		id:        e.goal.state.ID,
+		gen:       gen,
+		round:     round,
+		objective: e.goal.state.Effective,
+		report:    report,
+		model:     e.goal.state.JudgeModel,
+		effort:    e.session.Agent.JudgeEffort,
+		maxOutput: e.session.Agent.JudgeMaxOutputTokens,
+		maxRounds: e.goal.state.MaxRounds,
+		retryBase: e.session.Agent.RetryBase,
+		timeout:   e.session.Agent.JudgeTimeout,
+		provider:  provider,
 	}
 	go g.runJudge(e, judgeCtx, params)
 	return true
@@ -433,21 +558,39 @@ func (g *Gateway) runJudge(e *entry, ctx context.Context, params judgeParams) {
 		Timeout:   params.timeout,
 	}, params.objective, params.report)
 
-	var after usage.Totals
-	if e.session.Usage != nil {
-		after = e.session.Usage.Snapshot(time.Now()).Session
-	}
-	deltaCalls := after.JudgeCalls - params.usageBefore.JudgeCalls
-	deltaTokens := after.JudgeTokens - params.usageBefore.JudgeTokens
-	deltaCost := after.JudgeCostUSD - params.usageBefore.JudgeCostUSD
-	deltaInput := after.JudgeInputTokens - params.usageBefore.JudgeInputTokens
-	deltaOutput := after.JudgeOutputTokens - params.usageBefore.JudgeOutputTokens
-	deltaCached := after.JudgeCachedTokens - params.usageBefore.JudgeCachedTokens
-	costKnown := deltaCalls > 0 && after.JudgeCostUnknownCalls == params.usageBefore.JudgeCostUnknownCalls
+	afterUsage := g.judgeUsageSnapshot(e)
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.goal == nil || e.goal.state.ID != params.id || e.goal.gen != params.gen || e.goal.state.Status != goal.StatusJudging {
+	if e.closing || e.closed || e.goal == nil || e.goal.state.ID != params.id {
+		return
+	}
+	usageDelta, hasUsage := afterUsage.delta(e.goal.judgeUsage)
+	if hasUsage {
+		e.goal.judgeUsage = afterUsage
+	}
+	deltaCalls := usageDelta.calls
+	deltaTokens := usageDelta.tokens
+	deltaCost := usageDelta.cost
+	deltaInput := usageDelta.input
+	deltaOutput := usageDelta.output
+	deltaCached := usageDelta.cached
+	costKnown := hasUsage && usageDelta.unknownCalls == 0
+
+	if e.goal.gen != params.gen || e.goal.state.Status != goal.StatusJudging {
+		// The verdict is stale (for example steering or stopping changed the
+		// lifecycle while the judge was running). Never apply it, but account for
+		// any judging usage already recorded for the same goal.
+		if hasUsage && deltaCalls > 0 {
+			e.applyJudgeUsageLocked(deltaCalls, deltaTokens, deltaCost, costKnown)
+			if err := g.persistGoalStateLocked(e); err != nil {
+				if e.goal.state.Terminal() {
+					e.goal.state.Notice = strings.TrimSpace(e.goal.state.Notice + " Persistence failed: " + err.Error())
+				} else {
+					g.goalPersistFailureLocked(e, params.round, params.report, err)
+				}
+			}
+		}
 		return
 	}
 	e.goal.judging = false
@@ -468,7 +611,9 @@ func (g *Gateway) runJudge(e *entry, ctx context.Context, params judgeParams) {
 	if judgeErr != nil {
 		record.Error = judgeErr.Error()
 		e.goal.state.Judging = append(e.goal.state.Judging, record)
-		e.applyJudgeUsageLocked(deltaCalls, deltaTokens, deltaCost, costKnown)
+		if deltaCalls > 0 {
+			e.applyJudgeUsageLocked(deltaCalls, deltaTokens, deltaCost, costKnown)
+		}
 		reason := "judge failed: " + judgeErr.Error()
 		notice := "Goal paused: a valid judge verdict could not be obtained. State and last report were preserved; use /goal stop to leave goal mode or start a new goal to continue."
 		e.goal.state.LastFeedback = ""
@@ -478,9 +623,13 @@ func (g *Gateway) runJudge(e *entry, ctx context.Context, params judgeParams) {
 		e.goal.state.Notice = notice
 		e.goal.gen++
 		g.restoreGoalPromptLocked(e)
-		g.persistGoalStateLocked(e)
-		g.persistGoalVerdictLocked(e, params.round, params.report, nil, false, record.Error)
-		g.publishGoalLocked(e, "paused", GoalUpdate{Round: params.round, Report: params.report, Error: reason, Notice: notice})
+		persistErr := errors.Join(g.persistGoalStateLocked(e), g.persistGoalVerdictLocked(e, params.round, params.report, nil, false, record.Error))
+		if persistErr != nil {
+			e.goal.state.PausedReason = reason + "; persistence failed: " + persistErr.Error()
+			e.goal.state.Notice = strings.TrimSpace(notice + " Persistence failed: " + persistErr.Error())
+		}
+		g.publishGoalLocked(e, "paused", GoalUpdate{Round: params.round, Report: params.report, Error: reason, Notice: e.goal.state.Notice})
+		g.resumeQueueAfterGoalLocked(e)
 		return
 	}
 
@@ -489,9 +638,14 @@ func (g *Gateway) runJudge(e *entry, ctx context.Context, params judgeParams) {
 	record.Accepted = v.Completed
 	e.goal.state.Judging = append(e.goal.state.Judging, record)
 	e.goal.state.LastFeedback = v.Feedback
-	e.applyJudgeUsageLocked(deltaCalls, deltaTokens, deltaCost, costKnown)
+	if deltaCalls > 0 {
+		e.applyJudgeUsageLocked(deltaCalls, deltaTokens, deltaCost, costKnown)
+	}
 	e.goal.state.UpdatedAt = now
-	g.persistGoalVerdictLocked(e, params.round, params.report, &v, v.Completed, "")
+	if err := g.persistGoalVerdictLocked(e, params.round, params.report, &v, v.Completed, ""); err != nil {
+		g.goalPersistFailureLocked(e, params.round, params.report, err)
+		return
+	}
 
 	if v.Completed {
 		e.goal.state.Status = goal.StatusCompleted
@@ -500,7 +654,10 @@ func (g *Gateway) runJudge(e *entry, ctx context.Context, params judgeParams) {
 		e.goal.state.Notice = "Goal completed."
 		e.goal.gen++
 		g.restoreGoalPromptLocked(e)
-		g.persistGoalStateLocked(e)
+		if err := g.persistGoalStateLocked(e); err != nil {
+			g.goalPersistFailureLocked(e, params.round, params.report, err)
+			return
+		}
 		g.publishGoalLocked(e, "completed", GoalUpdate{Round: params.round, Report: params.report, Verdict: &v, Notice: e.goal.state.Notice})
 		if e.active == nil && !e.queuePaused {
 			g.scheduleQueueLocked(e)
@@ -515,7 +672,10 @@ func (g *Gateway) runJudge(e *entry, ctx context.Context, params judgeParams) {
 		e.goal.state.Notice = fmt.Sprintf("Goal marked incomplete: maximum judging rounds (%d) reached. Start a new goal to continue.", params.maxRounds)
 		e.goal.gen++
 		g.restoreGoalPromptLocked(e)
-		g.persistGoalStateLocked(e)
+		if err := g.persistGoalStateLocked(e); err != nil {
+			g.goalPersistFailureLocked(e, params.round, params.report, err)
+			return
+		}
 		g.publishGoalLocked(e, "incomplete", GoalUpdate{Round: params.round, Report: params.report, Verdict: &v, Notice: e.goal.state.Notice})
 		if e.active == nil && !e.queuePaused {
 			g.scheduleQueueLocked(e)
@@ -525,7 +685,10 @@ func (g *Gateway) runJudge(e *entry, ctx context.Context, params judgeParams) {
 
 	e.goal.state.Status = goal.StatusActive
 	e.goal.state.Notice = "Judge rejected the final report; continuing."
-	g.persistGoalStateLocked(e)
+	if err := g.persistGoalStateLocked(e); err != nil {
+		g.goalPersistFailureLocked(e, params.round, params.report, err)
+		return
+	}
 	g.publishGoalLocked(e, "rejected", GoalUpdate{Round: params.round, Report: params.report, Verdict: &v, Notice: e.goal.state.Notice})
 	if err := g.startGoalContinuationLocked(e, params.round, v.Feedback); err != nil {
 		reason := "could not continue goal: " + err.Error()
@@ -535,8 +698,12 @@ func (g *Gateway) runJudge(e *entry, ctx context.Context, params judgeParams) {
 		e.goal.state.UpdatedAt = time.Now().UTC()
 		e.goal.gen++
 		g.restoreGoalPromptLocked(e)
-		g.persistGoalStateLocked(e)
+		if persistErr := g.persistGoalStateLocked(e); persistErr != nil {
+			e.goal.state.PausedReason = reason + "; persistence failed: " + persistErr.Error()
+			e.goal.state.Notice = strings.TrimSpace(e.goal.state.Notice + " Persistence failed: " + persistErr.Error())
+		}
 		g.publishGoalLocked(e, "paused", GoalUpdate{Error: reason, Notice: e.goal.state.Notice})
+		g.resumeQueueAfterGoalLocked(e)
 	}
 }
 
@@ -562,10 +729,41 @@ func (g *Gateway) steerGoalLocked(e *entry, text string) error {
 		return nil
 	}
 	now := time.Now().UTC()
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return errors.New("steering guidance must not be empty")
+	}
+	if e.compacting {
+		return ErrBusy
+	}
+	if len(e.steering) >= cap(e.steering) {
+		return errors.New("session steering queue is full")
+	}
 	switch e.goal.state.Status {
 	case goal.StatusActive:
+		if e.active == nil {
+			return ErrBusy
+		}
+		prevAmendments := append([]goal.Amendment(nil), e.goal.state.Amendments...)
+		prevEffective := e.goal.state.Effective
 		e.goal.state.Amend(text, now)
-		g.persistGoalStateLocked(e)
+		g.updateGoalPromptLocked(e)
+		if err := g.persistGoalStateLocked(e); err != nil {
+			e.goal.state.Amendments = prevAmendments
+			e.goal.state.Effective = prevEffective
+			g.updateGoalPromptLocked(e)
+			return err
+		}
+		select {
+		case e.steering <- text:
+		default:
+			// Capacity was checked under the same lock and only this thread
+			// sends, so this is defensive; roll back the in-memory amendment.
+			e.goal.state.Amendments = prevAmendments
+			e.goal.state.Effective = prevEffective
+			g.updateGoalPromptLocked(e)
+			return errors.New("session steering queue is full")
+		}
 		g.publishGoalLocked(e, "amended", GoalUpdate{})
 		return nil
 	case goal.StatusJudging:
@@ -581,11 +779,16 @@ func (g *Gateway) steerGoalLocked(e *entry, text string) error {
 		e.goal.state.Status = goal.StatusActive
 		e.goal.state.Notice = ""
 		e.goal.state.UpdatedAt = now
-		g.persistGoalStateLocked(e)
+		g.updateGoalPromptLocked(e)
+		if err := g.persistGoalStateLocked(e); err != nil {
+			g.pauseGoalLocked(e, "goal persistence failed: "+err.Error(), "Goal paused because the steering amendment could not be persisted.")
+			return err
+		}
 		g.publishGoalLocked(e, "amended", GoalUpdate{})
 		select {
 		case e.steering <- text:
 		default:
+			g.pauseGoalLocked(e, "session steering queue is full", "Goal paused because steering guidance could not be queued.")
 			return errors.New("session steering queue is full")
 		}
 		if err := g.startGoalTurnLocked(e, ""); err != nil {

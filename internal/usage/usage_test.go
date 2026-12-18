@@ -2,6 +2,8 @@ package usage
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -86,6 +88,199 @@ func TestProviderUsesReportedUsageWithoutDoubleCounting(t *testing.T) {
 	wantCost := 60.0/1e6 + 40.0*0.5/1e6 + 50.0*2/1e6
 	if !session.CostKnown || session.CostUSD != wantCost {
 		t.Fatalf("cost = %v known=%v, want %v", session.CostUSD, session.CostKnown, wantCost)
+	}
+}
+
+type failingUsageProvider struct {
+	usage *agent.Usage
+	err   error
+}
+
+func (p *failingUsageProvider) Stream(context.Context, agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	out := make(chan agent.StreamEvent, 1)
+	if p.usage != nil {
+		out <- agent.StreamEvent{Usage: p.usage}
+	}
+	close(out)
+	errs := make(chan error, 1)
+	errs <- p.err
+	close(errs)
+	return out, errs
+}
+
+type cancellingUsageProvider struct {
+	started chan struct{}
+}
+
+func (p *cancellingUsageProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	out := make(chan agent.StreamEvent, 1)
+	errs := make(chan error, 1)
+	go func() {
+		defer close(out)
+		defer close(errs)
+		out <- agent.StreamEvent{Usage: &agent.Usage{InputTokens: 42, OutputTokens: 7}}
+		close(p.started)
+		<-ctx.Done()
+		errs <- ctx.Err()
+	}()
+	return out, errs
+}
+
+func TestProviderSurfacesUsagePersistenceFailure(t *testing.T) {
+	tracker, err := NewTracker(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.SetSession("s")
+	blocker := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tracker.store = NewStore(filepath.Join(blocker, "events.jsonl"))
+	inner := &reportProvider{steps: [][]agent.StreamEvent{{{Usage: &agent.Usage{InputTokens: 80, OutputTokens: 20}}, {Finish: true}}}}
+	stream, errs := (&Provider{Inner: inner, Tracker: tracker, Category: "goal-judge"}).Stream(context.Background(), request())
+	for stream != nil {
+		if _, ok := <-stream; !ok {
+			stream = nil
+		}
+	}
+	var gotErr error
+	for err := range errs {
+		gotErr = err
+	}
+	if gotErr == nil {
+		t.Fatal("usage persistence failure was not surfaced")
+	}
+	if got := tracker.Snapshot(time.Now()).Session; got.JudgeCalls != 1 || got.JudgeTokens != 100 {
+		t.Fatalf("in-memory usage lost after persistence failure: %+v", got)
+	}
+}
+
+func TestProviderFlushesAvailableUsageOnErrorWithoutDoubleCounting(t *testing.T) {
+	tracker, err := NewTracker(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.SetSession("s")
+	inner := &failingUsageProvider{
+		usage: &agent.Usage{InputTokens: 80, OutputTokens: 20},
+		err:   context.DeadlineExceeded,
+	}
+	provider := &Provider{Inner: inner, Tracker: tracker, Counter: tokens.New(), Category: "goal-judge"}
+	stream, errs := provider.Stream(context.Background(), request())
+	var sawErr error
+	for stream != nil || errs != nil {
+		select {
+		case _, ok := <-stream:
+			if !ok {
+				stream = nil
+			}
+		case err, ok := <-errs:
+			if !ok {
+				errs = nil
+				continue
+			}
+			sawErr = err
+		}
+	}
+	if sawErr == nil {
+		t.Fatal("expected provider error")
+	}
+	session := tracker.Snapshot(time.Now()).Session
+	if session.Calls != 1 || session.ReportedCalls != 1 || session.EstimatedCalls != 0 {
+		t.Fatalf("reported failed call totals = %+v", session)
+	}
+	if session.JudgeCalls != 1 || session.JudgeTokens != 100 || session.TotalTokens != 100 {
+		t.Fatalf("judge failed call totals = %+v", session)
+	}
+}
+
+func TestProviderJoinsPersistenceFailureWithCancellation(t *testing.T) {
+	tracker, err := NewTracker(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.SetSession("s")
+	blocker := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tracker.store = NewStore(filepath.Join(blocker, "events.jsonl"))
+	inner := &cancellingUsageProvider{started: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	stream, errs := (&Provider{Inner: inner, Tracker: tracker, Category: "goal-judge"}).Stream(ctx, request())
+	<-inner.started
+	if _, ok := <-stream; !ok {
+		t.Fatal("usage event was not forwarded")
+	}
+	cancel()
+	var gotErr error
+	for err := range errs {
+		gotErr = err
+	}
+	if !errors.Is(gotErr, context.Canceled) || gotErr == nil {
+		t.Fatalf("joined error = %v, want cancellation and persistence failure", gotErr)
+	}
+}
+
+func TestProviderFlushesAvailableUsageOnCancellationAndDoesNotFabricate(t *testing.T) {
+	tracker, err := NewTracker(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.SetSession("s")
+	provider := &Provider{Inner: &cancellingUsageProvider{started: make(chan struct{})}, Tracker: tracker, Counter: tokens.New(), Category: "goal-judge"}
+	ctx, cancel := context.WithCancel(context.Background())
+	stream, errs := provider.Stream(ctx, request())
+	select {
+	case event := <-stream:
+		if event.Usage == nil || event.Usage.InputTokens != 42 || event.Usage.OutputTokens != 7 {
+			t.Fatalf("usage event = %+v", event)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("usage event was not forwarded")
+	}
+	cancel()
+	for stream != nil || errs != nil {
+		select {
+		case _, ok := <-stream:
+			if !ok {
+				stream = nil
+			}
+		case _, ok := <-errs:
+			if !ok {
+				errs = nil
+			}
+		}
+	}
+	session := tracker.Snapshot(time.Now()).Session
+	if session.JudgeCalls != 1 || session.JudgeTokens != 49 || session.ReportedCalls != 1 || session.EstimatedCalls != 0 {
+		t.Fatalf("cancelled usage totals = %+v", session)
+	}
+
+	// Error/cancellation without provider usage must not invent a call.
+	tracker2, err := NewTracker(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker2.SetSession("s")
+	inner := &failingUsageProvider{err: context.Canceled}
+	provider2 := &Provider{Inner: inner, Tracker: tracker2, Counter: tokens.New(), Category: "goal-judge"}
+	stream2, errs2 := provider2.Stream(context.Background(), request())
+	for stream2 != nil || errs2 != nil {
+		select {
+		case _, ok := <-stream2:
+			if !ok {
+				stream2 = nil
+			}
+		case _, ok := <-errs2:
+			if !ok {
+				errs2 = nil
+			}
+		}
+	}
+	if got := tracker2.Snapshot(time.Now()).Session; got.Calls != 0 || got.JudgeCalls != 0 || got.TotalTokens != 0 {
+		t.Fatalf("failure without usage fabricated accounting: %+v", got)
 	}
 }
 

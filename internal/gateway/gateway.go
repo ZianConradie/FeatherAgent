@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -209,7 +210,14 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 	}
 	e := &entry{session: wrapped, steering: make(chan string, 32), queue: newPendingMessageQueue(), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...), pending: make(map[string]*pendingInteraction), interactionHistory: make(map[string]Interaction), subagentCancels: make(map[string]context.CancelFunc), providerHealth: make(map[string]ProviderHealth)}
 	e.redact = redactorForRuntimeConfig(meta.WorkingDir)
-	if restored, ok := loadGoalState(g.store, meta.ID); ok {
+	restored, hasRestoredGoal, loadGoalErr := loadGoalState(g.store, meta.ID)
+	if loadGoalErr != nil {
+		if runtime.Close != nil {
+			_ = runtime.Close()
+		}
+		return nil, loadGoalErr
+	}
+	if hasRestoredGoal {
 		e.goal = &goalRun{state: restored}
 		if restored.Status == goal.StatusActive || restored.Status == goal.StatusJudging {
 			now := time.Now().UTC()
@@ -218,7 +226,12 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 			e.goal.state.Notice = "Goal paused after gateway restart. State and last report were preserved; use /goal stop to leave goal mode or start a new goal to continue."
 			e.goal.state.UpdatedAt = now
 			e.goal.gen = 1
-			g.persistGoalStateLocked(e)
+			if err := g.persistGoalStateLocked(e); err != nil {
+				if runtime.Close != nil {
+					_ = runtime.Close()
+				}
+				return nil, err
+			}
 		}
 	}
 	g.sessions[meta.ID] = e
@@ -349,6 +362,7 @@ func (g *Gateway) finishTurn(e *entry, t *turn, result agent.Result) {
 	}
 	if g.goalTurnFinished(e, t, result) {
 		e.active = nil
+		g.resumeQueueAfterGoalLocked(e)
 		return
 	}
 	if result.Err != nil || e.closing || e.closed || e.permissionsRestartRequired {
@@ -405,17 +419,22 @@ func (g *Gateway) Steer(id, text string) error {
 	e.mu.Lock()
 	g.mu.Unlock()
 	defer e.mu.Unlock()
+	if e.closing || e.closed {
+		return ErrClosed
+	}
 	if e.active == nil {
 		if e.goal != nil && e.goal.state.Status == goal.StatusJudging {
 			return g.steerGoalLocked(e, text)
 		}
 		return ErrBusy
 	}
+	if e.goal != nil && e.goal.state.Status == goal.StatusActive {
+		// Goal steering must validate and persist the amendment before any
+		// guidance is queued, and the queue must have room before mutation.
+		return g.steerGoalLocked(e, text)
+	}
 	select {
 	case e.steering <- text:
-		if e.goal != nil && e.goal.state.Status == goal.StatusActive {
-			return g.steerGoalLocked(e, text)
-		}
 		return nil
 	default:
 		return errors.New("session steering queue is full")
@@ -559,7 +578,9 @@ func (g *Gateway) Cancel(id string) error {
 		e.goal.state.UpdatedAt = now
 		e.goal.state.CompletedAt = &now
 		g.restoreGoalPromptLocked(e)
-		g.persistGoalStateLocked(e)
+		if err := g.persistGoalStateLocked(e); err != nil {
+			e.goal.state.Notice = strings.TrimSpace(e.goal.state.Notice + " Persistence failed: " + err.Error())
+		}
 		g.publishGoalLocked(e, "stopped", GoalUpdate{Notice: e.goal.state.Notice})
 	}
 	if t != nil {

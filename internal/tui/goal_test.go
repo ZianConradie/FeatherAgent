@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -32,10 +33,10 @@ func FuzzStateToClientView(f *testing.F) {
 			t.Fatal("active goal should not be terminal")
 		}
 
-		// Test amendment
+		// Test amendment preserves the original objective and records the amendment.
 		goalState.Amend("new objective", now)
-		if goalState.Effective != "new objective" {
-			t.Fatalf("amendment did not update effective: %q", goalState.Effective)
+		if !strings.Contains(goalState.Effective, objective) || !strings.Contains(goalState.Effective, "new objective") {
+			t.Fatalf("amendment did not preserve original and update effective: %q", goalState.Effective)
 		}
 		if len(goalState.Amendments) != 1 {
 			t.Fatalf("unexpected amendment count: %d", len(goalState.Amendments))

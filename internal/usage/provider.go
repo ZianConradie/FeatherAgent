@@ -76,6 +76,7 @@ func (p *Provider) Stream(ctx context.Context, req agent.Request) (<-chan agent.
 		var text strings.Builder
 		var calls []agent.ToolCall
 		var reported *agent.Usage
+		var recordErr error
 		recorded := false
 		record := func(usage agent.Usage) {
 			if recorded {
@@ -95,7 +96,7 @@ func (p *Provider) Stream(ctx context.Context, req agent.Request) (<-chan agent.
 			if p.Tracker == nil {
 				return
 			}
-			_ = p.Tracker.RecordCall(Call{
+			recordErr = p.Tracker.RecordCall(Call{
 				SessionID:           p.Tracker.Session(),
 				AgentID:             p.AgentID,
 				Model:               req.Model,
@@ -117,9 +118,51 @@ func (p *Provider) Stream(ctx context.Context, req agent.Request) (<-chan agent.
 				OverheadTokens:      breakdown.Overhead,
 			})
 		}
+		// Flush usage reported by the provider even when cancellation or an error
+		// ends the stream before Finish.
+		defer func() {
+			if reported != nil && !recorded {
+				record(*reported)
+			}
+			if recordErr != nil {
+				errs <- recordErr
+			}
+		}()
+		flushReported := func() {
+			if reported != nil && !recorded {
+				record(*reported)
+			}
+		}
+		captureUsage := func(event agent.StreamEvent) {
+			if event.Usage != nil {
+				usage := *event.Usage
+				usage.Reported = true
+				reported = &usage
+			}
+		}
+		drainAvailable := func() {
+			for stream != nil {
+				select {
+				case event, ok := <-stream:
+					if !ok {
+						stream = nil
+						return
+					}
+					captureUsage(event)
+				default:
+					return
+				}
+			}
+		}
 		for stream != nil || innerErrs != nil {
 			select {
 			case <-ctx.Done():
+				drainAvailable()
+				flushReported()
+				if recordErr != nil {
+					errs <- errors.Join(ctx.Err(), recordErr)
+					recordErr = nil
+				}
 				return
 			case event, ok := <-stream:
 				if !ok {
@@ -139,10 +182,7 @@ func (p *Provider) Stream(ctx context.Context, req agent.Request) (<-chan agent.
 					calls = append(calls, *event.ToolCall)
 				}
 				if event.Finish && reported == nil {
-					estimated := agent.Usage{
-						InputTokens:  breakdown.Total,
-						OutputTokens: counter.CountOutput(text.String(), calls),
-					}
+					estimated := agent.Usage{InputTokens: breakdown.Total, OutputTokens: counter.CountOutput(text.String(), calls)}
 					event.Usage = &estimated
 					reported = &estimated
 				}
@@ -160,8 +200,11 @@ func (p *Provider) Stream(ctx context.Context, req agent.Request) (<-chan agent.
 					continue
 				}
 				if err != nil {
-					if reported != nil && !recorded {
-						record(*reported)
+					drainAvailable()
+					flushReported()
+					if recordErr != nil {
+						err = errors.Join(err, recordErr)
+						recordErr = nil
 					}
 					errs <- err
 					return

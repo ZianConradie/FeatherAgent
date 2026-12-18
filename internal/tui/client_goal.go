@@ -147,6 +147,20 @@ func (m *Model) appendGoalRecord(goalID string, round int, report string, verdic
 		}
 	}
 	if report != "" && reportIndex < 0 {
+		// Live streaming or persisted assistant records may already contain the
+		// final report as an untagged assistant block. Reuse it in place so the
+		// snapshot or goal verdict never renders a duplicate report after it.
+		for i := len(p.Blocks) - 1; i >= 0; i-- {
+			block := &p.Blocks[i]
+			if block.GoalKey == "" && block.Kind == "message" && block.Role == "assistant" && block.Content == report {
+				block.GoalKey = key
+				reportIndex = i
+				p.renderCache = nil
+				break
+			}
+		}
+	}
+	if report != "" && reportIndex < 0 {
 		p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: "assistant", Content: report, GoalKey: key})
 		p.renderCache = nil
 	}

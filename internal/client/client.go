@@ -307,10 +307,27 @@ func (a *GatewayAdapter) GoalStatus(c context.Context, id string) (*Goal, error)
 	if err != nil || view == nil {
 		return nil, err
 	}
-	copy := *view
-	copy.Amendments = append([]goal.Amendment(nil), view.Amendments...)
-	copy.Judging = append([]goal.JudgeRecord(nil), view.Judging...)
-	return &copy, nil
+	return cloneGoal(view), nil
+}
+
+func cloneGoal(view *gateway.GoalView) *gateway.GoalView {
+	if view == nil {
+		return nil
+	}
+	out := *view
+	out.Amendments = append([]goal.Amendment(nil), view.Amendments...)
+	out.Judging = append([]goal.JudgeRecord(nil), view.Judging...)
+	for i := range out.Judging {
+		if view.Judging[i].Verdict != nil {
+			v := *view.Judging[i].Verdict
+			out.Judging[i].Verdict = &v
+		}
+	}
+	if view.CompletedAt != nil {
+		completed := *view.CompletedAt
+		out.CompletedAt = &completed
+	}
+	return &out
 }
 func (a *GatewayAdapter) StopGoal(c context.Context, id string) error {
 	if err := c.Err(); err != nil {
@@ -395,8 +412,18 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 				if !ok {
 					return
 				}
+				goalUpdate := x.Goal
+				if goalUpdate != nil {
+					cloned := *goalUpdate
+					cloned.Goal = *cloneGoal(&goalUpdate.Goal)
+					if goalUpdate.Verdict != nil {
+						v := *goalUpdate.Verdict
+						cloned.Verdict = &v
+					}
+					goalUpdate = &cloned
+				}
 				select {
-				case out <- Event{SessionID: x.SessionID, TurnID: x.TurnID, Sequence: x.Sequence, Event: x.Event, Queue: x.Queue, SideQuestion: x.SideQuestion, Goal: x.Goal}:
+				case out <- Event{SessionID: x.SessionID, TurnID: x.TurnID, Sequence: x.Sequence, Event: x.Event, Queue: x.Queue, SideQuestion: x.SideQuestion, Goal: goalUpdate}:
 				case <-done:
 					return
 				}
@@ -407,12 +434,7 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 }
 func copySnapshot(s gateway.Snapshot) Snapshot {
 	o := Snapshot{ActiveTurnID: s.ActiveTurnID, ExecutionState: s.ExecutionState, MCP: append([]mcp.Status(nil), s.MCP...), Session: meta(s.Session), Sequence: s.Sequence, ContextUsage: s.ContextUsage, Subagents: append([]Subagent(nil), s.Subagents...), Queue: QueueState{Paused: s.Queue.Paused, Messages: append([]QueuedMessage(nil), s.Queue.Messages...)}, SideQuestions: append([]SideQuestion(nil), s.SideQuestions...), Todo: s.Todo}
-	if s.Goal != nil {
-		g := *s.Goal
-		g.Amendments = append([]goal.Amendment(nil), s.Goal.Amendments...)
-		g.Judging = append([]goal.JudgeRecord(nil), s.Goal.Judging...)
-		o.Goal = &g
-	}
+	o.Goal = cloneGoal(s.Goal)
 	if s.Configuration != nil {
 		cfg := *s.Configuration
 		cfg.Providers = cloneProviderMap(cfg.Providers)

@@ -356,6 +356,7 @@ func (r ClientRedactor) Text(s string) string                 { return redactTex
 func (r ClientRedactor) Arguments(raw json.RawMessage) string { return string(redactJSON(raw, r.r)) }
 
 func redactGoalView(g GoalView, r redactor) GoalView {
+	g.CompletedAt = cloneTimePointer(g.CompletedAt)
 	g.Objective = redactText(g.Objective, r)
 	g.EffectiveObjective = redactText(g.EffectiveObjective, r)
 	g.LastReport = redactText(g.LastReport, r)

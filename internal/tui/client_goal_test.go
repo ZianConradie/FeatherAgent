@@ -312,3 +312,33 @@ func TestAttachRestoresPersistedGoalStateAndChronologicalHistory(t *testing.T) {
 		t.Fatalf("attached chronological blocks = %#v", blocks)
 	}
 }
+
+func TestGoalStreamedReportIsReusedForSnapshotAndVerdict(t *testing.T) {
+	m := New(nil)
+	p := m.panes.Panes[ChatPaneID]
+	p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: "assistant", Content: "streamed final report"})
+	m.applyGoalUpdate(client.GoalUpdate{
+		Action:  "completed",
+		Goal:    client.Goal{ID: "g1", Status: "completed", Rounds: 1, LastReport: "streamed final report"},
+		Round:   1,
+		Report:  "streamed final report",
+		Verdict: &goal.Verdict{Completed: true, Feedback: "Accepted"},
+	})
+	m.applyGoal(&client.Goal{ID: "g1", Status: "completed", Rounds: 1, LastReport: "streamed final report", Judging: []goal.JudgeRecord{{Round: 1, Report: "streamed final report", Verdict: &goal.Verdict{Completed: true, Feedback: "Accepted"}}}})
+	if len(p.Blocks) != 2 || p.Blocks[0].Content != "streamed final report" || p.Blocks[0].GoalKey == "" || p.Blocks[1].Kind != "goal_verdict" {
+		t.Fatalf("streamed report was duplicated or misordered: %#v", p.Blocks)
+	}
+}
+
+func TestPersistedAssistantReportAndGoalVerdictRenderOnceInOrder(t *testing.T) {
+	m := New(nil)
+	m.restoreClientHistoryRecords(m.panes.Panes[ChatPaneID], []client.HistoryRecord{
+		{Type: "user_message", Content: "do the work"},
+		{Type: "assistant", Content: "persisted final report"},
+		{Type: "goal_verdict", Content: `{"goal_id":"g1","round":1,"report":"persisted final report","verdict":{"completed":true,"feedback":"Accepted"},"accepted":true}`},
+	})
+	blocks := m.panes.Panes[ChatPaneID].Blocks
+	if len(blocks) != 3 || blocks[0].Role != "user" || blocks[1].Content != "persisted final report" || blocks[1].GoalKey == "" || blocks[2].Kind != "goal_verdict" {
+		t.Fatalf("persisted goal chronology = %#v", blocks)
+	}
+}

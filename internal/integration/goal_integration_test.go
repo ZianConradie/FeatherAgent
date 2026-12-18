@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,24 +21,35 @@ import (
 // goalScriptedProvider is a scripted provider that returns judge verdicts
 // based on the turn number and configured responses.
 type goalScriptedProvider struct {
+	mu        sync.Mutex
 	responses []scripted.Round
 	callCount int
 }
 
 var _ agent.Provider = (*goalScriptedProvider)(nil)
 
-func (p *goalScriptedProvider) Stream(ctx context.Context, req agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+func (p *goalScriptedProvider) Calls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.callCount
+}
+
+func (p *goalScriptedProvider) nextRound() scripted.Round {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.callCount++
+	respIdx := (p.callCount - 1) % len(p.responses)
+	return p.responses[respIdx]
+}
+
+func (p *goalScriptedProvider) Stream(ctx context.Context, req agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	round := p.nextRound()
 	out := make(chan agent.StreamEvent, 8)
 	errs := make(chan error, 1)
 
 	go func() {
 		defer close(out)
 		defer close(errs)
-
-		// Determine which response to use based on call count.
-		respIdx := (p.callCount - 1) % len(p.responses)
-		round := p.responses[respIdx]
 
 		// Stream chunks.
 		for _, chunk := range round.Chunks {
@@ -143,8 +156,8 @@ done:
 	if status.Status != "completed" {
 		t.Errorf("expected status 'completed', got %q", status.Status)
 	}
-	if judgeProvider.callCount < 1 {
-		t.Errorf("expected at least 1 judge call, got %d", judgeProvider.callCount)
+	if judgeProvider.Calls() < 1 {
+		t.Errorf("expected at least 1 judge call, got %d", judgeProvider.Calls())
 	}
 }
 
@@ -194,21 +207,21 @@ func TestGoalMultipleRejectionsThenAcceptance(t *testing.T) {
 				}
 			}
 		case <-deadline:
-			t.Fatalf("goal did not complete in time (rejectedCount=%d, judgeCalls=%d)", rejectedCount, judgeProvider.callCount)
+			t.Fatalf("goal did not complete in time (rejectedCount=%d, judgeCalls=%d)", rejectedCount, judgeProvider.Calls())
 		}
 	}
 done:
 
 	if !completed {
-		t.Fatalf("goal was not marked completed (judgeCalls=%d)", judgeProvider.callCount)
+		t.Fatalf("goal was not marked completed (judgeCalls=%d)", judgeProvider.Calls())
 	}
 	if rejectedCount != 2 {
 		t.Errorf("expected 2 rejections, got %d", rejectedCount)
 	}
 
 	// Verify the provider was called the expected number of times.
-	if judgeProvider.callCount != 3 {
-		t.Errorf("expected 3 judge calls, got %d", judgeProvider.callCount)
+	if judgeProvider.Calls() != 3 {
+		t.Errorf("expected 3 judge calls, got %d", judgeProvider.Calls())
 	}
 
 	// Verify rounds.
@@ -394,46 +407,26 @@ func TestGoalCancellationDuringExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Use a provider that holds until released.
+	// Use a deterministic barrier provider that is cancellation-safe.
 	release := make(chan struct{})
-	started := make(chan struct{})
-	provider := scripted.New(func(call scripted.Call) scripted.Round {
-		select {
-		case started <- struct{}{}:
-		default:
-		}
-		select {
-		case <-release:
-			return scripted.Round{
-				Chunks: []string{"objective completed"},
-				Delay:  10 * time.Millisecond,
-			}
-		default:
-			return scripted.Round{WaitForCancel: true}
-		}
-	})
-	s.Agent.Provider = provider
-	s.Agent.JudgeProvider = provider
+	defer close(release)
+	mainProvider := newGatedProvider(gatedRound{text: "objective completed", gate: release})
+	judgeProvider := newGatedProvider(gatedRound{text: `{"completed":true,"feedback":"Done"}`})
+	s.Agent.Provider = mainProvider
+	s.Agent.JudgeProvider = judgeProvider
 	s.Agent.JudgeModel = "judge-model"
 
-	// Start a goal.
-	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
-		t.Fatal(err)
-	}
-
-	// Wait for the turn to start.
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("goal turn did not start")
-	}
-
-	// Subscribe before cancellation to capture the stopped event.
+	// Subscribe before starting so stopped events cannot be missed.
 	sub, err := g.Subscribe(s.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Close()
+
+	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
+		t.Fatal(err)
+	}
+	mainProvider.awaitCall(t, 1)
 
 	// Cancel the goal during execution.
 	if err := g.Cancel(s.Session.ID); err != nil {
@@ -459,6 +452,16 @@ done:
 	if !stopped {
 		t.Fatal("goal was not stopped after cancellation")
 	}
+	if judgeProvider.Calls() != 0 {
+		t.Fatalf("judge called %d times after cancellation", judgeProvider.Calls())
+	}
+	status, err := g.GoalStatus(s.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status == nil || status.Status != "stopped" {
+		t.Fatalf("status after cancellation = %+v", status)
+	}
 }
 
 // TestGoalStopDuringExecution tests /goal stop during execution.
@@ -469,72 +472,45 @@ func TestGoalStopDuringExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Use a provider that holds until released.
 	release := make(chan struct{})
-	started := make(chan struct{})
-	provider := scripted.New(func(call scripted.Call) scripted.Round {
-		select {
-		case started <- struct{}{}:
-		default:
-		}
-		<-release
-		return scripted.Round{
-			Chunks: []string{"objective completed"},
-			Delay:  10 * time.Millisecond,
-		}
-	})
-	s.Agent.Provider = provider
-	s.Agent.JudgeProvider = provider
+	mainProvider := newGatedProvider(gatedRound{text: "objective completed", gate: release})
+	judgeProvider := newGatedProvider(gatedRound{text: `{"completed":true,"feedback":"Done"}`})
+	s.Agent.Provider = mainProvider
+	s.Agent.JudgeProvider = judgeProvider
 	s.Agent.JudgeModel = "judge-model"
 
-	// Start a goal.
-	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
-		t.Fatal(err)
-	}
-
-	// Wait for the turn to start.
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("goal turn did not start")
-	}
-
-	// Subscribe before stop to capture the stopped event.
 	sub, err := g.Subscribe(s.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Close()
 
-	// Stop the goal during execution (doesn't cancel the turn).
+	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
+		t.Fatal(err)
+	}
+	mainProvider.awaitCall(t, 1)
+
+	events := collectEvents(t, sub)
+	// Stopping goal mode must not cancel the current ordinary main-agent turn.
 	if err := g.StopGoal(s.Session.ID); err != nil {
 		t.Fatal(err)
 	}
-
 	close(release)
-
-	// Wait for stop.
-	var stopped bool
-	deadline := time.After(10 * time.Second)
-	for {
-		select {
-		case ev := <-sub.Events:
-			if ev.Goal != nil && ev.Goal.Action == "stopped" {
-				stopped = true
-				goto done
-			}
-		case <-deadline:
-			t.Fatal("goal did not stop in time")
-		}
+	events.awaitGoalAction(t, "stopped")
+	events.awaitAgentEvent(t, agent.EventCompleted)
+	if judgeProvider.Calls() != 0 {
+		t.Fatalf("judge called %d times after goal stop", judgeProvider.Calls())
 	}
-done:
-
-	if !stopped {
-		t.Fatal("goal was not stopped")
+	status, err := g.GoalStatus(s.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status == nil || status.Status != "stopped" {
+		t.Fatalf("status after stop = %+v", status)
 	}
 }
 
-// TestGoalSteeringDuringExecution tests /steer during goal execution.
+// TestGoalSteeringDuringExecution tests /steer during active goal execution.
 func TestGoalSteeringDuringExecution(t *testing.T) {
 	g, dir := newGateway(t)
 	s, err := g.Create(context.Background(), dir)
@@ -542,79 +518,75 @@ func TestGoalSteeringDuringExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Configure judge provider that accepts after steering.
-	judgeProvider := newGoalScriptedProvider(
-		`{"completed": false, "feedback": "Need to incorporate the steering instruction"}`,
-		`{"completed": true, "feedback": "Objective completed with steering incorporated"}`,
+	firstGate := make(chan struct{})
+	mainProvider := newGatedProvider(
+		gatedRound{text: "first provider response", gate: firstGate},
+		gatedRound{text: "report with steering incorporated"},
+		gatedRound{text: "final report after judge feedback"},
 	)
+	judgeProvider := newGatedProvider(
+		gatedRound{text: `{"completed": false, "feedback": "Incorporate the steering requirement"}`},
+		gatedRound{text: `{"completed": true, "feedback": "Objective completed with steering incorporated"}`},
+	)
+	s.Agent.Provider = mainProvider
 	s.Agent.JudgeProvider = judgeProvider
 	s.Agent.JudgeModel = "judge-model"
 	s.Agent.JudgeTimeout = 5 * time.Second
 
-	// Wait for first round to complete and get judged.
 	sub, err := g.Subscribe(s.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Close()
+	events := collectEvents(t, sub)
 
-	// Start a goal.
 	if err := g.StartGoal(context.Background(), s.Session.ID, "Original objective"); err != nil {
 		t.Fatal(err)
 	}
+	mainProvider.awaitCall(t, 1)
 
-	// Wait for first rejection.
-	var rejected bool
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case ev := <-sub.Events:
-			if ev.Goal != nil && ev.Goal.Action == "rejected" {
-				rejected = true
-				goto steer
-			}
-		case <-deadline:
-			t.Fatal("first round did not complete in time")
-		}
-	}
-steer:
-
-	if !rejected {
-		t.Fatal("expected first round rejection")
-	}
-
-	// Steer the goal.
 	if err := g.Steer(s.Session.ID, "Incorporate this new requirement"); err != nil {
 		t.Fatal(err)
 	}
-
-	// Wait for completion.
-	var completed bool
-	deadline = time.After(10 * time.Second)
-	for {
-		select {
-		case ev := <-sub.Events:
-			if ev.Goal != nil && ev.Goal.Action == "completed" {
-				completed = true
-				goto done
-			}
-		case <-deadline:
-			t.Fatal("goal did not complete after steering")
-		}
-	}
-done:
-
-	if !completed {
-		t.Fatal("goal did not complete after steering")
-	}
-
-	// Verify amendments.
 	status, err := g.GoalStatus(s.Session.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(status.Amendments) == 0 {
-		t.Error("expected at least one amendment after steering")
+	if status == nil || len(status.Amendments) != 1 || status.Amendments[0].Text != "Incorporate this new requirement" {
+		t.Fatalf("active amendment = %+v", status)
+	}
+	if !contains(status.Objective, "Original objective") || !contains(status.EffectiveObjective, "Original objective") || !contains(status.EffectiveObjective, "Incorporate this new requirement") {
+		t.Fatalf("amendment did not preserve original objective: %+v", status)
+	}
+	close(firstGate)
+
+	// Steering arrives during the first provider round; the runtime drains it
+	// before ending the active turn, producing a second request within the same
+	// turn. That report is judged, rejected, and then a continuation turn runs.
+	mainProvider.awaitCall(t, 2)
+	requestText := mainProvider.requestText(2)
+	if !contains(requestText, "Original objective") || !contains(requestText, "Incorporate this new requirement") {
+		t.Fatalf("steered same-turn request did not include objective and amendment: %q", requestText)
+	}
+	mainProvider.awaitCall(t, 3)
+	requestText = mainProvider.requestText(3)
+	if !contains(requestText, "Original objective") || !contains(requestText, "Incorporate this new requirement") || !contains(requestText, "Incorporate the steering requirement") {
+		t.Fatalf("continuation request did not include effective objective and judge feedback: %q", requestText)
+	}
+	events.awaitGoalAction(t, "completed")
+
+	status, err = g.GoalStatus(s.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status == nil || status.Status != "completed" || status.Rounds != 2 || len(status.Amendments) != 1 {
+		t.Fatalf("final steering status = %+v", status)
+	}
+	if len(status.Judging) != 2 || status.Judging[0].Verdict == nil || status.Judging[0].Verdict.Completed || status.Judging[1].Verdict == nil || !status.Judging[1].Verdict.Completed {
+		t.Fatalf("steering judging records = %+v", status.Judging)
+	}
+	if mainProvider.Calls() != 3 || judgeProvider.Calls() != 2 {
+		t.Fatalf("calls main=%d judge=%d", mainProvider.Calls(), judgeProvider.Calls())
 	}
 }
 
@@ -626,62 +598,52 @@ func TestGoalQueueOrdering(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Configure a fast judge that accepts immediately.
-	judgeProvider := newGoalScriptedProvider(`{"completed": true, "feedback": "Done"}`)
+	release := make(chan struct{})
+	mainProvider := newGatedProvider(
+		gatedRound{text: "goal report", gate: release},
+		gatedRound{text: "queued ordinary response"},
+	)
+	judgeProvider := newGatedProvider(gatedRound{text: `{"completed": true, "feedback": "Done"}`})
+	s.Agent.Provider = mainProvider
 	s.Agent.JudgeProvider = judgeProvider
 	s.Agent.JudgeModel = "judge-model"
 	s.Agent.JudgeTimeout = 2 * time.Second
 
-	// Start a goal.
-	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
-		t.Fatal(err)
-	}
-
-	// Queue a message while goal is active.
-	if err := g.Queue(s.Session.ID, "This should wait"); err != nil {
-		t.Fatal(err)
-	}
-
-	// Verify the message is pending, not executed.
-	pending, err := g.PendingMessages(s.Session.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pending) != 1 {
-		t.Fatalf("expected 1 pending message, got %d", len(pending))
-	}
-
-	// Wait for goal to complete.
 	sub, err := g.Subscribe(s.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Close()
+	events := collectEvents(t, sub)
 
-	var completed bool
-	deadline := time.After(10 * time.Second)
-	for {
-		select {
-		case ev := <-sub.Events:
-			if ev.Goal != nil && ev.Goal.Action == "completed" {
-				completed = true
-				goto done
-			}
-		case <-deadline:
-			t.Fatal("goal did not complete in time")
-		}
+	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
+		t.Fatal(err)
 	}
-done:
+	mainProvider.awaitCall(t, 1)
 
-	if !completed {
-		t.Fatal("goal did not complete")
+	if err := g.Queue(s.Session.ID, "This should wait"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := g.PendingMessages(s.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].Text != "This should wait" {
+		t.Fatalf("expected 1 pending message, got %+v", pending)
+	}
+	if mainProvider.Calls() != 1 {
+		t.Fatalf("queued prompt ran before goal lifecycle ended: main calls=%d", mainProvider.Calls())
 	}
 
-	// After completion, the queued message should execute.
-	select {
-	case <-sub.Events:
-	case <-time.After(5 * time.Second):
-		t.Fatal("queued message did not execute after goal completion")
+	close(release)
+	events.awaitGoalAction(t, "completed")
+	mainProvider.awaitCall(t, 2)
+	pending, err = g.PendingMessages(s.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("queued prompt was not dequeued after goal completion: %+v", pending)
 	}
 }
 
@@ -693,16 +655,20 @@ func TestGoalNoJudgeCallsDuringOrdinaryExecution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Track only judge provider calls, not regular provider calls.
+	// Track judge and regular providers separately so a judge call can never be
+	// mistaken for an ordinary main-agent call.
 	judgeCalls := 0
 	regularCalls := 0
-	provider := &judgeCountingProvider{
+	mainProvider := &judgeCountingProvider{
+		onCall:   func() { regularCalls++ },
+		response: "ordinary answer",
+	}
+	judgeProvider := &judgeCountingProvider{
 		onJudgeCall: func() { judgeCalls++ },
-		onCall:      func() { regularCalls++ },
 		response:    `{"completed": true, "feedback": "done"}`,
 	}
-	s.Agent.JudgeProvider = provider
-	s.Agent.Provider = provider
+	s.Agent.JudgeProvider = judgeProvider
+	s.Agent.Provider = mainProvider
 	s.Agent.JudgeModel = "judge-model"
 
 	// Execute an ordinary (non-goal) turn.
@@ -716,7 +682,7 @@ func TestGoalNoJudgeCallsDuringOrdinaryExecution(t *testing.T) {
 	if regularCalls == 0 {
 		t.Error("expected at least 1 regular provider call")
 	}
-	if judgeCalls > 0 {
+	if judgeCalls != 0 {
 		t.Errorf("expected 0 judge calls during ordinary execution, got %d", judgeCalls)
 	}
 }
@@ -730,6 +696,9 @@ type judgeCountingProvider struct {
 var _ agent.Provider = (*judgeCountingProvider)(nil)
 
 func (p *judgeCountingProvider) Stream(ctx context.Context, req agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	if p.onJudgeCall != nil {
+		p.onJudgeCall()
+	}
 	if p.onCall != nil {
 		p.onCall()
 	}
@@ -830,11 +799,11 @@ done:
 	if status1.ID == status2.ID {
 		t.Error("goal IDs should be different across sessions")
 	}
-	if judge1.callCount < 1 {
-		t.Errorf("session 1: expected at least 1 judge call, got %d", judge1.callCount)
+	if judge1.Calls() < 1 {
+		t.Errorf("session 1: expected at least 1 judge call, got %d", judge1.Calls())
 	}
-	if judge2.callCount < 1 {
-		t.Errorf("session 2: expected at least 1 judge call, got %d", judge2.callCount)
+	if judge2.Calls() < 1 {
+		t.Errorf("session 2: expected at least 1 judge call, got %d", judge2.Calls())
 	}
 }
 
@@ -950,6 +919,290 @@ func containsAt(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+type gatedRound struct {
+	text      string
+	gate      <-chan struct{}
+	usage     *agent.Usage
+	err       error
+	retryable bool
+}
+
+// gatedProvider is a deterministic scripted provider. Each provider call waits
+// on an optional gate until released or cancelled, and every started call is
+// observable so tests can synchronize without sleeps or timing assumptions.
+type gatedProvider struct {
+	mu       sync.Mutex
+	rounds   []gatedRound
+	calls    int
+	requests []agent.Request
+	notify   chan struct{}
+}
+
+var _ agent.Provider = (*gatedProvider)(nil)
+
+func newGatedProvider(rounds ...gatedRound) *gatedProvider {
+	return &gatedProvider{rounds: rounds, notify: make(chan struct{})}
+}
+
+func (p *gatedProvider) broadcastLocked() {
+	close(p.notify)
+	p.notify = make(chan struct{})
+}
+
+func cloneRequest(req agent.Request) agent.Request {
+	out := req
+	out.Messages = make([]agent.Message, len(req.Messages))
+	for i, msg := range req.Messages {
+		out.Messages[i] = msg
+		if msg.ToolCalls != nil {
+			out.Messages[i].ToolCalls = append([]agent.ToolCall(nil), msg.ToolCalls...)
+		}
+	}
+	out.Tools = append([]agent.ToolSpec(nil), req.Tools...)
+	return out
+}
+
+func (p *gatedProvider) Stream(ctx context.Context, req agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	p.mu.Lock()
+	index := p.calls
+	p.calls++
+	var round gatedRound
+	if len(p.rounds) > 0 {
+		if index >= len(p.rounds) {
+			index = len(p.rounds) - 1
+		}
+		round = p.rounds[index]
+	}
+	p.requests = append(p.requests, cloneRequest(req))
+	p.broadcastLocked()
+	p.mu.Unlock()
+
+	out := make(chan agent.StreamEvent, 4)
+	errs := make(chan error, 1)
+	go func() {
+		defer close(out)
+		defer close(errs)
+		if round.gate != nil {
+			select {
+			case <-round.gate:
+			case <-ctx.Done():
+				errs <- ctx.Err()
+				return
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			errs <- err
+			return
+		}
+		if round.usage != nil {
+			u := *round.usage
+			select {
+			case out <- agent.StreamEvent{Usage: &u}:
+			case <-ctx.Done():
+				errs <- ctx.Err()
+				return
+			}
+		}
+		if round.err != nil {
+			err := round.err
+			if round.retryable {
+				err = &agent.RetryableError{Err: err}
+			}
+			errs <- err
+			return
+		}
+		if round.text != "" {
+			select {
+			case out <- agent.StreamEvent{TextDelta: round.text}:
+			case <-ctx.Done():
+				errs <- ctx.Err()
+				return
+			}
+		}
+		select {
+		case out <- agent.StreamEvent{Finish: true}:
+		case <-ctx.Done():
+			errs <- ctx.Err()
+		}
+	}()
+	return out, errs
+}
+
+func (p *gatedProvider) Calls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
+}
+
+func (p *gatedProvider) awaitCall(t *testing.T, n int) {
+	t.Helper()
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	for {
+		p.mu.Lock()
+		if p.calls >= n {
+			p.mu.Unlock()
+			return
+		}
+		notify := p.notify
+		p.mu.Unlock()
+		select {
+		case <-notify:
+		case <-deadline.C:
+			t.Fatalf("provider did not start call %d (calls=%d)", n, p.Calls())
+		}
+	}
+}
+
+func (p *gatedProvider) requestText(n int) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if n < 1 || n > len(p.requests) {
+		return ""
+	}
+	var b strings.Builder
+	for _, msg := range p.requests[n-1].Messages {
+		b.WriteString(msg.Role)
+		b.WriteString(": ")
+		b.WriteString(msg.Content)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func wrapTracked(s *sessions.Runtime, inner agent.Provider, category string) agent.Provider {
+	tracker, _ := s.Agent.Usage.(*usage.Tracker)
+	return &usage.Provider{Inner: inner, Tracker: tracker, Category: category}
+}
+
+type eventCollector struct {
+	mu     sync.Mutex
+	events []gateway.Event
+	notify chan struct{}
+}
+
+func collectEvents(t *testing.T, sub *gateway.Subscription) *eventCollector {
+	t.Helper()
+	c := &eventCollector{notify: make(chan struct{})}
+	go func() {
+		for ev := range sub.Events {
+			c.mu.Lock()
+			c.events = append(c.events, ev)
+			close(c.notify)
+			c.notify = make(chan struct{})
+			c.mu.Unlock()
+		}
+	}()
+	return c
+}
+
+func (c *eventCollector) await(t *testing.T, description string, predicate func(gateway.Event) bool) gateway.Event {
+	t.Helper()
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	for {
+		c.mu.Lock()
+		for _, ev := range c.events {
+			if predicate(ev) {
+				c.mu.Unlock()
+				return ev
+			}
+		}
+		notify := c.notify
+		c.mu.Unlock()
+		select {
+		case <-notify:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for %s", description)
+		}
+	}
+}
+
+func (c *eventCollector) awaitGoalAction(t *testing.T, action string) gateway.Event {
+	t.Helper()
+	return c.await(t, "goal action "+action, func(ev gateway.Event) bool {
+		return ev.Goal != nil && ev.Goal.Action == action
+	})
+}
+
+func (c *eventCollector) awaitAgentEvent(t *testing.T, eventType agent.EventType) gateway.Event {
+	t.Helper()
+	return c.await(t, "agent event "+string(eventType), func(ev gateway.Event) bool {
+		return ev.Event.Type == eventType
+	})
+}
+
+func (c *eventCollector) awaitCount(t *testing.T, description string, count int, predicate func(gateway.Event) bool) []gateway.Event {
+	t.Helper()
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	for {
+		c.mu.Lock()
+		var matched []gateway.Event
+		for _, ev := range c.events {
+			if predicate(ev) {
+				matched = append(matched, ev)
+			}
+		}
+		if len(matched) >= count {
+			c.mu.Unlock()
+			return matched
+		}
+		notify := c.notify
+		c.mu.Unlock()
+		select {
+		case <-notify:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for %d %s (got %d)", count, description, len(matched))
+		}
+	}
+}
+
+func (c *eventCollector) awaitQueueAction(t *testing.T, action string) gateway.Event {
+	t.Helper()
+	return c.await(t, "queue action "+action, func(ev gateway.Event) bool {
+		return ev.Queue != nil && ev.Queue.Action == action
+	})
+}
+
+func awaitGoalAction(t *testing.T, sub *gateway.Subscription, action string) gateway.Event {
+	t.Helper()
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case ev, ok := <-sub.Events:
+			if !ok {
+				t.Fatalf("subscription closed before goal action %q", action)
+			}
+			if ev.Goal != nil && ev.Goal.Action == action {
+				return ev
+			}
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for goal action %q", action)
+		}
+	}
+}
+
+func awaitAgentEvent(t *testing.T, sub *gateway.Subscription, eventType agent.EventType) gateway.Event {
+	t.Helper()
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	for {
+		select {
+		case ev, ok := <-sub.Events:
+			if !ok {
+				t.Fatalf("subscription closed before agent event %q", eventType)
+			}
+			if ev.Event.Type == eventType {
+				return ev
+			}
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for agent event %q", eventType)
+		}
+	}
 }
 
 // newGateway creates a test gateway.

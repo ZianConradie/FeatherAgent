@@ -110,6 +110,10 @@ func (g *Gateway) InvokeSkill(ctx context.Context, session, name, request string
 		e.mu.Unlock()
 		return Handle{}, ErrPermissionRestartRequired
 	}
+	if goalBlocksQueue(e) && e.active == nil {
+		e.mu.Unlock()
+		return Handle{}, ErrBusy
+	}
 	if e.active != nil {
 		// Preserve the TUI behavior of accepting an invocation while a turn runs.
 		msg := e.queue.Enqueue(prompt)

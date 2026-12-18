@@ -40,7 +40,7 @@ func (g *Gateway) Compact(ctx context.Context, id string) (CompactionHandle, err
 		e.mu.Unlock()
 		return CompactionHandle{}, ErrClosed
 	}
-	if e.active != nil || e.compacting {
+	if e.active != nil || e.compacting || goalBlocksQueue(e) {
 		e.mu.Unlock()
 		return CompactionHandle{}, ErrBusy
 	}
