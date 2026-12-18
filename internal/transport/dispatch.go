@@ -159,12 +159,6 @@ func (s *Server) dispatch(r *http.Request, q envelope) (any, error) {
 		return s.API.ListSubagents(c, a.Session)
 	case "subagent":
 		return s.API.GetSubagent(c, a.Session, a.Worker)
-	case "subagent_message":
-		return nil, s.API.MessageSubagent(c, a.Session, a.Worker, a.Input)
-	case "subagent_steer":
-		return nil, s.API.SteerSubagent(c, a.Session, a.Worker, a.Input)
-	case "subagent_cancel":
-		return nil, s.API.CancelSubagent(c, a.Session, a.Worker)
 	default:
 		return nil, errors.New("unknown operation")
 	}

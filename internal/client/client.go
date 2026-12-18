@@ -186,9 +186,6 @@ type API interface {
 	SetMCPEnabled(context.Context, string, string, bool) error
 	ListSubagents(context.Context, string) ([]Subagent, error)
 	GetSubagent(context.Context, string, string) (Subagent, error)
-	MessageSubagent(context.Context, string, string, string) error
-	SteerSubagent(context.Context, string, string, string) error
-	CancelSubagent(context.Context, string, string) error
 }
 type GatewayAdapter struct {
 	Gateway *gateway.Gateway
@@ -627,25 +624,6 @@ func (a *GatewayAdapter) GetSubagent(c context.Context, id, worker string) (Suba
 	x, err := a.Gateway.GetSubagent(id, worker)
 	return gateway.SubagentView{ID: x.ID, SessionID: x.SessionID, Profile: x.Profile, Task: x.Task, Status: x.Status, History: x.History, Result: x.Result}, err
 }
-func (a *GatewayAdapter) MessageSubagent(c context.Context, id, worker, text string) error {
-	if e := c.Err(); e != nil {
-		return e
-	}
-	return a.Gateway.MessageSubagent(id, worker, text)
-}
-func (a *GatewayAdapter) SteerSubagent(c context.Context, id, worker, text string) error {
-	if e := c.Err(); e != nil {
-		return e
-	}
-	return a.Gateway.SteerSubagent(id, worker, text)
-}
-func (a *GatewayAdapter) CancelSubagent(c context.Context, id, worker string) error {
-	if e := c.Err(); e != nil {
-		return e
-	}
-	return a.Gateway.CancelSubagent(id, worker)
-}
-
 func (a *GatewayAdapter) ListSkills(c context.Context, id string) ([]Skill, error) {
 	if err := c.Err(); err != nil {
 		return nil, err

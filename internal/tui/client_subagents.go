@@ -15,10 +15,6 @@ type clientSubagentsMsg struct {
 	items   []client.Subagent
 	err     error
 }
-type clientSubagentActionMsg struct {
-	session string
-	err     error
-}
 
 func (m *Model) refreshClientSubagents() tea.Cmd {
 	api, id := m.executionAPI, m.executionSession
@@ -55,6 +51,7 @@ func (m *Model) renderClientSubagents(items []client.Subagent) {
 				body.WriteString("\n" + ev.Text)
 			}
 		}
+		body.WriteString("\n\nManaged by the main agent · observation only")
 		status := PaneRunning
 		if strings.Contains(string(x.Status), "completed") {
 			status = PaneCompleted
@@ -74,21 +71,6 @@ func (m *Model) renderClientSubagents(items []client.Subagent) {
 	}
 	if m.focus != "" {
 		m.activateFocusedClientInteraction()
-	}
-}
-func (m *Model) clientSubagentAction(id, action, text string) tea.Cmd {
-	api, sid := m.executionAPI, m.executionSession
-	return func() tea.Msg {
-		var e error
-		switch action {
-		case "message":
-			e = api.MessageSubagent(context.Background(), sid, id, text)
-		case "steer":
-			e = api.SteerSubagent(context.Background(), sid, id, text)
-		case "cancel":
-			e = api.CancelSubagent(context.Background(), sid, id)
-		}
-		return clientSubagentActionMsg{session: sid, err: e}
 	}
 }
 func (m *Model) handleClientSubagentEvent(ev client.Event) {

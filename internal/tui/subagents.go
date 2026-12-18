@@ -226,6 +226,25 @@ func (m *Model) handleNestedEvent(msg nestedEventMsg) tea.Cmd {
 	return m.waitNestedEvent(msg.id)
 }
 
+// nestedChildAcceptsUserKey limits focused subagent panes to observation and
+// pending permission/clarification responses. Ordinary messages, steering and
+// cancellation are owned by the main agent.
+func nestedChildAcceptsUserKey(child *Model, key tea.KeyMsg) bool {
+	if child == nil {
+		return false
+	}
+	if child.approval != nil || child.clarification != nil {
+		return true
+	}
+	switch key.String() {
+	case "ctrl+c":
+		return child.hasTextSelection()
+	case "alt+c", "ctrl+shift+c", "up", "down", "left", "right", "pgup", "pgdown", "ctrl+up", "ctrl+down":
+		return true
+	}
+	return false
+}
+
 func (m *Model) focusedNested() (*Model, string, layout.Rect, bool) {
 	id := m.nestedIDs[m.focus]
 	if id == "" {
@@ -320,48 +339,4 @@ func (m *Model) cleanupNested() {
 			m.focus = ChatPaneID
 		}
 	}
-}
-
-// runAttached starts no local turn: the nested client's input is delivered to
-// its worker through the parent manager.
-func (m *Model) runAttached(text string) tea.Cmd {
-	if m.attached == nil {
-		m.status = "subagent runtime is unavailable"
-		return nil
-	}
-	if m.attached.Done() {
-		m.status = "subagent has finished"
-		return nil
-	}
-	if m.attachManager == nil {
-		m.status = "subagent manager is unavailable"
-		return nil
-	}
-	if err := m.attachManager.Send("parent", m.clientID, text); err != nil {
-		m.status = err.Error()
-		return nil
-	}
-	m.addChatMessage("user", text)
-	m.addChatMessage("notice", "[message queued for the next model round]")
-	m.status = "message queued"
-	return nil
-}
-
-func (m *Model) cancelAttached() {
-	if m.attachManager != nil && m.clientID != "" {
-		if err := m.attachManager.Cancel(m.clientID); err != nil {
-			m.status = err.Error()
-			return
-		}
-	}
-	m.status = "cancelling subagent"
-}
-
-func (m *Model) steerAttached(guidance string) {
-	if m.attached == nil || !m.attached.Steer(guidance) {
-		m.status = "steering queue full or subagent finished"
-		return
-	}
-	m.addChatMessage("notice", "\n[steered] "+guidance+"\n")
-	m.status = "steering queued for next model round"
 }

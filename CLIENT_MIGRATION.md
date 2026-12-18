@@ -4,7 +4,7 @@ Normal live fullscreen startup now creates an in-process `gateway.Gateway`, crea
 
 ## Client capabilities
 
-The client contract supports session create/list/resume, snapshots and sequenced subscriptions, queued turns and steering/cancellation, queue controls, pending interactions and responses, history, layered configuration updates, skills and invocation, side questions, passive provider health, usage, MCP, compaction, and subagent status/message/steer/cancel. The TUI uses the API for session switching and controls. Gateway snapshots restore execution state, pending interactions, todo/subagent/MCP/queue/side-question state; stored session history is restored from the session store through the adapter.
+The client contract supports session create/list/resume, snapshots and sequenced subscriptions, queued turns and steering/cancellation, queue controls, pending interactions and responses, history, layered configuration updates, skills and invocation, side questions, passive provider health, usage, MCP, compaction, and subagent observation. Subagents are managed exclusively by their parent agent; direct user subagent messaging, steering and cancellation are unavailable through the client API. The TUI uses the API for session switching and controls. Gateway snapshots restore execution state, pending interactions, todo/subagent/MCP/queue/side-question state; stored session history is restored from the session store through the adapter.
 
 ## Lifecycle invariants
 
@@ -16,7 +16,7 @@ The client contract supports session create/list/resume, snapshots and sequenced
 
 ## Known scope
 
-The client is currently an in-process API; no network transport or standalone gateway is part of Stage 4. Gateway side-question history is session-memory state and currently does not survive a gateway process restart. Provider editing remains project-scope only in the client overlay. The client worker panel routes message/steer/cancel actions through the API; focused nested interactive-worker approval UI remains a known parity limitation. Legacy runtime references remain intentionally for mock/demo/headless and non-client TUI implementations.
+The client is currently an in-process API; no network transport or standalone gateway is part of Stage 4. Gateway side-question history is session-memory state and currently does not survive a gateway process restart. Provider editing remains project-scope only in the client overlay. Client worker panels are observation-only; pending permission and clarification requests remain answerable. Legacy runtime references remain intentionally for mock/demo/headless and non-client TUI implementations.
 
 ### Desktop recovery qualification note
 

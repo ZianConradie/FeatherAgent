@@ -97,10 +97,12 @@ command names always win collisions.
 The graphical desktop client advertises only its supported subset: `/cancel`,
 `/clear`, `/copy`, `/model`, `/new`, `/permissions <mode>`, `/settings` and
 `/usage`. Other management actions use the desktop sidebar/dialogs. Unsupported
-commands are not sent to the model. Each subagent appears as a complete nested
-client in its own pane. Click a subagent pane to focus it; `Ctrl+Tab` returns
-focus to the parent client. Running subagent panes are protected from expiry
-and eviction.
+commands are not sent to the model. Each subagent appears in an observation-only pane showing its activity and
+pending permission/clarification requests. Click a subagent pane to focus it
+for scrolling, selection and prompt responses; `Ctrl+Tab` returns focus to the
+parent client. Subagents are managed by the main agent, so ask the main agent
+to message, steer or stop them. Running subagent panes are protected from
+expiry and eviction.
 
 ## Configuration
 

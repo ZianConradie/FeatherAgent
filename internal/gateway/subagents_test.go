@@ -165,6 +165,51 @@ func TestGatewayConcurrentSubagentsMessageSteerAndCancel(t *testing.T) {
 	}
 }
 
+func TestParentAgentSubagentControlRemainsFunctional(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	p := &subagentTestProvider{started: make(chan struct{}), release: make(chan struct{})}
+	manager := makeTestWorkerManager(p)
+	installTestManager(g, s, manager)
+	w1, err := manager.Delegate("review", "first", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, err := manager.Delegate("review", "second", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Send("parent", w1.ID, "check the boundary"); err != nil {
+		t.Fatalf("parent message failed: %v", err)
+	}
+	if !w1.Steer("focus tests") {
+		t.Fatal("parent steering failed")
+	}
+	if info, err := g.GetSubagent(s.Session.ID, w1.ID); err != nil || info.Status != SubagentStatus(subagents.StatusRunning) {
+		t.Fatalf("observation while parent-managed = %+v err=%v", info, err)
+	}
+	if err := g.MessageSubagent(s.Session.ID, w1.ID, "direct"); !errors.Is(err, ErrSubagentDirectControl) {
+		t.Fatalf("direct message rejection = %v", err)
+	}
+	if err := manager.Cancel(w1.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w1.DoneChan():
+	case <-time.After(2 * time.Second):
+		t.Fatal("parent cancel did not stop first worker")
+	}
+	if w2.Done() {
+		t.Fatal("parent cancel stopped unrelated worker")
+	}
+	manager.CancelAll()
+	select {
+	case <-w2.DoneChan():
+	case <-time.After(2 * time.Second):
+		t.Fatal("session-wide cancellation did not stop second worker")
+	}
+}
+
 func TestPersistedSubagentInspectionAfterResume(t *testing.T) {
 	g, dir := testGateway(t)
 	s, _ := g.Create(context.Background(), dir)

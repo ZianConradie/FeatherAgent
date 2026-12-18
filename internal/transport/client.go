@@ -538,15 +538,6 @@ func (n *NetworkClient) GetSubagent(c context.Context, id, worker string) (clien
 	e := n.one(c, "subagent", id, rpcArgs{Worker: worker}, &x)
 	return x, e
 }
-func (n *NetworkClient) MessageSubagent(c context.Context, id, worker, text string) error {
-	return n.one(c, "subagent_message", id, rpcArgs{Worker: worker, Input: text}, nil)
-}
-func (n *NetworkClient) SteerSubagent(c context.Context, id, worker, text string) error {
-	return n.one(c, "subagent_steer", id, rpcArgs{Worker: worker, Input: text}, nil)
-}
-func (n *NetworkClient) CancelSubagent(c context.Context, id, worker string) error {
-	return n.one(c, "subagent_cancel", id, rpcArgs{Worker: worker}, nil)
-}
 
 var _ client.API = (*NetworkClient)(nil)
 

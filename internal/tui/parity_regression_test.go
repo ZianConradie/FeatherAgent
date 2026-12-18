@@ -66,7 +66,6 @@ func TestStaleClientAsyncResponsesIgnoredAfterSessionSwitch(t *testing.T) {
 	_, _ = m.Update(clientMCPSetMsg{session: oldID, err: stale})
 	_, _ = m.Update(clientSkillMsg{session: oldID, err: stale})
 	_, _ = m.Update(clientSubagentsMsg{session: oldID, err: stale})
-	_, _ = m.Update(clientSubagentActionMsg{session: oldID, err: stale})
 	_, _ = m.Update(clientCompactionStartedMsg{session: oldID, err: stale})
 	_, _ = m.Update(clientCompactionDoneMsg{session: oldID, err: stale})
 	_, _ = m.Update(clientRefreshMsg{

@@ -1217,8 +1217,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if key, ok := msg.(tea.KeyMsg); ok && m.attached == nil && m.approval == nil && m.clarification == nil {
 		if m.overlay == "" {
 			if child, _, _, inside := m.focusedNested(); inside && key.String() != "ctrl+tab" && (key.String() != "ctrl+c" || child.hasTextSelection()) {
-				_, cmd := child.Update(key)
-				return m, cmd
+				if nestedChildAcceptsUserKey(child, key) {
+					_, cmd := child.Update(key)
+					return m, cmd
+				}
+				m.status = "subagents are managed by the main agent; observation only"
+				return m, nil
 			}
 		}
 	}
@@ -1383,16 +1387,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = msg.err.Error()
 		} else {
 			m.renderClientSubagents(msg.items)
-		}
-		return m, nil
-	case clientSubagentActionMsg:
-		if m.staleClientSession(msg.session) {
-			return m, nil
-		}
-		if msg.err != nil {
-			m.status = msg.err.Error()
-		} else {
-			return m, m.refreshClientSubagents()
 		}
 		return m, nil
 	case clientUsageRefreshMsg:
@@ -1979,6 +1973,10 @@ func (m *Model) handleCSIKey(key csiKey) tea.Cmd {
 }
 
 func (m *Model) handleInput(text string) tea.Cmd {
+	if m.attached != nil {
+		m.status = "subagents are managed by the main agent; observation only"
+		return nil
+	}
 	m.history = append(m.history, text)
 	m.historyAt = -1
 	switch {
@@ -2038,27 +2036,18 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		m.handlePermissions(strings.TrimSpace(strings.TrimPrefix(text, "/permissions")))
 	case text == "/quit":
 		return tea.Quit
-	case strings.HasPrefix(text, "/subagent message ") && m.executionAPI != nil:
-		parts := strings.SplitN(strings.TrimPrefix(text, "/subagent message "), " ", 2)
-		if len(parts) < 2 {
-			m.status = "usage: /subagent message <id> <text>"
-		} else {
-			return m.clientSubagentAction(parts[0], "message", parts[1])
-		}
+	case text == "/subagent" || strings.HasPrefix(text, "/subagent "):
+		m.status = "direct subagent control is unavailable; ask the main agent to manage subagents"
 	case text == "/cancel":
 		if m.executionAPI != nil {
 			m.status = "cancelling"
 			return m.cancelClientTurn()
 		}
-		if m.attached != nil {
-			m.cancelAttached()
-		} else {
-			if m.turnCancel != nil {
-				m.turnCancel()
-			}
-			if m.subagents != nil {
-				m.subagents.CancelAll()
-			}
+		if m.turnCancel != nil {
+			m.turnCancel()
+		}
+		if m.subagents != nil {
+			m.subagents.CancelAll()
 		}
 	case text == "/compact":
 		if m.executionAPI != nil {
@@ -2140,8 +2129,6 @@ func (m *Model) handleInput(text string) tea.Cmd {
 					return clientSteerMsg{session: id, err: api.Steer(context.Background(), id, guidance)}
 				}
 			}
-		} else if m.attached != nil && guidance != "" {
-			m.steerAttached(guidance)
 		} else if m.turnActive && guidance != "" {
 			select {
 			case m.steering <- guidance:
@@ -2202,20 +2189,16 @@ func (m *Model) clientQueueAction(action string) tea.Cmd {
 }
 
 func (m *Model) startTurn(text string) tea.Cmd {
+	if m.attached != nil {
+		m.status = "subagents are managed by the main agent; observation only"
+		return nil
+	}
 	// Completed and failed panes belong to the turn that just ended. Clear
 	// them before the new user turn adds its own activity, and let queued
 	// messages wait until they actually start.
 	m.clearCompletedPanes()
 	if m.executionAPI != nil {
-		if id := m.nestedIDs[m.focus]; id != "" {
-			m.addChatMessage("user", text)
-			m.status = "sending message to subagent"
-			return m.clientSubagentAction(id, "message", text)
-		}
 		return m.startClientTurn(text)
-	}
-	if m.attached != nil {
-		return m.runAttached(text)
 	}
 	if m.runtime == nil {
 		m.status = "session runtime is unavailable"
@@ -3377,6 +3360,9 @@ func (m *Model) View() string {
 	// way it does.
 	m.inputStaleLines = m.inputContentLines()
 	input := inputStyle.Width(max(1, m.width-4)).Render(m.highlightInputView(textView))
+	if m.attached != nil && m.clarification == nil {
+		input = dimStyle.Render(" Subagent managed by the main agent · observation only")
+	}
 	if m.overlay != "" {
 		if m.usageLines != nil {
 			return renderBoundedOverlay(m.width, m.height, m.overlay)

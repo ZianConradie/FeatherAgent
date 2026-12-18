@@ -68,11 +68,18 @@ func TestNestedClientRoutingFocusResizeAndPaneLimit(t *testing.T) {
 	}
 	model.focus = paneID
 	model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
-	if child.input.Value() != "x" {
-		t.Fatalf("key was not routed to nested input: %q", child.input.Value())
+	if child.input.Value() != "" {
+		t.Fatalf("focused subagent pane accepted direct input: %q", child.input.Value())
 	}
 	if model.input.Value() != "" {
 		t.Fatal("parent input received nested keystroke")
+	}
+	if !strings.Contains(model.status, "observation only") {
+		t.Fatalf("focused subagent status = %q", model.status)
+	}
+	model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if child.input.Value() != "" || model.input.Value() != "" {
+		t.Fatal("focused subagent pane accepted direct prompt submission")
 	}
 	model.Update(nestedEventMsg{id: worker.ID, event: agent.Event{Type: agent.EventTextDelta, Text: "nested output"}})
 	if !strings.Contains(ansi.Strip(renderChatPane(child.panes.Panes[ChatPaneID], 80)), "nested output") {
@@ -186,6 +193,35 @@ func TestNestedClarificationRoutesToChildClient(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("nested clarification answer did not reach the child")
+	}
+}
+
+func TestNestedSubagentRejectsDirectMessageSteerAndCancel(t *testing.T) {
+	model, manager, worker := nestedTestModel(t)
+	child := model.nested[worker.ID]
+	model.focus = model.nestedPane[worker.ID]
+	if cmd := child.startTurn("direct prompt"); cmd != nil {
+		t.Fatal("nested subagent started a user-controlled turn")
+	}
+	if cmd := child.handleInput("/steer direct guidance"); cmd != nil {
+		t.Fatal("nested subagent accepted direct steering")
+	}
+	if cmd := child.handleInput("/cancel"); cmd != nil {
+		t.Fatal("nested subagent accepted direct cancellation")
+	}
+	if !strings.Contains(child.status, "observation only") {
+		t.Fatalf("nested subagent status = %q", child.status)
+	}
+	if manager.Active() != 1 || worker.Done() {
+		t.Fatalf("direct nested control altered worker: active=%d done=%v", manager.Active(), worker.Done())
+	}
+	model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("hello")})
+	model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if child.input.Value() != "" || model.input.Value() != "" {
+		t.Fatal("focused nested key input reached a composer")
+	}
+	if manager.Active() != 1 || worker.Done() {
+		t.Fatal("focused nested input cancelled or finished the worker")
 	}
 }
 

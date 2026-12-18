@@ -1030,7 +1030,7 @@ func TestClientTodoSnapshotAndReplaySynchronizeWithoutDuplicates(t *testing.T) {
 	}
 }
 
-func TestClientSubagentPanelsRestoreAndControlsUseAPI(t *testing.T) {
+func TestClientSubagentPanelsRestoreAndRemainObservationOnly(t *testing.T) {
 	m, api, _, id := clientModelFixture(t)
 	items, err := api.ListSubagents(context.Background(), id)
 	if err != nil {
@@ -1042,7 +1042,7 @@ func TestClientSubagentPanelsRestoreAndControlsUseAPI(t *testing.T) {
 	state := client.Subagent{ID: "worker-1", SessionID: id, Profile: "review", Task: "inspect implementation", Status: gateway.SubagentStatus("running"), History: []agent.Event{{Type: agent.EventTextDelta, Text: "halfway"}}}
 	m.renderClientSubagents([]client.Subagent{state})
 	pane := m.panes.Panes[layout.ID("subagent-worker-1")]
-	if pane == nil || !strings.Contains(pane.Content, "inspect implementation") || !strings.Contains(pane.Content, "halfway") {
+	if pane == nil || !strings.Contains(pane.Content, "inspect implementation") || !strings.Contains(pane.Content, "halfway") || !strings.Contains(pane.Content, "observation only") {
 		t.Fatalf("panel %+v", pane)
 	}
 	m.renderClientSubagents([]client.Subagent{state})
@@ -1055,17 +1055,23 @@ func TestClientSubagentPanelsRestoreAndControlsUseAPI(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("duplicate panels %d", count)
 	}
-	if cmd := m.clientSubagentAction("worker-1", "cancel", ""); cmd == nil {
-		t.Fatal("client cancellation not routed")
+	if cmd := m.handleInput("/subagent message worker-1 direct"); cmd != nil {
+		t.Fatal("obsolete subagent command still routed")
+	}
+	if !strings.Contains(m.status, "direct subagent control is unavailable") {
+		t.Fatalf("obsolete command status = %q", m.status)
 	}
 	m.focus = layout.ID("subagent-worker-1")
 	m.input.SetValue("worker note")
 	cmd := m.startTurn("worker note")
 	if cmd == nil {
-		t.Fatal("focused worker message did not route")
+		t.Fatal("main agent follow-up did not route")
 	}
 	result := cmd()
-	if action, ok := result.(clientSubagentActionMsg); !ok || action.err == nil {
-		t.Fatalf("nonexistent worker route result=%T %+v", result, result)
+	if done, ok := result.(clientResultMsg); !ok || done.session != id || done.result.Err != nil {
+		t.Fatalf("focused worker pane routed main follow-up as %T %+v", result, result)
+	}
+	if m.status == "sending message to subagent" {
+		t.Fatal("focused worker pane still hosted direct messaging")
 	}
 }

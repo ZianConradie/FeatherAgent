@@ -93,7 +93,7 @@ The desktop client connects to the local gateway and starts it if none is runnin
 
 ## Terminal interface (TUI)
 
-The live TUI connects through the same local gateway and presents a fullscreen tiling layout with recursive splitting, bottom-left chat kept largest, tool-specific panes, nested subagent clients, overlays for commands/settings/sessions/skills/MCP, mouse scrolling/selection, keyboard focus cycling, todo and clarification panes, and cancellation/steering controls. Mock and demo modes use in-process runtimes and do not start a gateway.
+The live TUI connects through the same local gateway and presents a fullscreen tiling layout with recursive splitting, bottom-left chat kept largest, tool-specific panes, observation-only subagent panes, overlays for commands/settings/sessions/skills/MCP, mouse scrolling/selection, keyboard focus cycling, todo and clarification panes, main-agent steering and session-wide cancellation controls. Mock and demo modes use in-process runtimes and do not start a gateway.
 
 Key commands: Enter queues a message while a turn runs; `/cancel` stops the active turn; `/steer` adds next-round guidance; `/btw` asks a tool-free side question; PgUp/PgDn scroll; Tab completes slash commands and moves focus inside nested clients; Ctrl+Tab leaves a nested client; Ctrl+Enter adds a line. Ctrl+Shift+C or Alt+C copies a selection depending on terminal support; Ctrl+C exits.
 
