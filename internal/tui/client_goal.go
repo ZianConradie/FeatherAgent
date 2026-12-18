@@ -67,6 +67,7 @@ func (m *Model) restoreGoalHistory(records []client.HistoryRecord) {
 			continue
 		}
 		var persisted struct {
+			GoalID   string        `json:"goal_id"`
 			Round    int           `json:"round"`
 			Report   string        `json:"report"`
 			Verdict  *goal.Verdict `json:"verdict"`
@@ -77,7 +78,7 @@ func (m *Model) restoreGoalHistory(records []client.HistoryRecord) {
 			if persisted.Verdict == nil && persisted.Accepted {
 				persisted.Verdict = &goal.Verdict{Completed: true, Feedback: "Accepted"}
 			}
-			m.appendGoalRecord("persisted", persisted.Round, persisted.Report, persisted.Verdict, persisted.Error)
+			m.appendGoalRecord(persisted.GoalID, persisted.Round, persisted.Report, persisted.Verdict, persisted.Error)
 		}
 	}
 }
@@ -111,8 +112,11 @@ func (m *Model) applyGoalUpdate(update client.GoalUpdate) {
 	m.showGoal(&g)
 }
 
-func goalRecordKey(round int, report string) string {
-	return fmt.Sprintf("goal-round:%d:%s", round, report)
+func goalRecordKey(goalID string, round int, report string) string {
+	if goalID == "" {
+		return fmt.Sprintf("goal-round:%d:%s", round, report)
+	}
+	return fmt.Sprintf("goal-round:%s:%d:%s", goalID, round, report)
 }
 
 func (m *Model) appendGoalRecord(goalID string, round int, report string, verdict *goal.Verdict, judgeErr string) {
@@ -120,15 +124,26 @@ func (m *Model) appendGoalRecord(goalID string, round int, report string, verdic
 		return
 	}
 	p := m.panes.Panes[ChatPaneID]
-	key := goalRecordKey(round, report)
+	key := goalRecordKey(goalID, round, report)
 	verdictKey := key + ":verdict"
 	reportIndex, verdictIndex := -1, -1
-	for i := range p.Blocks {
-		switch p.Blocks[i].GoalKey {
-		case key:
-			reportIndex = i
-		case verdictKey:
-			verdictIndex = i
+	findBlocks := func(recordKey, recordVerdictKey string) {
+		for i := range p.Blocks {
+			switch p.Blocks[i].GoalKey {
+			case recordKey:
+				reportIndex = i
+			case recordVerdictKey:
+				verdictIndex = i
+			}
+		}
+	}
+	findBlocks(key, verdictKey)
+	if goalID != "" && reportIndex < 0 && verdictIndex < 0 {
+		legacyKey := goalRecordKey("", round, report)
+		findBlocks(legacyKey, legacyKey+":verdict")
+		if reportIndex >= 0 || verdictIndex >= 0 {
+			key = legacyKey
+			verdictKey = legacyKey + ":verdict"
 		}
 	}
 	if report != "" && reportIndex < 0 {

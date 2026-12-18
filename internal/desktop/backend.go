@@ -186,7 +186,7 @@ func (b *Backend) ManagedConfig(scope gateway.ConfigScope) (client.Config, error
 	return b.api.Config(context.Background(), id, scope)
 }
 func managedClientConfig(m config.ManagedConfig) client.Config {
-	layer := gateway.ConfigLayerView{Providers: m.Providers, Models: m.Models, Subagents: m.Subagents, MCP: m.MCP, Permissions: m.Permissions, RTK: m.RTK, Context: m.Context, Budget: m.Budget, Web: m.Web, Cache: m.Cache, SubagentConcurrency: m.SubagentConcurrency, MaxPanes: m.MaxPanes, Presence: m.Presence, Explicit: m.Explicit}
+	layer := gateway.ConfigLayerView{Providers: m.Providers, Models: m.Models, Subagents: m.Subagents, MCP: m.MCP, Permissions: m.Permissions, RTK: m.RTK, Context: m.Context, Budget: m.Budget, Web: m.Web, Cache: m.Cache, Goal: m.Goal, SubagentConcurrency: m.SubagentConcurrency, MaxPanes: m.MaxPanes, Presence: m.Presence, Explicit: m.Explicit}
 	return gateway.ConfigView{Scope: gateway.ConfigGlobal, Layer: layer, Providers: m.Providers, Models: m.Models, Subagents: m.Subagents, MCP: m.MCP, Permissions: m.Permissions, RTK: m.RTK, Context: m.Context, Budget: m.Budget, Web: m.Web, Cache: m.Cache, SubagentConcurrency: m.SubagentConcurrency, MaxPanes: m.MaxPanes}
 }
 func (b *Backend) UpdateManagedConfig(scope gateway.ConfigScope, patch config.ManagedPatch) error {
@@ -289,16 +289,23 @@ func (b *Backend) StopGoal() error {
 func (b *Backend) RunCommand(command string) error {
 	text := strings.TrimSpace(command)
 	name, arg, _ := strings.Cut(text, " ")
+	arg = strings.TrimSpace(arg)
 	switch name {
 	case "/cancel":
 		return b.Cancel()
 	case "/goal":
 		if arg == "" || arg == "status" {
-			g, err := b.GoalStatus()
+			b.mu.Lock()
+			id := b.active
+			b.mu.Unlock()
+			if id == "" {
+				return errors.New("no session selected")
+			}
+			g, err := b.api.GoalStatus(context.Background(), id)
 			if err != nil {
 				return err
 			}
-			b.emit("desktop:goal", g)
+			b.emit("desktop:goal", map[string]any{"session": id, "goal": g})
 			return nil
 		}
 		if arg == "stop" {

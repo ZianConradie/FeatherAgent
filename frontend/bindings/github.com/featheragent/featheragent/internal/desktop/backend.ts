@@ -39,9 +39,15 @@ export function Config(): $CancellablePromise<client$0.Config> {
     });
 }
 
+export function GoalStatus(): $CancellablePromise<client$0.Goal | null> {
+    return $Call.ByID(3690168531).then(($result: any) => {
+        return $$createType2($result);
+    });
+}
+
 export function History(): $CancellablePromise<client$0.HistoryRecord[]> {
     return $Call.ByID(925091926).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType4($result);
     });
 }
 
@@ -52,25 +58,25 @@ export function History(): $CancellablePromise<client$0.HistoryRecord[]> {
  */
 export function HistoryAroundRecord(sessionID: string, recordID: string, window: number): $CancellablePromise<client$0.HistoryPage> {
     return $Call.ByID(3400130026, sessionID, recordID, window).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType5($result);
     });
 }
 
 export function HistoryPage(offset: number, limit: number): $CancellablePromise<client$0.HistoryPage> {
     return $Call.ByID(1126454589, offset, limit).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType5($result);
     });
 }
 
 export function LoadHistoryPage(offset: number, limit: number): $CancellablePromise<client$0.HistoryPage> {
     return $Call.ByID(2257090205, offset, limit).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType5($result);
     });
 }
 
 export function LoadHistoryPageBefore(end: number, limit: number): $CancellablePromise<client$0.HistoryPage> {
     return $Call.ByID(3834333446, end, limit).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType5($result);
     });
 }
 
@@ -82,7 +88,7 @@ export function ManagedConfig(scope: gateway$0.ConfigScope): $CancellablePromise
 
 export function NewSession(dir: string): $CancellablePromise<client$0.Session> {
     return $Call.ByID(3227518516, dir).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType6($result);
     });
 }
 
@@ -94,19 +100,19 @@ export function NewSession(dir: string): $CancellablePromise<client$0.Session> {
  */
 export function NewestHistoryPage(limit: number): $CancellablePromise<client$0.HistoryPage> {
     return $Call.ByID(422571003, limit).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType5($result);
     });
 }
 
 export function OpenSession(id: string): $CancellablePromise<$models.ViewState> {
     return $Call.ByID(3303626290, id).then(($result: any) => {
-        return $$createType5($result);
+        return $$createType7($result);
     });
 }
 
 export function PendingInteractions(): $CancellablePromise<client$0.Interaction[]> {
     return $Call.ByID(4150482644).then(($result: any) => {
-        return $$createType7($result);
+        return $$createType9($result);
     });
 }
 
@@ -136,25 +142,25 @@ export function RunCommand(command: string): $CancellablePromise<void> {
  */
 export function SearchAllScopes(query: string, limit: number): $CancellablePromise<client$0.SearchMatch[]> {
     return $Call.ByID(1580506928, query, limit).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType11($result);
     });
 }
 
 export function SearchHistory(query: string, limit: number): $CancellablePromise<sessions$0.SearchMatch[]> {
     return $Call.ByID(2602223750, query, limit).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType11($result);
     });
 }
 
 export function SearchTranscript(o: client$0.SearchOptions): $CancellablePromise<client$0.SearchMatch[]> {
     return $Call.ByID(4160927860, o).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType11($result);
     });
 }
 
 export function SearchTranscriptAsync(query: string, limit: number): $CancellablePromise<client$0.SearchMatch[]> {
     return $Call.ByID(1569334856, query, limit).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType11($result);
     });
 }
 
@@ -164,18 +170,26 @@ export function Send(text: string): $CancellablePromise<void> {
 
 export function Sessions(): $CancellablePromise<client$0.Session[]> {
     return $Call.ByID(2910238547).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType12($result);
     });
 }
 
 export function SlashCommands(): $CancellablePromise<tui$0.SlashCommand[]> {
     return $Call.ByID(1968754281).then(($result: any) => {
-        return $$createType12($result);
+        return $$createType14($result);
     });
+}
+
+export function StartGoal(objective: string): $CancellablePromise<void> {
+    return $Call.ByID(1578786113, objective);
 }
 
 export function StartPersonalTerminal(cols: number, rows: number): $CancellablePromise<string> {
     return $Call.ByID(1006956558, cols, rows);
+}
+
+export function StopGoal(): $CancellablePromise<void> {
+    return $Call.ByID(2065790857);
 }
 
 export function StopPersonalTerminal(id: string): $CancellablePromise<void> {
@@ -192,7 +206,7 @@ export function UpdateSessionConfig(model: string | null, effort: string | null,
 
 export function Usage(): $CancellablePromise<client$0.Usage[]> {
     return $Call.ByID(3936950361).then(($result: any) => {
-        return $$createType14($result);
+        return $$createType16($result);
     });
 }
 
@@ -206,17 +220,19 @@ export function WritePersonalTerminal(id: string, data: string): $CancellablePro
 
 // Private type creation functions
 const $$createType0 = gateway$0.ConfigView.createFrom;
-const $$createType1 = client$0.HistoryRecord.createFrom;
-const $$createType2 = $Create.Array($$createType1);
-const $$createType3 = client$0.HistoryPage.createFrom;
-const $$createType4 = client$0.Session.createFrom;
-const $$createType5 = $models.ViewState.createFrom;
-const $$createType6 = client$0.Interaction.createFrom;
-const $$createType7 = $Create.Array($$createType6);
-const $$createType8 = sessions$0.SearchMatch.createFrom;
+const $$createType1 = gateway$0.GoalView.createFrom;
+const $$createType2 = $Create.Nullable($$createType1);
+const $$createType3 = client$0.HistoryRecord.createFrom;
+const $$createType4 = $Create.Array($$createType3);
+const $$createType5 = client$0.HistoryPage.createFrom;
+const $$createType6 = client$0.Session.createFrom;
+const $$createType7 = $models.ViewState.createFrom;
+const $$createType8 = client$0.Interaction.createFrom;
 const $$createType9 = $Create.Array($$createType8);
-const $$createType10 = $Create.Array($$createType4);
-const $$createType11 = tui$0.SlashCommand.createFrom;
-const $$createType12 = $Create.Array($$createType11);
-const $$createType13 = client$0.Usage.createFrom;
+const $$createType10 = sessions$0.SearchMatch.createFrom;
+const $$createType11 = $Create.Array($$createType10);
+const $$createType12 = $Create.Array($$createType6);
+const $$createType13 = tui$0.SlashCommand.createFrom;
 const $$createType14 = $Create.Array($$createType13);
+const $$createType15 = client$0.Usage.createFrom;
+const $$createType16 = $Create.Array($$createType15);

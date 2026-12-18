@@ -126,13 +126,18 @@ func (g *Gateway) persistGoalVerdictLocked(e *entry, round int, report string, v
 	if e.session.Store == nil {
 		return
 	}
+	goalID := ""
+	if e.goal != nil {
+		goalID = e.goal.state.ID
+	}
 	payload := struct {
+		GoalID   string        `json:"goal_id,omitempty"`
 		Round    int           `json:"round"`
 		Report   string        `json:"report,omitempty"`
 		Verdict  *goal.Verdict `json:"verdict,omitempty"`
 		Accepted bool          `json:"accepted,omitempty"`
 		Error    string        `json:"error,omitempty"`
-	}{Round: round, Report: report, Verdict: verdict, Accepted: accepted, Error: judgeErr}
+	}{GoalID: goalID, Round: round, Report: report, Verdict: verdict, Accepted: accepted, Error: judgeErr}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return

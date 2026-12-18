@@ -27,6 +27,14 @@ export class Totals {
     "CostUnknownCalls": number;
     "ReportedCostUSD": number;
     "ReportedCostCalls": number;
+    "JudgeCalls": number;
+    "JudgeInputTokens": number;
+    "JudgeOutputTokens": number;
+    "JudgeCachedTokens": number;
+    "JudgeTokens": number;
+    "JudgeCostUSD": number;
+    "JudgeCostKnown": boolean;
+    "JudgeCostUnknownCalls": number;
     "KeepaliveCalls": number;
     "KeepaliveTokens": number;
     "KeepaliveCostUSD": number;
@@ -107,6 +115,30 @@ export class Totals {
         if (!("ReportedCostCalls" in $$source)) {
             this["ReportedCostCalls"] = 0;
         }
+        if (!("JudgeCalls" in $$source)) {
+            this["JudgeCalls"] = 0;
+        }
+        if (!("JudgeInputTokens" in $$source)) {
+            this["JudgeInputTokens"] = 0;
+        }
+        if (!("JudgeOutputTokens" in $$source)) {
+            this["JudgeOutputTokens"] = 0;
+        }
+        if (!("JudgeCachedTokens" in $$source)) {
+            this["JudgeCachedTokens"] = 0;
+        }
+        if (!("JudgeTokens" in $$source)) {
+            this["JudgeTokens"] = 0;
+        }
+        if (!("JudgeCostUSD" in $$source)) {
+            this["JudgeCostUSD"] = 0;
+        }
+        if (!("JudgeCostKnown" in $$source)) {
+            this["JudgeCostKnown"] = false;
+        }
+        if (!("JudgeCostUnknownCalls" in $$source)) {
+            this["JudgeCostUnknownCalls"] = 0;
+        }
         if (!("KeepaliveCalls" in $$source)) {
             this["KeepaliveCalls"] = 0;
         }
@@ -172,18 +204,18 @@ export class Totals {
      * Creates a new Totals instance from a string or object.
      */
     static createFrom($$source: any = {}): Totals {
-        const $$createField34_0 = $$createType2;
-        const $$createField35_0 = $$createType2;
-        const $$createField36_0 = $$createType3;
+        const $$createField42_0 = $$createType2;
+        const $$createField43_0 = $$createType2;
+        const $$createField44_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("Models" in $$parsedSource) {
-            $$parsedSource["Models"] = $$createField34_0($$parsedSource["Models"]);
+            $$parsedSource["Models"] = $$createField42_0($$parsedSource["Models"]);
         }
         if ("Subagents" in $$parsedSource) {
-            $$parsedSource["Subagents"] = $$createField35_0($$parsedSource["Subagents"]);
+            $$parsedSource["Subagents"] = $$createField43_0($$parsedSource["Subagents"]);
         }
         if ("InternalCalls" in $$parsedSource) {
-            $$parsedSource["InternalCalls"] = $$createField36_0($$parsedSource["InternalCalls"]);
+            $$parsedSource["InternalCalls"] = $$createField44_0($$parsedSource["InternalCalls"]);
         }
         return new Totals($$parsedSource as Partial<Totals>);
     }

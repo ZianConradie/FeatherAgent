@@ -6,6 +6,7 @@ export {
     Cache,
     CacheKeepalive,
     Context,
+    Goal,
     Integration,
     ManagedPatch,
     Permissions,

@@ -3,6 +3,7 @@
 
 export {
     Config,
+    Goal,
     HistoryPage,
     HistoryRecord,
     Interaction,

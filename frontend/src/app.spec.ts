@@ -357,3 +357,186 @@ describe('batch 5.6-5.8 regressions',()=>{
   expect(screen.getByText('beta',{selector:'.breadcrumbs strong'})).toBeTruthy();
  });
 });
+
+describe('goal mode integration',()=>{
+ const goal=(over:any={})=>({id:'goal-1',objective:'Ship the feature',effective_objective:'Ship the feature with tests',amendments:[],status:'active',judge_model:'judge-a',rounds:0,max_rounds:4,started_at:new Date(0).toISOString(),updated_at:new Date(0).toISOString(),completed_at:null,elapsed_seconds:75,last_report:'',feedback:'',judging:[],judging_cost_usd:0,judging_cost_known:false,judging_tokens:0,judging_calls:0,notice:'',...over});
+ const withGoal=(g:any,messages:any[]=[],history:any[]=[])=>({...state(session('alpha'),messages),snapshot:{Messages:messages,Goal:g},history});
+ it('dispatches start, status and stop as gateway commands without sending prompts',async()=>{
+  api.Sessions.mockResolvedValue([session('alpha')]);render(App);await screen.findByText('alpha');
+  const box=screen.getByPlaceholderText('Message FeatherAgent…');
+  for(const command of ['/goal Build a CLI','/goal status','/goal stop']){
+   await fireEvent.input(box,{target:{value:command}});
+   await fireEvent.keyDown(box,{key:'Enter'});
+   await waitFor(()=>expect(api.RunCommand).toHaveBeenCalledWith(command));
+  }
+  expect(api.Send).not.toHaveBeenCalled();
+ });
+ it('shows a compact indicator with round, elapsed and judge cost and reveals goal details on click',async()=>{
+  api.Sessions.mockResolvedValue([session('alpha')]);
+  const record={round:1,report:'Draft report',model:'judge-a',at:new Date(0).toISOString(),cost_usd:0.125,cost_known:true,accepted:false,verdict:{completed:false,feedback:'Add tests'}};
+  api.OpenSession.mockResolvedValue(withGoal(goal({status:'active',rounds:1,judging_cost_usd:0.125,judging_cost_known:true,judging_tokens:500,judging_calls:1,judging:[record],amendments:[{text:'Also add docs',at:new Date(0).toISOString()}],feedback:'Add tests',last_report:'Draft report'})));
+  render(App);await screen.findByText('alpha');
+  const indicator=await screen.findByRole('button',{name:'Goal status'});
+  expect(indicator.textContent).toContain('Goal active');
+  expect(indicator.textContent).toContain('Round 1/4');
+  expect(indicator.textContent).toContain('1m 15s');
+  expect(indicator.textContent).toContain('$0.1250');
+  await fireEvent.click(indicator);
+  const panel=screen.getByLabelText('Goal details');
+  expect(panel.textContent).toContain('Ship the feature');
+  expect(panel.textContent).toContain('Ship the feature with tests');
+  expect(panel.textContent).toContain('Also add docs');
+  expect(panel.textContent).toContain('Round 1 · Rejected');
+  expect(panel.textContent).toContain('Add tests');
+  expect(panel.textContent).toContain('active');
+ });
+ it('distinguishes unknown judging cost from a known zero cost',async()=>{
+  api.Sessions.mockResolvedValue([session('alpha')]);
+  api.OpenSession.mockResolvedValue(withGoal(goal({status:'judging',rounds:1,judging_cost_usd:0,judging_cost_known:false})));
+  render(App);await screen.findByText('alpha');
+  expect((await screen.findByRole('button',{name:'Goal status'})).textContent).toContain('Judge cost unknown');
+  cleanup();
+  api.OpenSession.mockResolvedValue(withGoal(goal({status:'active',judging_cost_usd:0,judging_cost_known:true})));
+  render(App);await screen.findByText('alpha');
+  expect((await screen.findByRole('button',{name:'Goal status'})).textContent).toContain('Judge cost $0.0000');
+ });
+ it('renders reports as ordinary assistant messages and verdicts as independently collapsible blocks in chronological order',async()=>{
+  api.Sessions.mockResolvedValue([session('alpha')]);
+  const report='Draft final report';
+  const history=[
+   {Type:'user_message',Content:'First question'},
+   {Type:'assistant_delta',Content:'First answer'},
+   {Type:'turn_completed'},
+   {Type:'user_message',Content:'Build the feature'},
+   {Type:'assistant_delta',Content:report},
+   {Type:'turn_completed'},
+   {Type:'goal_verdict',Content:JSON.stringify({goal_id:'goal-hist',round:1,report,verdict:{completed:false,feedback:'Add tests'},accepted:false})},
+   {Type:'assistant_delta',Content:'Completed report'},
+   {Type:'turn_completed'},
+   {Type:'goal_verdict',Content:JSON.stringify({goal_id:'goal-hist',round:2,report:'Completed report',verdict:{completed:true,feedback:'Looks good'},accepted:true})}
+  ];
+  const judging=[
+   {round:1,report,verdict:{completed:false,feedback:'Add tests'},accepted:false},
+   {round:2,report:'Completed report',verdict:{completed:true,feedback:'Looks good'},accepted:true}
+  ];
+  api.OpenSession.mockResolvedValue(withGoal(goal({id:'goal-hist',status:'completed',rounds:2,judging}),[],history));
+  render(App);await screen.findByText('First question');
+  const lines=[...document.querySelectorAll('.chat-pane .pane-line')].map(el=>el.textContent||'');
+  const position=(text:string)=>lines.findIndex(line=>line.includes(text));
+  expect(position('First question')).toBeLessThan(position('First answer'));
+  expect(position('First answer')).toBeLessThan(position('Build the feature'));
+  expect(position('Build the feature')).toBeLessThan(position('Draft final report'));
+  expect(position('Draft final report')).toBeLessThan(position('Judge verdict · Round 1 · Rejected'));
+  expect(position('Judge verdict · Round 1 · Rejected')).toBeLessThan(position('Completed report'));
+  expect(position('Completed report')).toBeLessThan(position('Judge verdict · Round 2 · Accepted'));
+  expect(screen.getAllByText(report)).toHaveLength(1);
+  const first=screen.getByRole('button',{name:/Judge verdict · Round 1 · Rejected/});
+  const second=screen.getByRole('button',{name:/Judge verdict · Round 2 · Accepted/});
+  expect(first.getAttribute('aria-expanded')).toBe('false');
+  expect(second.getAttribute('aria-expanded')).toBe('false');
+  await fireEvent.click(first);
+  expect(first.getAttribute('aria-expanded')).toBe('true');
+  expect(second.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.getByText(/Feedback: Add tests/)).toBeTruthy();
+  expect(screen.queryByText(/Feedback: Looks good/)).toBeNull();
+  await fireEvent.click(second);
+  expect(second.getAttribute('aria-expanded')).toBe('true');
+  expect(first.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByText(/Feedback: Looks good/)).toBeTruthy();
+ });
+ it('updates a pending judging record when its verdict arrives and deduplicates replay and snapshots',async()=>{
+  api.Sessions.mockResolvedValue([session('alpha')]);
+  api.OpenSession.mockResolvedValue(state(session('alpha')));
+  render(App);await screen.findByText('alpha');
+  const report='Draft report';
+  emit('desktop:event',{SessionID:'alpha',Sequence:1,Goal:{action:'judging',round:1,report,goal:goal({id:'goal-live',status:'judging',rounds:1,last_report:report})}});
+  await waitFor(()=>expect(screen.getByRole('button',{name:/Judge verdict · Round 1 · Judging/})).toBeTruthy());
+  expect(screen.getAllByText(report)).toHaveLength(1);
+  const rejected={action:'rejected',round:1,report,verdict:{completed:false,feedback:'Fix the bug'},goal:goal({id:'goal-live',status:'active',rounds:1,last_report:report,feedback:'Fix the bug',judging:[{round:1,report,verdict:{completed:false,feedback:'Fix the bug'},accepted:false}]})};
+  emit('desktop:event',{SessionID:'alpha',Sequence:2,Goal:rejected});
+  await waitFor(()=>expect(screen.getByRole('button',{name:/Judge verdict · Round 1 · Rejected/})).toBeTruthy());
+  expect(screen.queryByRole('button',{name:/Judging/})).toBeNull();
+  expect(screen.getAllByText(report)).toHaveLength(1);
+  await fireEvent.click(screen.getByRole('button',{name:/Judge verdict · Round 1 · Rejected/}));
+  expect(screen.getByText(/Feedback: Fix the bug/)).toBeTruthy();
+  emit('desktop:event',{SessionID:'alpha',Sequence:2,Goal:rejected});
+  emit('desktop:event',{SessionID:'alpha',Sequence:3,Goal:rejected});
+  await tick();
+  expect(screen.getAllByText(report)).toHaveLength(1);
+  expect(screen.getAllByRole('button',{name:/Judge verdict · Round 1 · Rejected/})).toHaveLength(1);
+  const replayHistory=[{Type:'assistant_delta',Content:report},{Type:'turn_completed'},{Type:'goal_verdict',Content:JSON.stringify({goal_id:'goal-live',round:1,report,verdict:{completed:false,feedback:'Fix the bug'},accepted:false})}];
+  emit('desktop:state',{connected:true,session:session('alpha'),sessions:[session('alpha')],snapshot:{Messages:[{Role:'assistant',Content:report}],Sequence:3,Goal:goal({id:'goal-live',status:'active',rounds:1,last_report:report,feedback:'Fix the bug',judging:[{round:1,report,verdict:{completed:false,feedback:'Fix the bug'},accepted:false}]})},history:replayHistory,interactions:[]});
+  await waitFor(()=>expect(screen.getAllByRole('button',{name:/Judge verdict · Round 1 · Rejected/})).toHaveLength(1));
+  expect(screen.getAllByText(report)).toHaveLength(1);
+ });
+ it('keeps distinct goals with identical reports and rounds distinguishable',async()=>{
+  api.Sessions.mockResolvedValue([session('alpha')]);
+  const report='Same report';
+  const history=[
+   {Type:'goal_verdict',Content:JSON.stringify({goal_id:'goal-a',round:1,report,verdict:{completed:false,feedback:'Goal A verdict'},accepted:false})},
+   {Type:'goal_verdict',Content:JSON.stringify({goal_id:'goal-b',round:1,report,verdict:{completed:false,feedback:'Goal B verdict'},accepted:false})}
+  ];
+  api.OpenSession.mockResolvedValue(withGoal(goal({id:'goal-b',status:'active',rounds:1,judging:[{round:1,report,verdict:{completed:false,feedback:'Goal B verdict'},accepted:false}]}),[],history));
+  render(App);await screen.findByText('alpha');
+  expect(screen.getAllByText(report)).toHaveLength(2);
+  const verdicts=screen.getAllByRole('button',{name:/Judge verdict · Round 1 · Rejected/});
+  expect(verdicts).toHaveLength(2);
+  await fireEvent.click(verdicts[0]);await fireEvent.click(verdicts[1]);
+  expect(screen.getByText(/Feedback: Goal A verdict/)).toBeTruthy();
+  expect(screen.getByText(/Feedback: Goal B verdict/)).toBeTruthy();
+ });
+ it('isolates goal state and stale goal events across session switches',async()=>{
+  const alpha=session('alpha'),beta=session('beta');
+  api.Sessions.mockResolvedValue([alpha,beta]);
+  api.OpenSession.mockImplementation(async(id:string)=>id==='alpha'?{...withGoal(goal({id:'goal-alpha',status:'active',objective:'Alpha objective'})),sessions:[alpha,beta]}:{...state(beta),sessions:[alpha,beta]});
+  render(App);await screen.findByText('Goal active');
+  await fireEvent.click(screen.getByText('beta',{selector:'.session-title'}));
+  await screen.findByText('beta',{selector:'.breadcrumbs strong'});
+  expect(screen.queryByRole('button',{name:'Goal status'})).toBeNull();
+  emit('desktop:event',{SessionID:'alpha',Sequence:1,Goal:{action:'completed',round:1,report:'Alpha stale report',goal:goal({id:'goal-alpha',status:'completed',completed_at:new Date().toISOString()})}});
+  emit('desktop:goal',{session:'alpha',goal:goal({id:'goal-alpha',objective:'Alpha stale status'})});
+  await tick();
+  expect(screen.queryByRole('button',{name:'Goal status'})).toBeNull();
+  expect(screen.queryByText('Alpha stale report')).toBeNull();
+  emit('desktop:goal',{session:'beta',goal:goal({id:'goal-beta',status:'active',objective:'Beta objective'})});
+  const indicator=await screen.findByRole('button',{name:'Goal status'});
+  expect(indicator.textContent).toContain('Goal active');
+  await fireEvent.click(indicator);
+  expect(screen.getByLabelText('Goal details').textContent).toContain('Beta objective');
+ });
+ it('persists goal settings independently with defaults and boundary values',async()=>{
+  api.Sessions.mockResolvedValue([session('alpha')]);
+  let layer:any={providers:{},models:{main:'m'},subagents:{worker:{model:'m',description:'worker'}},permissions:{mode:'manual'},rtk:{},context:{},budget:{},max_panes:8,goal:{judge_model:'',max_rounds:0}};
+  api.ManagedConfig.mockImplementation(async()=>({layer:structuredClone(layer)}));
+  api.UpdateManagedConfig.mockImplementation(async(_scope:any,patch:any)=>{const f=patch.Fields||{};if('goal.judge_model' in f)layer.goal.judge_model=f['goal.judge_model'];if('goal.max_rounds' in f)layer.goal.max_rounds=f['goal.max_rounds'];});
+  render(App);await waitFor(()=>expect(api.Sessions).toHaveBeenCalled());
+  await fireEvent.click(screen.getByRole('button',{name:/Settings/}));
+  const judge=await screen.findByLabelText('Goal judge model') as HTMLInputElement;
+  const rounds=screen.getByLabelText('Goal maximum judging rounds') as HTMLInputElement;
+  expect(judge.value).toBe('');
+  expect(rounds.value).toBe('0');
+  expect(screen.getByText('Saved')).toBeTruthy();
+  await fireEvent.input(judge,{target:{value:'judge-x'}});
+  expect(screen.getByText('Unsaved changes')).toBeTruthy();
+  await fireEvent.click(screen.getByText('Save settings'));
+  await waitFor(()=>expect(api.UpdateManagedConfig).toHaveBeenCalledWith('project',expect.objectContaining({Fields:{'goal.judge_model':'judge-x'}})));
+  let patch=api.UpdateManagedConfig.mock.calls.at(-1)![1];
+  expect(patch.Fields).toEqual({'goal.judge_model':'judge-x'});
+  expect(patch.Goal).toBeUndefined();
+  await waitFor(()=>expect(screen.getByText('Saved')).toBeTruthy());
+  api.UpdateManagedConfig.mockClear();
+  await fireEvent.input(screen.getByLabelText('Goal maximum judging rounds'),{target:{value:'3'}});
+  await fireEvent.click(screen.getByText('Save settings'));
+  await waitFor(()=>expect(api.UpdateManagedConfig).toHaveBeenCalledWith('project',expect.objectContaining({Fields:{'goal.max_rounds':3}})));
+  patch=api.UpdateManagedConfig.mock.calls.at(-1)![1];
+  expect(patch.Fields).toEqual({'goal.max_rounds':3});
+  expect(patch.Goal).toBeUndefined();
+  expect(layer.goal.judge_model).toBe('judge-x');
+  expect(layer.goal.max_rounds).toBe(3);
+  await waitFor(()=>expect(screen.getByText('Saved')).toBeTruthy());
+  api.UpdateManagedConfig.mockClear();
+  await fireEvent.input(screen.getByLabelText('Goal maximum judging rounds'),{target:{value:'0'}});
+  await fireEvent.click(screen.getByText('Save settings'));
+  await waitFor(()=>expect(api.UpdateManagedConfig).toHaveBeenCalledWith('project',expect.objectContaining({Fields:{'goal.max_rounds':0}})));
+ });
+});

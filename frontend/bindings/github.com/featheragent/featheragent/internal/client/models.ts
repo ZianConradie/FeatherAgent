@@ -27,6 +27,9 @@ import * as time$0 from "../../../../../time/models.js";
 export const Config = gateway$0.ConfigView;
 export type Config = gateway$0.ConfigView;
 
+export const Goal = gateway$0.GoalView;
+export type Goal = gateway$0.GoalView;
+
 /**
  * HistoryPage is a bounded chronological slice of a transcript. Next is the
  * exclusive offset for the next page; Total permits navigation to older pages.
@@ -325,6 +328,7 @@ export class Snapshot {
     "ContextUsage": gateway$0.ContextUsage;
     "Queue": QueueState;
     "SideQuestions": SideQuestion[];
+    "Goal": Goal | null;
     "Subagents": Subagent[];
     "Session": Session;
     "Messages": Message[];
@@ -354,6 +358,9 @@ export class Snapshot {
         }
         if (!("SideQuestions" in $$source)) {
             this["SideQuestions"] = [];
+        }
+        if (!("Goal" in $$source)) {
+            this["Goal"] = null;
         }
         if (!("Subagents" in $$source)) {
             this["Subagents"] = [];
@@ -387,10 +394,11 @@ export class Snapshot {
         const $$createField5_0 = $$createType14;
         const $$createField6_0 = $$createType16;
         const $$createField7_0 = $$createType18;
-        const $$createField8_0 = $$createType19;
+        const $$createField8_0 = $$createType20;
         const $$createField9_0 = $$createType21;
         const $$createField10_0 = $$createType23;
         const $$createField11_0 = $$createType25;
+        const $$createField12_0 = $$createType27;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("Todo" in $$parsedSource) {
             $$parsedSource["Todo"] = $$createField0_0($$parsedSource["Todo"]);
@@ -407,20 +415,23 @@ export class Snapshot {
         if ("SideQuestions" in $$parsedSource) {
             $$parsedSource["SideQuestions"] = $$createField6_0($$parsedSource["SideQuestions"]);
         }
+        if ("Goal" in $$parsedSource) {
+            $$parsedSource["Goal"] = $$createField7_0($$parsedSource["Goal"]);
+        }
         if ("Subagents" in $$parsedSource) {
-            $$parsedSource["Subagents"] = $$createField7_0($$parsedSource["Subagents"]);
+            $$parsedSource["Subagents"] = $$createField8_0($$parsedSource["Subagents"]);
         }
         if ("Session" in $$parsedSource) {
-            $$parsedSource["Session"] = $$createField8_0($$parsedSource["Session"]);
+            $$parsedSource["Session"] = $$createField9_0($$parsedSource["Session"]);
         }
         if ("Messages" in $$parsedSource) {
-            $$parsedSource["Messages"] = $$createField9_0($$parsedSource["Messages"]);
+            $$parsedSource["Messages"] = $$createField10_0($$parsedSource["Messages"]);
         }
         if ("Interactions" in $$parsedSource) {
-            $$parsedSource["Interactions"] = $$createField10_0($$parsedSource["Interactions"]);
+            $$parsedSource["Interactions"] = $$createField11_0($$parsedSource["Interactions"]);
         }
         if ("Configuration" in $$parsedSource) {
-            $$parsedSource["Configuration"] = $$createField11_0($$parsedSource["Configuration"]);
+            $$parsedSource["Configuration"] = $$createField12_0($$parsedSource["Configuration"]);
         }
         return new Snapshot($$parsedSource as Partial<Snapshot>);
     }
@@ -654,12 +665,14 @@ const $$createType13 = agent$0.ContextUsage.createFrom;
 const $$createType14 = gateway$0.QueueState.createFrom;
 const $$createType15 = gateway$0.SideQuestion.createFrom;
 const $$createType16 = $Create.Array($$createType15);
-const $$createType17 = gateway$0.SubagentView.createFrom;
-const $$createType18 = $Create.Array($$createType17);
-const $$createType19 = Session.createFrom;
-const $$createType20 = Message.createFrom;
-const $$createType21 = $Create.Array($$createType20);
-const $$createType22 = Interaction.createFrom;
+const $$createType17 = gateway$0.GoalView.createFrom;
+const $$createType18 = $Create.Nullable($$createType17);
+const $$createType19 = gateway$0.SubagentView.createFrom;
+const $$createType20 = $Create.Array($$createType19);
+const $$createType21 = Session.createFrom;
+const $$createType22 = Message.createFrom;
 const $$createType23 = $Create.Array($$createType22);
-const $$createType24 = gateway$0.ConfigView.createFrom;
-const $$createType25 = $Create.Nullable($$createType24);
+const $$createType24 = Interaction.createFrom;
+const $$createType25 = $Create.Array($$createType24);
+const $$createType26 = gateway$0.ConfigView.createFrom;
+const $$createType27 = $Create.Nullable($$createType26);

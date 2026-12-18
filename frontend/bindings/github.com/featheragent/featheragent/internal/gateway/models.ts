@@ -13,6 +13,9 @@ import * as agent$0 from "../agent/models.js";
 import * as config$0 from "../config/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as goal$0 from "../goal/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as usage$0 from "../usage/models.js";
 
 export class ConfigLayerView {
@@ -25,6 +28,7 @@ export class ConfigLayerView {
     "context": config$0.Context;
     "budget": config$0.Budget;
     "web": config$0.Web;
+    "goal": config$0.Goal;
     "cache": config$0.Cache;
     "subagent_concurrency": number;
     "max_panes": number;
@@ -56,6 +60,9 @@ export class ConfigLayerView {
         }
         if (!("web" in $$source)) {
             this["web"] = (new config$0.Web());
+        }
+        if (!("goal" in $$source)) {
+            this["goal"] = (new config$0.Goal());
         }
         if (!("cache" in $$source)) {
             this["cache"] = (new config$0.Cache());
@@ -90,8 +97,9 @@ export class ConfigLayerView {
         const $$createField7_0 = $$createType10;
         const $$createField8_0 = $$createType11;
         const $$createField9_0 = $$createType12;
-        const $$createField12_0 = $$createType13;
+        const $$createField10_0 = $$createType13;
         const $$createField13_0 = $$createType14;
+        const $$createField14_0 = $$createType15;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("providers" in $$parsedSource) {
             $$parsedSource["providers"] = $$createField0_0($$parsedSource["providers"]);
@@ -120,14 +128,17 @@ export class ConfigLayerView {
         if ("web" in $$parsedSource) {
             $$parsedSource["web"] = $$createField8_0($$parsedSource["web"]);
         }
+        if ("goal" in $$parsedSource) {
+            $$parsedSource["goal"] = $$createField9_0($$parsedSource["goal"]);
+        }
         if ("cache" in $$parsedSource) {
-            $$parsedSource["cache"] = $$createField9_0($$parsedSource["cache"]);
+            $$parsedSource["cache"] = $$createField10_0($$parsedSource["cache"]);
         }
         if ("presence" in $$parsedSource) {
-            $$parsedSource["presence"] = $$createField12_0($$parsedSource["presence"]);
+            $$parsedSource["presence"] = $$createField13_0($$parsedSource["presence"]);
         }
         if ("explicit" in $$parsedSource) {
-            $$parsedSource["explicit"] = $$createField13_0($$parsedSource["explicit"]);
+            $$parsedSource["explicit"] = $$createField14_0($$parsedSource["explicit"]);
         }
         return new ConfigLayerView($$parsedSource as Partial<ConfigLayerView>);
     }
@@ -147,6 +158,7 @@ export class ConfigView {
     "context": config$0.Context;
     "budget": config$0.Budget;
     "web": config$0.Web;
+    "goal": config$0.Goal;
     "cache": config$0.Cache;
     "subagent_concurrency": number;
     "max_panes": number;
@@ -188,6 +200,9 @@ export class ConfigView {
         if (!("web" in $$source)) {
             this["web"] = (new config$0.Web());
         }
+        if (!("goal" in $$source)) {
+            this["goal"] = (new config$0.Goal());
+        }
         if (!("cache" in $$source)) {
             this["cache"] = (new config$0.Cache());
         }
@@ -205,7 +220,7 @@ export class ConfigView {
      * Creates a new ConfigView instance from a string or object.
      */
     static createFrom($$source: any = {}): ConfigView {
-        const $$createField0_0 = $$createType15;
+        const $$createField0_0 = $$createType16;
         const $$createField2_0 = $$createType1;
         const $$createField3_0 = $$createType2;
         const $$createField4_0 = $$createType4;
@@ -216,7 +231,8 @@ export class ConfigView {
         const $$createField9_0 = $$createType10;
         const $$createField10_0 = $$createType11;
         const $$createField11_0 = $$createType12;
-        const $$createField17_0 = $$createType16;
+        const $$createField12_0 = $$createType13;
+        const $$createField18_0 = $$createType17;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("layer" in $$parsedSource) {
             $$parsedSource["layer"] = $$createField0_0($$parsedSource["layer"]);
@@ -248,11 +264,14 @@ export class ConfigView {
         if ("web" in $$parsedSource) {
             $$parsedSource["web"] = $$createField10_0($$parsedSource["web"]);
         }
+        if ("goal" in $$parsedSource) {
+            $$parsedSource["goal"] = $$createField11_0($$parsedSource["goal"]);
+        }
         if ("cache" in $$parsedSource) {
-            $$parsedSource["cache"] = $$createField11_0($$parsedSource["cache"]);
+            $$parsedSource["cache"] = $$createField12_0($$parsedSource["cache"]);
         }
         if ("restart_required" in $$parsedSource) {
-            $$parsedSource["restart_required"] = $$createField17_0($$parsedSource["restart_required"]);
+            $$parsedSource["restart_required"] = $$createField18_0($$parsedSource["restart_required"]);
         }
         return new ConfigView($$parsedSource as Partial<ConfigView>);
     }
@@ -271,6 +290,94 @@ export enum ExecutionState {
     ExecutionRunning = "running",
     ExecutionCancelling = "cancelling",
 };
+
+/**
+ * GoalView is the client-facing snapshot of persistent goal mode state.
+ */
+export class GoalView {
+    "id": string;
+    "objective": string;
+    "effective_objective": string;
+    "amendments"?: goal$0.Amendment[];
+    "status": goal$0.Status;
+    "judge_model"?: string;
+    "rounds": number;
+    "max_rounds": number;
+    "started_at": string;
+    "updated_at": string;
+    "completed_at"?: string | null;
+    "elapsed_seconds": number;
+    "last_report"?: string;
+    "feedback"?: string;
+    "judging"?: goal$0.JudgeRecord[];
+    "judging_cost_usd": number;
+    "judging_cost_known": boolean;
+    "judging_tokens": number;
+    "judging_calls": number;
+    "paused_reason"?: string;
+    "notice"?: string;
+
+    /** Creates a new GoalView instance. */
+    constructor($$source: Partial<GoalView> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("objective" in $$source)) {
+            this["objective"] = "";
+        }
+        if (!("effective_objective" in $$source)) {
+            this["effective_objective"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = goal$0.Status.$zero;
+        }
+        if (!("rounds" in $$source)) {
+            this["rounds"] = 0;
+        }
+        if (!("max_rounds" in $$source)) {
+            this["max_rounds"] = 0;
+        }
+        if (!("started_at" in $$source)) {
+            this["started_at"] = "0001-01-01T00:00:00.000Z";
+        }
+        if (!("updated_at" in $$source)) {
+            this["updated_at"] = "0001-01-01T00:00:00.000Z";
+        }
+        if (!("elapsed_seconds" in $$source)) {
+            this["elapsed_seconds"] = 0;
+        }
+        if (!("judging_cost_usd" in $$source)) {
+            this["judging_cost_usd"] = 0;
+        }
+        if (!("judging_cost_known" in $$source)) {
+            this["judging_cost_known"] = false;
+        }
+        if (!("judging_tokens" in $$source)) {
+            this["judging_tokens"] = 0;
+        }
+        if (!("judging_calls" in $$source)) {
+            this["judging_calls"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new GoalView instance from a string or object.
+     */
+    static createFrom($$source: any = {}): GoalView {
+        const $$createField3_0 = $$createType19;
+        const $$createField14_0 = $$createType21;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("amendments" in $$parsedSource) {
+            $$parsedSource["amendments"] = $$createField3_0($$parsedSource["amendments"]);
+        }
+        if ("judging" in $$parsedSource) {
+            $$parsedSource["judging"] = $$createField14_0($$parsedSource["judging"]);
+        }
+        return new GoalView($$parsedSource as Partial<GoalView>);
+    }
+}
 
 export class QueueState {
     "messages": QueuedMessage[];
@@ -292,7 +399,7 @@ export class QueueState {
      * Creates a new QueueState instance from a string or object.
      */
     static createFrom($$source: any = {}): QueueState {
-        const $$createField0_0 = $$createType18;
+        const $$createField0_0 = $$createType23;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("messages" in $$parsedSource) {
             $$parsedSource["messages"] = $$createField0_0($$parsedSource["messages"]);
@@ -399,9 +506,9 @@ export class SubagentView {
      * Creates a new SubagentView instance from a string or object.
      */
     static createFrom($$source: any = {}): SubagentView {
-        const $$createField5_0 = $$createType19;
-        const $$createField6_0 = $$createType19;
-        const $$createField8_0 = $$createType21;
+        const $$createField5_0 = $$createType24;
+        const $$createField6_0 = $$createType24;
+        const $$createField8_0 = $$createType26;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("history" in $$parsedSource) {
             $$parsedSource["history"] = $$createField5_0($$parsedSource["history"]);
@@ -429,13 +536,18 @@ const $$createType8 = config$0.RTK.createFrom;
 const $$createType9 = config$0.Context.createFrom;
 const $$createType10 = config$0.Budget.createFrom;
 const $$createType11 = config$0.Web.createFrom;
-const $$createType12 = config$0.Cache.createFrom;
-const $$createType13 = $Create.Map($Create.Any, $Create.Any);
+const $$createType12 = config$0.Goal.createFrom;
+const $$createType13 = config$0.Cache.createFrom;
 const $$createType14 = $Create.Map($Create.Any, $Create.Any);
-const $$createType15 = ConfigLayerView.createFrom;
-const $$createType16 = $Create.Array($Create.Any);
-const $$createType17 = QueuedMessage.createFrom;
-const $$createType18 = $Create.Array($$createType17);
-const $$createType19 = $Create.Array($Create.Any);
-const $$createType20 = usage$0.Totals.createFrom;
-const $$createType21 = $Create.Nullable($$createType20);
+const $$createType15 = $Create.Map($Create.Any, $Create.Any);
+const $$createType16 = ConfigLayerView.createFrom;
+const $$createType17 = $Create.Array($Create.Any);
+const $$createType18 = goal$0.Amendment.createFrom;
+const $$createType19 = $Create.Array($$createType18);
+const $$createType20 = goal$0.JudgeRecord.createFrom;
+const $$createType21 = $Create.Array($$createType20);
+const $$createType22 = QueuedMessage.createFrom;
+const $$createType23 = $Create.Array($$createType22);
+const $$createType24 = $Create.Array($Create.Any);
+const $$createType25 = usage$0.Totals.createFrom;
+const $$createType26 = $Create.Nullable($$createType25);

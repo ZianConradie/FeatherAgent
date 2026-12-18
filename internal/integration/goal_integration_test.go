@@ -98,17 +98,17 @@ func TestGoalFirstRoundAcceptance(t *testing.T) {
 	s.Agent.JudgeModel = "judge-model"
 	s.Agent.JudgeTimeout = 5 * time.Second
 
-	// Start a goal.
-	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
-		t.Fatal(err)
-	}
-
 	// Wait for goal completion.
 	sub, err := g.Subscribe(s.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Close()
+
+	// Start a goal.
+	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
+		t.Fatal(err)
+	}
 
 	var completed bool
 	deadline := time.After(10 * time.Second)
@@ -166,17 +166,17 @@ func TestGoalMultipleRejectionsThenAcceptance(t *testing.T) {
 	s.Agent.JudgeModel = "judge-model"
 	s.Agent.JudgeTimeout = 5 * time.Second
 
-	// Start a goal.
-	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
-		t.Fatal(err)
-	}
-
 	// Wait for goal completion.
 	sub, err := g.Subscribe(s.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Close()
+
+	// Start a goal.
+	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
+		t.Fatal(err)
+	}
 
 	var completed bool
 	var rejectedCount int
@@ -240,17 +240,17 @@ func TestGoalRoundLimitTermination(t *testing.T) {
 	s.Agent.JudgeTimeout = 5 * time.Second
 	s.Agent.GoalMaxRounds = 2 // Limit to 2 rounds.
 
-	// Start a goal.
-	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
-		t.Fatal(err)
-	}
-
 	// Wait for goal termination.
 	sub, err := g.Subscribe(s.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Close()
+
+	// Start a goal.
+	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
+		t.Fatal(err)
+	}
 
 	var incomplete bool
 	deadline := time.After(10 * time.Second)
@@ -298,17 +298,17 @@ func TestGoalInvalidVerdictHandling(t *testing.T) {
 	s.Agent.JudgeModel = "judge-model"
 	s.Agent.JudgeTimeout = 5 * time.Second
 
-	// Start a goal.
-	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
-		t.Fatal(err)
-	}
-
 	// Wait for judge failure.
 	sub, err := g.Subscribe(s.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Close()
+
+	// Start a goal.
+	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
+		t.Fatal(err)
+	}
 
 	var paused bool
 	var pauseReason string
@@ -354,17 +354,17 @@ func TestGoalProviderFailureHandling(t *testing.T) {
 	s.Agent.JudgeTimeout = 5 * time.Second
 	s.Agent.RetryBase = 10 * time.Millisecond
 
-	// Start a goal.
-	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
-		t.Fatal(err)
-	}
-
 	// Wait for judge failure.
 	sub, err := g.Subscribe(s.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Close()
+
+	// Start a goal.
+	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
+		t.Fatal(err)
+	}
 
 	var paused bool
 	deadline := time.After(15 * time.Second) // Longer due to retry.
@@ -409,8 +409,8 @@ func TestGoalCancellationDuringExecution(t *testing.T) {
 				Delay:  10 * time.Millisecond,
 			}
 		default:
+			return scripted.Round{WaitForCancel: true}
 		}
-		return scripted.Round{}
 	})
 	s.Agent.Provider = provider
 	s.Agent.JudgeProvider = provider
@@ -477,15 +477,11 @@ func TestGoalStopDuringExecution(t *testing.T) {
 		case started <- struct{}{}:
 		default:
 		}
-		select {
-		case <-release:
-			return scripted.Round{
-				Chunks: []string{"objective completed"},
-				Delay:  10 * time.Millisecond,
-			}
-		default:
+		<-release
+		return scripted.Round{
+			Chunks: []string{"objective completed"},
+			Delay:  10 * time.Millisecond,
 		}
-		return scripted.Round{}
 	})
 	s.Agent.Provider = provider
 	s.Agent.JudgeProvider = provider
@@ -555,17 +551,17 @@ func TestGoalSteeringDuringExecution(t *testing.T) {
 	s.Agent.JudgeModel = "judge-model"
 	s.Agent.JudgeTimeout = 5 * time.Second
 
-	// Start a goal.
-	if err := g.StartGoal(context.Background(), s.Session.ID, "Original objective"); err != nil {
-		t.Fatal(err)
-	}
-
 	// Wait for first round to complete and get judged.
 	sub, err := g.Subscribe(s.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sub.Close()
+
+	// Start a goal.
+	if err := g.StartGoal(context.Background(), s.Session.ID, "Original objective"); err != nil {
+		t.Fatal(err)
+	}
 
 	// Wait for first rejection.
 	var rejected bool
@@ -773,15 +769,7 @@ func TestGoalConcurrentIndependentSessions(t *testing.T) {
 	s2.Agent.JudgeProvider = judge2
 	s2.Agent.JudgeModel = "judge-model"
 
-	// Start goals in both sessions concurrently.
-	if err := g.StartGoal(context.Background(), s1.Session.ID, "Session 1 objective"); err != nil {
-		t.Fatal(err)
-	}
-	if err := g.StartGoal(context.Background(), s2.Session.ID, "Session 2 objective"); err != nil {
-		t.Fatal(err)
-	}
-
-	// Wait for both to complete.
+	// Subscribe before starting so completion events cannot be missed.
 	sub1, err := g.Subscribe(s1.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -793,6 +781,16 @@ func TestGoalConcurrentIndependentSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sub2.Close()
+
+	// Start goals in both sessions concurrently.
+	if err := g.StartGoal(context.Background(), s1.Session.ID, "Session 1 objective"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.StartGoal(context.Background(), s2.Session.ID, "Session 2 objective"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait for both to complete.
 
 	var s1Done, s2Done bool
 	deadline := time.After(10 * time.Second)

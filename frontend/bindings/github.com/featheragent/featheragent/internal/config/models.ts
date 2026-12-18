@@ -111,6 +111,28 @@ export class Context {
 }
 
 /**
+ * Goal configures goal-mode orchestration.
+ */
+export class Goal {
+    "judge_model"?: string;
+    "max_rounds"?: number;
+
+    /** Creates a new Goal instance. */
+    constructor($$source: Partial<Goal> = {}) {
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new Goal instance from a string or object.
+     */
+    static createFrom($$source: any = {}): Goal {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new Goal($$parsedSource as Partial<Goal>);
+    }
+}
+
+/**
  * Integration describes one lazily launched MCP server. Credential-bearing
  * environment and header values must reference environment variables via
  * "env:NAME" so secrets stay out of YAML files.
@@ -174,6 +196,7 @@ export class ManagedPatch {
     "context"?: Context | null;
     "budget"?: Budget | null;
     "web"?: Web | null;
+    "goal"?: Goal | null;
     "cache"?: Cache | null;
     "subagent_concurrency"?: number | null;
     "max_panes"?: number | null;
@@ -200,7 +223,8 @@ export class ManagedPatch {
         const $$createField8_0 = $$createType17;
         const $$createField9_0 = $$createType19;
         const $$createField10_0 = $$createType21;
-        const $$createField13_0 = $$createType23;
+        const $$createField11_0 = $$createType23;
+        const $$createField14_0 = $$createType25;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("provider_changes" in $$parsedSource) {
             $$parsedSource["provider_changes"] = $$createField0_0($$parsedSource["provider_changes"]);
@@ -232,11 +256,14 @@ export class ManagedPatch {
         if ("web" in $$parsedSource) {
             $$parsedSource["web"] = $$createField9_0($$parsedSource["web"]);
         }
+        if ("goal" in $$parsedSource) {
+            $$parsedSource["goal"] = $$createField10_0($$parsedSource["goal"]);
+        }
         if ("cache" in $$parsedSource) {
-            $$parsedSource["cache"] = $$createField10_0($$parsedSource["cache"]);
+            $$parsedSource["cache"] = $$createField11_0($$parsedSource["cache"]);
         }
         if ("mcp" in $$parsedSource) {
-            $$parsedSource["mcp"] = $$createField13_0($$parsedSource["mcp"]);
+            $$parsedSource["mcp"] = $$createField14_0($$parsedSource["mcp"]);
         }
         return new ManagedPatch($$parsedSource as Partial<ManagedPatch>);
     }
@@ -284,7 +311,7 @@ export class Provider {
      * Creates a new Provider instance from a string or object.
      */
     static createFrom($$source: any = {}): Provider {
-        const $$createField2_0 = $$createType24;
+        const $$createField2_0 = $$createType26;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("cache" in $$parsedSource) {
             $$parsedSource["cache"] = $$createField2_0($$parsedSource["cache"]);
@@ -455,8 +482,10 @@ const $$createType16 = Budget.createFrom;
 const $$createType17 = $Create.Nullable($$createType16);
 const $$createType18 = Web.createFrom;
 const $$createType19 = $Create.Nullable($$createType18);
-const $$createType20 = Cache.createFrom;
+const $$createType20 = Goal.createFrom;
 const $$createType21 = $Create.Nullable($$createType20);
-const $$createType22 = Integration.createFrom;
-const $$createType23 = $Create.Map($Create.Any, $$createType22);
-const $$createType24 = ProviderCacheSpec.createFrom;
+const $$createType22 = Cache.createFrom;
+const $$createType23 = $Create.Nullable($$createType22);
+const $$createType24 = Integration.createFrom;
+const $$createType25 = $Create.Map($Create.Any, $$createType24);
+const $$createType26 = ProviderCacheSpec.createFrom;

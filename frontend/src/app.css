@@ -304,6 +304,25 @@ html, body, #app {
     overflow-wrap: anywhere;
 }
 
+/* Goal mode indicator, details and judge verdict blocks. */
+.topbar .top-status{max-width:62%}
+.goal-status-button{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:var(--head);color:var(--text);border-radius:999px;padding:2px 9px;font:10px var(--mono);max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.goal-status-button:hover,.goal-status-button[aria-expanded="true"]{border-color:var(--accent);color:var(--accent)}
+.goal-dot{width:6px;height:6px;border-radius:50%;background:var(--green);flex:none}
+.goal-status-button strong{font-weight:600;color:var(--accent)}
+.goal-panel{width:min(480px,calc(100% - 24px));max-height:70vh;overflow:auto;display:block}
+.goal-panel h4{margin:14px 0 6px;font-size:12px;color:var(--accent)}
+.goal-details{display:grid;grid-template-columns:auto 1fr;gap:5px 10px;margin:0}
+.goal-details dt{color:var(--muted)}
+.goal-details dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.goal-amendments,.goal-judging{margin:0;padding-left:20px;display:grid;gap:6px}
+.goal-judging li{display:flex;flex-direction:column;gap:2px}
+.goal-judging small,.goal-empty,.goal-notice{color:var(--muted)}
+.goal-empty{margin:0}
+.goal-panel .goal-notice{margin:12px 0 0;color:var(--amber)}
+.goal-verdict-toggle{color:#d9b66d}
+.goal-verdict-content{border-left-color:#d9b66d;color:#c8b58d;background:#1d1a14;border-radius:0 4px 4px 0}
+
 /* Stage 3 polish: restrained charcoal surfaces, compact pane controls and readable output. */
 :root{--app:#0d1319;--pane:#121a22;--head:#18232d;--surface:#202c36;--border:#303e49;--accent:#82c9e7;--text:#e7ebee;--muted:#929eaa}
 .sidebar{padding:12px 10px}.brand{padding-bottom:13px}.brand small{display:none}.session-list{gap:3px}.session{min-height:38px;padding:4px 8px;border-radius:3px;font-size:12px}.session.chosen{border-left:2px solid var(--accent);background:#1b2832}.session-title{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.3}.section-label{font:10px/1.4 var(--mono);letter-spacing:.05em}.new-session{height:36px;border-radius:3px;font-size:12px}

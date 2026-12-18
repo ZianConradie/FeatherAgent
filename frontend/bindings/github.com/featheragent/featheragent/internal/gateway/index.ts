@@ -6,6 +6,7 @@ export {
     ConfigView,
     ContextUsage,
     ExecutionState,
+    GoalView,
     QueueState,
     QueuedMessage,
     SideQuestion,
