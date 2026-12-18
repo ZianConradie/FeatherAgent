@@ -872,7 +872,7 @@ func TestCollapsingReasoningPreservesVisibleContentAtActualWidth(t *testing.T) {
 	if !strings.Contains(before, "visible content") {
 		t.Fatalf("test viewport did not start in the message body: %q", before)
 	}
-	m.changeReasoningExpansion(p, 0, false)
+	m.changeBlockExpansion(p, 0, false)
 	if p.Blocks[0].Expanded {
 		t.Fatal("reasoning block did not collapse")
 	}

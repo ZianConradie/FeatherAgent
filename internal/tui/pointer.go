@@ -327,7 +327,7 @@ func (m *Model) toggleThoughtAt(x, y int) bool {
 	}
 	b := &pane.Blocks[idx]
 	b.Manual = true
-	m.changeReasoningExpansion(pane, idx, !b.Expanded)
+	m.changeBlockExpansion(pane, idx, !b.Expanded)
 	m.focus = ChatPaneID
 	return true
 }

@@ -362,8 +362,9 @@ func (m *Model) attachClientSession() error {
 	m.lastSequence = sub.Snapshot.Sequence
 	m.clientContext = sub.Snapshot.ContextUsage
 	m.contextTokensValid = false
+	m.clientGoal = nil
+	m.goalChatKeys = nil
 	if sub.Snapshot.Goal != nil {
-		m.applyGoal(sub.Snapshot.Goal)
 		m.showGoal(sub.Snapshot.Goal)
 	}
 	m.clientModel, m.clientExecutionMode, m.clientPermissionMode, m.clientUsageCost = "unknown", "gateway", "unknown", "unknown"
@@ -396,15 +397,17 @@ func (m *Model) attachClientSession() error {
 		p := m.panes.Panes[ChatPaneID]
 		p.Blocks = nil
 		p.Content = ""
+		m.goalChatKeys = nil
 		m.chatAssistantClosed = false
-		records := make([]sessions.Record, 0, len(history))
-		for _, r := range history {
-			records = append(records, sessions.Record{Type: r.Type, Content: r.Content})
+		m.restoreClientHistoryRecords(p, history)
+		if sub.Snapshot.Goal != nil {
+			m.applyGoal(sub.Snapshot.Goal)
 		}
-		restoreChatRecords(p, records)
-		m.restoreClientHistory(history)
 	} else {
 		m.restoreClientChat(messages[max(0, len(messages)-clientHistoryPageSize):])
+		if sub.Snapshot.Goal != nil {
+			m.applyGoal(sub.Snapshot.Goal)
+		}
 	}
 	if records, usageErr := m.executionAPI.Usage(context.Background(), m.executionSession); usageErr == nil {
 		m.clientUsage = records
@@ -848,10 +851,6 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 	// Background MCP status updates must not interrupt the user's workflow.
 	m.mcpStatuses = snapshot.MCP
 	m.clientContext = snapshot.ContextUsage
-	if snapshot.Goal != nil {
-		m.applyGoal(snapshot.Goal)
-		m.showGoal(snapshot.Goal)
-	}
 	m.contextTokensValid = false
 	if snapshot.Todo != nil {
 		m.renderTodo(*snapshot.Todo)
@@ -899,6 +898,7 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 	if restoreHistory && m.executionAPI != nil {
 		m.clientHistoryGen++
 		m.clientHistoryBusy = false
+		m.goalChatKeys = nil
 
 		oldOffset, oldTotal := m.clientHistoryOffset, m.clientHistoryTotal
 		history, err := m.boundedClientHistoryTail(context.Background())
@@ -909,12 +909,7 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 			p.renderCache = nil
 			m.chatAssistantClosed = false
 
-			records := make([]sessions.Record, 0, len(history))
-			for _, r := range history {
-				records = append(records, sessions.Record{Type: r.Type, Content: r.Content})
-			}
-			restoreChatRecords(p, records)
-			m.restoreClientHistory(history)
+			m.restoreClientHistoryRecords(p, history)
 			if m.chatFollow {
 				p.Scroll = -1
 			}
@@ -924,6 +919,12 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 				m.restoreClientChat(messages[max(0, len(messages)-clientHistoryPageSize):])
 			}
 		}
+	}
+	if snapshot.Goal != nil {
+		m.applyGoal(snapshot.Goal)
+		m.showGoal(snapshot.Goal)
+	} else {
+		m.clientGoal = nil
 	}
 	// Apply execution snapshot BEFORE restoring tool panes from history,
 	// so we can properly distinguish active vs completed tools.
@@ -2466,7 +2467,7 @@ func (m *Model) finishReasoning() {
 		b.Duration = time.Since(b.StartedAt).Round(100 * time.Millisecond)
 	}
 	if !b.Manual {
-		m.changeReasoningExpansion(pane, len(pane.Blocks)-1, false)
+		m.changeBlockExpansion(pane, len(pane.Blocks)-1, false)
 	}
 }
 
@@ -2487,10 +2488,10 @@ func paneReasoningBodyRowCount(p *Pane, index int, b ChatBlock, width int) int {
 	return len(cachedReasoningRows(p.blockCache(index, width), b.Content, width, true))
 }
 
-// changeReasoningExpansion expands or collapses one reasoning block and keeps
-// the content under the viewport top stable. Rows above the viewport are
-// unchanged; rows below the block shift by the removed or added body rows.
-func (m *Model) changeReasoningExpansion(p *Pane, index int, expanded bool) {
+// changeBlockExpansion expands or collapses one block and keeps the content
+// under the viewport top stable. Rows above the viewport are unchanged; rows
+// below the block shift by the removed or added body rows.
+func (m *Model) changeBlockExpansion(p *Pane, index int, expanded bool) {
 	if index < 0 || index >= len(p.Blocks) {
 		return
 	}
@@ -2600,17 +2601,73 @@ func (m *Model) applyRestoredToolResult(call *agent.ToolCall, output, errText st
 	m.panes.Complete(id, output, false, nil)
 }
 
-// restoreClientHistory reconstructs tool panes from persisted history records.
-// Paged history records carry tool calls and separate tool_result records (not
-// nested results on the tool_calls record), so every lifecycle record type is
-// replayed to ensure completed/failed tools never remain or revert to RUNNING.
+// restoreClientHistory reconstructs goal records, reasoning blocks and tool
+// panes from persisted history records without replaying chat message blocks,
+// which are restored by restoreChatRecords. Paged history records carry tool
+// calls and separate tool_result records (not nested results on the tool_calls
+// record), so every lifecycle record type is replayed to ensure completed or
+// failed tools never remain or revert to RUNNING.
 func (m *Model) restoreClientHistory(records []client.HistoryRecord) {
-	m.restoreGoalHistory(records)
+	if m.panes == nil || m.panes.Panes[ChatPaneID] == nil {
+		return
+	}
+	m.restoreClientHistoryRecordsMode(m.panes.Panes[ChatPaneID], records, false)
+}
+
+// restoreClientHistoryRecords replays chat messages, reasoning blocks, goal
+// verdicts and tool lifecycle records in their persisted chronological order.
+func (m *Model) restoreClientHistoryRecords(p *Pane, records []client.HistoryRecord) {
+	m.restoreClientHistoryRecordsMode(p, records, true)
+}
+
+func (m *Model) restoreClientHistoryRecordsMode(p *Pane, records []client.HistoryRecord, restoreChat bool) {
+	assistantOpen := false
 	for _, r := range records {
+		if r.Type == "goal_verdict" {
+			m.restoreGoalHistory([]client.HistoryRecord{r})
+			p.renderCache = nil
+			assistantOpen = false
+			continue
+		}
 		switch r.Type {
+		case "user_message", "steering_message", "agent_message":
+			if restoreChat {
+				p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: "user", Content: r.Content})
+			}
+			assistantOpen = false
+		case "assistant", "assistant_delta":
+			if restoreChat {
+				if assistantOpen && len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "message" && p.Blocks[len(p.Blocks)-1].Role == "assistant" {
+					p.Blocks[len(p.Blocks)-1].Content += r.Content
+				} else {
+					p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: "assistant", Content: r.Content})
+					assistantOpen = true
+				}
+			}
+		case "reasoning_delta", "reasoning_summary":
+			assistantOpen = false
+			if restoreChat {
+				if len(p.Blocks) > 0 && p.Blocks[len(p.Blocks)-1].Kind == "reasoning" && !p.Blocks[len(p.Blocks)-1].Finished {
+					p.Blocks[len(p.Blocks)-1].Content += r.Content
+				} else {
+					p.Blocks = append(p.Blocks, ChatBlock{Kind: "reasoning", Content: r.Content})
+				}
+			}
 		case "reasoning_block":
-			m.appendReasoning(r.Content)
-			m.finishReasoning()
+			assistantOpen = false
+			p.Blocks = append(p.Blocks, ChatBlock{Kind: "reasoning", Content: r.Content, Duration: r.Duration, Finished: true})
+		case "response_reset":
+			if restoreChat && len(p.Blocks) > 0 {
+				last := p.Blocks[len(p.Blocks)-1]
+				if (last.Kind == "message" && last.Role == "assistant") || (last.Kind == "reasoning" && !last.Finished) {
+					p.Blocks = p.Blocks[:len(p.Blocks)-1]
+				}
+			}
+			assistantOpen = false
+		case "tool_calls", "tool_started", "tool_result", "tool_completed", "tool_failed", "process_completed", "process_failed", "turn_completed", "turn_cancelled", "turn_failed":
+			assistantOpen = false
+		}
+		switch r.Type {
 		case "tool_calls":
 			for _, c := range r.Calls {
 				call := m.restoredToolCall(c.ID, c.Name, c.Arguments)
@@ -2632,14 +2689,15 @@ func (m *Model) restoreClientHistory(records []client.HistoryRecord) {
 			if len(r.Calls) == 0 {
 				call := m.restoredToolCall(r.ToolCallID, r.ToolName, "")
 				m.applyRestoredToolResult(call, r.Output, r.Error)
-				continue
-			}
-			for _, c := range r.Calls {
-				call := m.restoredToolCall(c.ID, c.Name, c.Arguments)
-				m.applyRestoredToolResult(call, r.Output, r.Error)
+			} else {
+				for _, c := range r.Calls {
+					call := m.restoredToolCall(c.ID, c.Name, c.Arguments)
+					m.applyRestoredToolResult(call, r.Output, r.Error)
+				}
 			}
 		}
 	}
+	p.renderCache = nil
 }
 
 // clientHistoryPageSize bounds each transcript page fetched for the chat pane.
@@ -2728,17 +2786,12 @@ func (m *Model) applyClientOlderHistory(msg clientOlderHistoryMsg) {
 		return
 	}
 	p := m.panes.Panes[ChatPaneID]
-	records := make([]sessions.Record, 0, len(msg.records))
-	for _, r := range msg.records {
-		records = append(records, sessions.Record{Type: r.Type, Content: r.Content})
-	}
 	old := p.Blocks
 	p.Blocks = nil
 	p.renderCache = nil
-	restoreChatRecords(p, records)
-	// Tool-call records reconstructed older panes; re-run them for tool pane
-	// restoration but avoid duplicating chat blocks already restored above.
-	m.restoreClientHistory(msg.records)
+	// Replay older records through the unified chronological path so chat,
+	// reasoning, goal verdicts and tool panes are restored once each.
+	m.restoreClientHistoryRecords(p, msg.records)
 	if len(p.Blocks) > 0 && len(old) > 0 {
 		p.Blocks = append(p.Blocks, old...)
 	} else if len(old) > 0 && len(p.Blocks) == 0 {
@@ -3289,17 +3342,28 @@ func (m *Model) View() string {
 			cost = fmt.Sprintf("cost $%.4f", totals.CostUSD)
 		}
 	}
+	goalText := ""
+	if m.clientGoal != nil {
+		goalText = goalStatusLine(m.clientGoal)
+	}
 	notification := m.status
 	switch notification {
 	case "ready", "working", "turn complete", "turn cancelled":
 		notification = ""
+	}
+	if goalText != "" && notification == goalText {
+		notification = ""
+	}
+	goalSegment := ""
+	if goalText != "" {
+		goalSegment = " · " + goalText
 	}
 	if notification != "" {
 		notification = " · " + notification
 	}
 	details := statusStyle.Render(fmt.Sprintf("  %s · mode %s · permissions %s · ", modelName, mode, permissionMode)) +
 		m.contextUsageStyle().Render(m.contextUsageLabel()) +
-		statusStyle.Render(fmt.Sprintf(" · %s · panes %d/%d (%d tools) · queued %d%s ", cost, len(m.panes.Panes), m.panes.capacityLimit(), m.panes.toolCount(), m.queueCount(), notification))
+		statusStyle.Render(fmt.Sprintf(" · %s · panes %d/%d (%d tools) · queued %d%s%s ", cost, len(m.panes.Panes), m.panes.capacityLimit(), m.panes.toolCount(), m.queueCount(), goalSegment, notification))
 	status := lipgloss.JoinHorizontal(lipgloss.Left, agentStatusIndicator(m.agentState, m.spinnerFrame), details)
 
 	if value := m.input.Value(); strings.HasPrefix(value, "/") {

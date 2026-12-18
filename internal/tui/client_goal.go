@@ -43,16 +43,22 @@ func (m *Model) goalCommand(argument string) tea.Cmd {
 	}
 }
 
-func (m *Model) showGoal(g *client.Goal) {
-	if g == nil {
-		m.status = "no goal in this session"
-		return
-	}
+func goalStatusLine(g *client.Goal) string {
 	cost := "unknown"
 	if g.JudgingCostKnown {
 		cost = fmt.Sprintf("$%.4f", g.JudgingCostUSD)
 	}
-	m.status = fmt.Sprintf("goal %s · round %d/%s · elapsed %s · judge %s · %s", g.Status, g.Rounds, goalRoundLimit(g.MaxRounds), time.Duration(g.ElapsedSeconds)*time.Second, cost, g.EffectiveObjective)
+	return fmt.Sprintf("goal %s · round %d/%s · elapsed %s · judge %s · objective %s · effective %s", g.Status, g.Rounds, goalRoundLimit(g.MaxRounds), time.Duration(g.ElapsedSeconds)*time.Second, cost, g.Objective, g.EffectiveObjective)
+}
+
+func (m *Model) showGoal(g *client.Goal) {
+	if g == nil {
+		m.clientGoal = nil
+		m.status = "no goal in this session"
+		return
+	}
+	m.clientGoal = g
+	m.status = goalStatusLine(g)
 }
 
 func (m *Model) restoreGoalHistory(records []client.HistoryRecord) {
@@ -67,7 +73,7 @@ func (m *Model) restoreGoalHistory(records []client.HistoryRecord) {
 			Error    string        `json:"error"`
 			Accepted bool          `json:"accepted"`
 		}
-		if json.Unmarshal([]byte(record.Content), &persisted) == nil {
+		if json.Unmarshal([]byte(record.Content), &persisted) == nil && persisted.Round > 0 {
 			if persisted.Verdict == nil && persisted.Accepted {
 				persisted.Verdict = &goal.Verdict{Completed: true, Feedback: "Accepted"}
 			}
@@ -77,13 +83,14 @@ func (m *Model) restoreGoalHistory(records []client.HistoryRecord) {
 }
 
 func (m *Model) applyGoal(g *client.Goal) {
-	if g == nil || m.panes == nil {
+	if m.panes == nil {
+		return
+	}
+	if g == nil {
+		m.clientGoal = nil
 		return
 	}
 	m.clientGoal = g
-	if m.goalChatKeys == nil {
-		m.goalChatKeys = map[string]struct{}{}
-	}
 	for _, record := range g.Judging {
 		m.appendGoalRecord(g.ID, record.Round, record.Report, record.Verdict, record.Error)
 	}
@@ -101,40 +108,64 @@ func (m *Model) applyGoalUpdate(update client.GoalUpdate) {
 	if update.Round > 0 {
 		m.appendGoalRecord(g.ID, update.Round, update.Report, update.Verdict, update.Error)
 	}
+	m.showGoal(&g)
+}
+
+func goalRecordKey(round int, report string) string {
+	return fmt.Sprintf("goal-round:%d:%s", round, report)
 }
 
 func (m *Model) appendGoalRecord(goalID string, round int, report string, verdict *goal.Verdict, judgeErr string) {
 	if m.panes == nil || m.panes.Panes[ChatPaneID] == nil || round <= 0 {
 		return
 	}
-	key := fmt.Sprintf("goal:%s:%d", goalID, round)
-	if m.goalChatKeys == nil {
-		m.goalChatKeys = map[string]struct{}{}
+	p := m.panes.Panes[ChatPaneID]
+	key := goalRecordKey(round, report)
+	verdictKey := key + ":verdict"
+	reportIndex, verdictIndex := -1, -1
+	for i := range p.Blocks {
+		switch p.Blocks[i].GoalKey {
+		case key:
+			reportIndex = i
+		case verdictKey:
+			verdictIndex = i
+		}
 	}
-	if _, exists := m.goalChatKeys[key]; exists {
-		return
+	if report != "" && reportIndex < 0 {
+		p.Blocks = append(p.Blocks, ChatBlock{Kind: "message", Role: "assistant", Content: report, GoalKey: key})
+		p.renderCache = nil
+	}
+	if verdict != nil || judgeErr != "" {
+		text := "Judge verdict unavailable"
+		if verdict != nil {
+			text = "Rejected"
+			if verdict.Completed {
+				text = "Accepted"
+			}
+			if verdict.Feedback != "" {
+				text += " · " + verdict.Feedback
+			}
+		}
+		if judgeErr != "" {
+			text = "Judge error · " + judgeErr
+		}
+		content := fmt.Sprintf("Round %d · %s", round, text)
+		if verdictIndex >= 0 {
+			if p.Blocks[verdictIndex].Content != content {
+				p.Blocks[verdictIndex].Content = content
+				p.renderCache = nil
+			}
+		} else {
+			p.Blocks = append(p.Blocks, ChatBlock{Kind: "goal_verdict", Content: content, GoalKey: verdictKey})
+			p.renderCache = nil
+		}
+	}
+	if m.goalChatKeys == nil {
+		m.goalChatKeys = make(map[string]struct{})
 	}
 	m.goalChatKeys[key] = struct{}{}
-	if report != "" {
-		m.panes.Panes[ChatPaneID].Blocks = append(m.panes.Panes[ChatPaneID].Blocks, ChatBlock{Kind: "goal_report", Content: report, GoalKey: key})
-	}
-	text := "Judge verdict unavailable"
-	if verdict != nil {
-		text = "Rejected"
-		if verdict.Completed {
-			text = "Accepted"
-		}
-		if verdict.Feedback != "" {
-			text += " · " + verdict.Feedback
-		}
-	}
-	if judgeErr != "" {
-		text = "Judge error · " + judgeErr
-	}
-	m.panes.Panes[ChatPaneID].Blocks = append(m.panes.Panes[ChatPaneID].Blocks, ChatBlock{Kind: "goal_verdict", Content: fmt.Sprintf("Round %d · %s", round, text), GoalKey: key + ":verdict"})
-	m.panes.Panes[ChatPaneID].renderCache = nil
 	if m.chatFollow {
-		m.panes.Panes[ChatPaneID].Scroll = -1
+		p.Scroll = -1
 	}
 }
 

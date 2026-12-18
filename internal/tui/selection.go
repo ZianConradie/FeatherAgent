@@ -49,7 +49,7 @@ func (s *selection) covers(row int) bool {
 // line content. Keeping the chrome separate is what lets line-number gutters
 // stay fixed while the content scrolls underneath them.
 type bodyRow struct {
-	thoughtIndex int    // -1 for ordinary lines; identifies a clickable reasoning heading
+	thoughtIndex int    // -1 for ordinary lines; identifies a clickable collapsible heading
 	chrome       string // cells that never scroll horizontally
 	text         string // full line content, possibly ANSI styled
 

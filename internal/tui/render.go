@@ -467,11 +467,8 @@ func chatBlockRows(p *Pane, index int, b ChatBlock, width int) (bodyRow, []bodyR
 			body = cachedReasoningRows(p.blockCache(index, width), b.Content, width, true)
 		}
 		return bodyRow{text: reasoningStyle.Render(title), thoughtIndex: index}, body, true
-	case "goal_report", "goal_verdict":
-		title := "Goal report"
-		if b.Kind == "goal_verdict" {
-			title = "Goal judge · " + b.Content
-		}
+	case "goal_verdict":
+		title := "Goal judge · " + b.Content
 		var body []bodyRow
 		if b.Expanded {
 			lines := wrapDisplayLines(strings.TrimRight(renderMarkdown(b.Content, width), "\n"), width)

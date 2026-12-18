@@ -239,6 +239,8 @@ func (m *Model) clearPreviousSessionState() {
 	m.contextTokensValid = false
 	m.clientUsage = nil
 	m.clientUsageCost = "unknown"
+	m.clientGoal = nil
+	m.goalChatKeys = nil
 	m.clientQueue = nil
 	m.clientQueuePaused = false
 	m.pendingClientInteraction = nil
