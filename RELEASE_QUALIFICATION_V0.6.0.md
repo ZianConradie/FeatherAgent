@@ -8,16 +8,16 @@ Qualifies the v0.6.0 release candidate from the 6.7 efficiency checkpoint. No pr
 
 | Gate | Result |
 |---|---|
-| Go test suite | Passed before and after version update; final combined verification pending |
-| Go race suite | Passed before and after version update; final combined verification pending |
-| `go vet` | Passed before and after version update; final combined verification pending |
-| Go build | Passed before and after version update; final combined verification pending |
-| Frontend tests | Passed before and after version update; final combined verification pending |
-| Svelte/TypeScript checks | Passed before and after version update; final combined verification pending |
-| Frontend production build | Passed before and after version update; final combined verification pending |
-| Wails binding integrity | Passed twice; final combined verification pending |
-| Benchmark suite | Passed before version update; final combined verification pending |
-| Packaging smoke checks | Not run on Linux; Linux package archive not built |строш
+| Go test suite | Passed after version update; 1,009 tests, 41 packages |
+| Go race suite | Passed after version update; 1,009 tests, 41 packages |
+| `go vet` | Passed after version update |
+| Go build | Passed after version update |
+| Frontend tests | Passed after version update; 88 tests |
+| Svelte/TypeScript checks | Passed after version update; 344 files, 0 errors/warnings |
+| Frontend production build | Passed after version update; 218 modules |
+| Wails binding integrity | Passed after version update; 2 tests |
+| Benchmark suite | Passed after version update; 40 tests |
+| Packaging smoke checks | Not run on Linux; Linux package archive not built |
 
 ## Platform and manual verification
 

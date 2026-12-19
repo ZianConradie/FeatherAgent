@@ -33,4 +33,4 @@ Automated tests do not replace interactive manual platform testing.
 
 ## Verification status
 
-This release candidate was locally checked with Go tests, race tests, `go vet`, Go builds, frontend tests, TypeScript/Svelte checks, frontend production build, Wails binding checks, and packaging smoke tests where supported by the host. Windows and macOS native execution and GUI behavior require their target platforms; see the final qualification report before distribution.
+This candidate passed Go tests, race tests, `go vet`, Go builds, frontend tests/type checks/build, Wails binding checks, and benchmark tests locally. Linux package smoke tests and GUI interaction were not run; Windows/macOS native execution and GUI behavior require their target platforms. See [RELEASE_QUALIFICATION_V0.6.0.md](RELEASE_QUALIFICATION_V0.6.0.md) before distribution.
