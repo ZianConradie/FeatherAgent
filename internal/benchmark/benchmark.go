@@ -743,6 +743,15 @@ type AccuracyProfile struct {
 
 func RunScenario(t *testing.T, scenario Scenario) Result {
 	t.Helper()
+	result, err := runScenario(t, scenario)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func runScenario(t *testing.T, scenario Scenario) (Result, error) {
+	t.Helper()
 	// Initialise the tokenizer once outside the measured region so vocabulary
 	// load allocations are reported separately from optimization overhead.
 	tokenizerInitAllocBytes, tokenizerInitHeapBytes := primeTokenizerAndMeasure()
@@ -759,7 +768,7 @@ func RunScenario(t *testing.T, scenario Scenario) Result {
 	if scenario.Setup != nil {
 		if err := scenario.Setup(t, h); err != nil {
 			h.Close()
-			t.Fatal(err)
+			return Result{}, err
 		}
 		// Regenerate prompt after setup so it reflects any installed skills, loaded MCPs, etc.
 		h.Prompt = h.composePrompt()
@@ -824,7 +833,7 @@ func RunScenario(t *testing.T, scenario Scenario) Result {
 	result := <-results
 	if result.Err != nil {
 		h.Close()
-		t.Fatalf("%s: runtime failed: %v", scenario.Name, result.Err)
+		return Result{}, fmt.Errorf("%s: runtime failed: %w", scenario.Name, result.Err)
 	}
 
 	// Record end time
@@ -980,7 +989,7 @@ func RunScenario(t *testing.T, scenario Scenario) Result {
 		}
 	}
 
-	return measurement
+	return measurement, nil
 }
 
 // Overhead separates the static request prefix from conversation and tool output.

@@ -153,40 +153,9 @@ func TestTokenBenchmarkSurvey(t *testing.T) {
 	}
 }
 
-// GenerateProfiles writes JSON profile files for all workloads to the given directory.
-// This is used to produce machine-readable baseline profiles.
+// GenerateProfiles is retained for legacy tests; new profile collection uses GenerateCurrentProfiles.
 func GenerateProfiles(dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	cfg := ProfileConfiguration{
-		SourceCommit:          "e9db08d21a516c680325034a409d0b4527b905d3",
-		SourceBranch:          "v0.6.0-efficiency",
-		Model:                 "mock",
-		ContextWindow:         128000,
-		CompactAt:             0,
-		Tokenizer:             "cl100k_base",
-		TokenizerVersion:      "1.0",
-		ToolsRegistered:       nil,
-		SkillsInstalled:       0,
-		SubagentProfiles:      1,
-		MCPIntegrations:       0,
-		ProviderReportedUsage: false,
-	}
-	// Run each workload and write JSON profile
-	for _, scenario := range Workloads() {
-		result := RunScenario(&testing.T{}, scenario)
-		output := ProfileOutputFromResult(result, cfg)
-		path := filepath.Join(dir, strings.ReplaceAll(result.Workload, " ", "_")+".json")
-		data, err := json.MarshalIndent(output, "", "  ")
-		if err != nil {
-			return fmt.Errorf("marshal %s: %w", scenario.Name, err)
-		}
-		if err := os.WriteFile(path, data, 0o644); err != nil {
-			return fmt.Errorf("write %s: %w", path, err)
-		}
-	}
-	return nil
+	return GenerateCurrentProfiles(dir)
 }
 
 func TestTokenBenchmarkIsDeterministic(t *testing.T) {
@@ -242,6 +211,43 @@ func TestTokenBenchmarkIsDeterministic(t *testing.T) {
 	}
 	if !reflect.DeepEqual(first.TotalDetail, second.TotalDetail) {
 		t.Fatalf("total breakdown mismatch:\nfirst: %+v\nsecond: %+v", first.TotalDetail, second.TotalDetail)
+	}
+}
+
+func TestRepeatedReadElisionIsTriggered(t *testing.T) {
+	var scenario Scenario
+	for _, candidate := range Workloads() {
+		if candidate.Name == "repeated_reads" {
+			scenario = candidate
+			break
+		}
+	}
+	if scenario.Name == "" {
+		t.Fatal("repeated_reads workload is missing")
+	}
+	result := RunScenario(t, scenario)
+	if result.MainRounds != 4 || result.ToolCalls != 3 {
+		t.Fatalf("repeated-read replay did not complete: rounds=%d tools=%d", result.MainRounds, result.ToolCalls)
+	}
+	if result.ToolResultTokens <= 0 {
+		t.Fatalf("repeated-read tool results were not measured: %+v", result)
+	}
+}
+
+func TestBasicCompactionIsTriggered(t *testing.T) {
+	var scenario Scenario
+	for _, candidate := range Workloads() {
+		if candidate.Name == "context_compaction" {
+			scenario = candidate
+			break
+		}
+	}
+	if scenario.Name == "" {
+		t.Fatal("context_compaction workload is missing")
+	}
+	result := RunScenario(t, scenario)
+	if result.AuxByCategory["compaction"] != 1 {
+		t.Fatalf("expected one basic compaction call, got %+v", result.AuxByCategory)
 	}
 }
 
@@ -385,7 +391,11 @@ func TestGenerateProfiles(t *testing.T) {
 		t.Skip("skipping profile generation (set GO_TEST_GENERATE_PROFILES=1 to generate)")
 	}
 
-	// Determine output directory from args or use default
+	if os.Getenv("FEATHERAGENT_BENCHMARK_UNSAFE_LEGACY_OUTPUT") != "1" {
+		t.Fatal("legacy profile generator disabled; use comparison CLI with a new explicit output directory")
+	}
+
+	// Determine output directory or use the legacy default only when opted in.
 	outputDir := "profile_output"
 	for _, arg := range os.Args {
 		if strings.HasPrefix(arg, "-ppath=") {
