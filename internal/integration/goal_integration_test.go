@@ -18,6 +18,10 @@ import (
 	"github.com/featheragent/featheragent/internal/usage"
 )
 
+// goalTestTimeout bounds goal lifecycle waits. Each round persists session,
+// archive and goal state, which can take seconds on contended native CI runners.
+const goalTestTimeout = 30 * time.Second
+
 // goalScriptedProvider is a scripted provider that returns judge verdicts
 // based on the turn number and configured responses.
 type goalScriptedProvider struct {
@@ -124,7 +128,7 @@ func TestGoalFirstRoundAcceptance(t *testing.T) {
 	}
 
 	var completed bool
-	deadline := time.After(10 * time.Second)
+	deadline := time.After(goalTestTimeout)
 	for {
 		select {
 		case ev := <-sub.Events:
@@ -193,7 +197,7 @@ func TestGoalMultipleRejectionsThenAcceptance(t *testing.T) {
 
 	var completed bool
 	var rejectedCount int
-	deadline := time.After(15 * time.Second)
+	deadline := time.After(goalTestTimeout)
 	for {
 		select {
 		case ev := <-sub.Events:
@@ -266,7 +270,7 @@ func TestGoalRoundLimitTermination(t *testing.T) {
 	}
 
 	var incomplete bool
-	deadline := time.After(10 * time.Second)
+	deadline := time.After(goalTestTimeout)
 	for {
 		select {
 		case ev := <-sub.Events:
@@ -325,7 +329,7 @@ func TestGoalInvalidVerdictHandling(t *testing.T) {
 
 	var paused bool
 	var pauseReason string
-	deadline := time.After(10 * time.Second)
+	deadline := time.After(goalTestTimeout)
 	for {
 		select {
 		case ev := <-sub.Events:
@@ -380,7 +384,7 @@ func TestGoalProviderFailureHandling(t *testing.T) {
 	}
 
 	var paused bool
-	deadline := time.After(15 * time.Second) // Longer due to retry.
+	deadline := time.After(goalTestTimeout) // Longer due to retry.
 	for {
 		select {
 		case ev := <-sub.Events:
@@ -435,7 +439,7 @@ func TestGoalCancellationDuringExecution(t *testing.T) {
 
 	// Wait for cancellation.
 	var stopped bool
-	deadline := time.After(10 * time.Second)
+	deadline := time.After(goalTestTimeout)
 	for {
 		select {
 		case ev := <-sub.Events:
@@ -762,7 +766,7 @@ func TestGoalConcurrentIndependentSessions(t *testing.T) {
 	// Wait for both to complete.
 
 	var s1Done, s2Done bool
-	deadline := time.After(10 * time.Second)
+	deadline := time.After(goalTestTimeout)
 	for {
 		select {
 		case ev := <-sub1.Events:
@@ -821,19 +825,19 @@ func TestGoalReconnectionRecovery(t *testing.T) {
 	s.Agent.JudgeModel = "judge-model"
 	s.Agent.JudgeTimeout = 2 * time.Second
 
-	// Start a goal.
-	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
-		t.Fatal(err)
-	}
-
-	// Wait for completion.
+	// Subscribe before starting so the completion event cannot be missed.
 	sub, err := g.Subscribe(s.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	// Start a goal.
+	if err := g.StartGoal(context.Background(), s.Session.ID, "Test objective"); err != nil {
+		t.Fatal(err)
+	}
+
 	var completed bool
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(goalTestTimeout)
 	for {
 		select {
 		case ev := <-sub.Events:
@@ -901,7 +905,7 @@ func awaitHandle(t *testing.T, h gateway.Handle) agent.Result {
 	select {
 	case r := <-h.Result:
 		return r
-	case <-time.After(3 * time.Second):
+	case <-time.After(goalTestTimeout):
 		t.Fatal("turn timed out")
 		return agent.Result{}
 	}
@@ -1038,7 +1042,7 @@ func (p *gatedProvider) Calls() int {
 
 func (p *gatedProvider) awaitCall(t *testing.T, n int) {
 	t.Helper()
-	deadline := time.NewTimer(10 * time.Second)
+	deadline := time.NewTimer(goalTestTimeout)
 	defer deadline.Stop()
 	for {
 		p.mu.Lock()
@@ -1100,7 +1104,7 @@ func collectEvents(t *testing.T, sub *gateway.Subscription) *eventCollector {
 
 func (c *eventCollector) await(t *testing.T, description string, predicate func(gateway.Event) bool) gateway.Event {
 	t.Helper()
-	deadline := time.NewTimer(10 * time.Second)
+	deadline := time.NewTimer(goalTestTimeout)
 	defer deadline.Stop()
 	for {
 		c.mu.Lock()
@@ -1136,7 +1140,7 @@ func (c *eventCollector) awaitAgentEvent(t *testing.T, eventType agent.EventType
 
 func (c *eventCollector) awaitCount(t *testing.T, description string, count int, predicate func(gateway.Event) bool) []gateway.Event {
 	t.Helper()
-	deadline := time.NewTimer(10 * time.Second)
+	deadline := time.NewTimer(goalTestTimeout)
 	defer deadline.Stop()
 	for {
 		c.mu.Lock()
@@ -1169,7 +1173,7 @@ func (c *eventCollector) awaitQueueAction(t *testing.T, action string) gateway.E
 
 func awaitGoalAction(t *testing.T, sub *gateway.Subscription, action string) gateway.Event {
 	t.Helper()
-	deadline := time.NewTimer(10 * time.Second)
+	deadline := time.NewTimer(goalTestTimeout)
 	defer deadline.Stop()
 	for {
 		select {
@@ -1188,7 +1192,7 @@ func awaitGoalAction(t *testing.T, sub *gateway.Subscription, action string) gat
 
 func awaitAgentEvent(t *testing.T, sub *gateway.Subscription, eventType agent.EventType) gateway.Event {
 	t.Helper()
-	deadline := time.NewTimer(10 * time.Second)
+	deadline := time.NewTimer(goalTestTimeout)
 	defer deadline.Stop()
 	for {
 		select {

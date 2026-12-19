@@ -10,6 +10,11 @@ import (
 	"github.com/featheragent/featheragent/internal/agent"
 )
 
+// goalTestTimeout bounds a three-round goal lifecycle. Each round persists
+// session, archive and goal state, which can take seconds on contended native
+// CI runners even though the scripted providers return immediately.
+const goalTestTimeout = 30 * time.Second
+
 type gatewayGoalResponseProvider struct {
 	mu        sync.Mutex
 	responses []string
@@ -56,7 +61,7 @@ func TestGoalDefaultsJudgeModelUnlimitedRoundsAndPersistsGoalID(t *testing.T) {
 	if err := g.StartGoal(context.Background(), s.Session.ID, "Use defaults"); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(goalTestTimeout)
 	var last *GoalUpdate
 	for {
 		select {

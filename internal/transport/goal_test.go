@@ -14,6 +14,10 @@ import (
 	"github.com/featheragent/featheragent/internal/goal"
 )
 
+// goalTestTimeout bounds goal lifecycle waits. Persisted goal and session
+// updates can take seconds on contended native CI runners.
+const goalTestTimeout = 20 * time.Second
+
 type transportGoalProvider struct {
 	text    string
 	entered chan struct{}
@@ -52,7 +56,7 @@ func (p *transportGoalProvider) Stream(ctx context.Context, _ agent.Request) (<-
 
 func awaitNetworkGoalAction(t *testing.T, sub *client.Subscription, action string) client.GoalUpdate {
 	t.Helper()
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(goalTestTimeout)
 	for {
 		select {
 		case ev, ok := <-sub.Events:
@@ -70,7 +74,7 @@ func awaitNetworkGoalAction(t *testing.T, sub *client.Subscription, action strin
 
 func awaitNetworkAgentDone(t *testing.T, sub *client.Subscription) {
 	t.Helper()
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(goalTestTimeout)
 	for {
 		select {
 		case ev, ok := <-sub.Events:
@@ -96,7 +100,7 @@ func awaitReconnectedGoalCompleted(t *testing.T, sub *client.Subscription) clien
 
 func awaitNetworkHistoryText(t *testing.T, n *NetworkClient, id, want string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), goalTestTimeout)
 	defer cancel()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
@@ -218,7 +222,7 @@ func TestNetworkGoalStopDisablesJudgingWithoutCancellingTurn(t *testing.T) {
 	}
 	select {
 	case <-started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(goalTestTimeout):
 		t.Fatal("goal turn did not start")
 	}
 	if status, err := n.GoalStatus(context.Background(), id); err != nil || status == nil || status.Status != goal.StatusActive {
@@ -264,7 +268,7 @@ func TestNetworkGoalDisconnectReconnectRestoresStateAndHistory(t *testing.T) {
 	}
 	select {
 	case <-started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(goalTestTimeout):
 		t.Fatal("goal turn did not start")
 	}
 	sub, err := n.Subscribe(context.Background(), id, 0)

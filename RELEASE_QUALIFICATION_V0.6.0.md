@@ -4,9 +4,9 @@
 
 Qualifies the v0.6.0 release candidate from the 6.7 efficiency checkpoint, including the milestone 6.8 release qualification. No provider calls, push, tag, publication, or v0.7.0 work were performed.
 
-- **Milestone 6.8 — reopened for cross-platform requalification.** Automated verification and maintainer-reported manual Linux GUI/TUI qualification passed on Arch Linux GNOME/Wayland using the package from commit `91867c7`. Native CI run `50468489190` on `462c17e` failed Windows AMD64 and macOS AMD64/ARM64. After corrective fixes, native CI run `50489850949` on `9599c52` passed Linux AMD64 and macOS ARM64, but Windows AMD64 and macOS AMD64 still failed `TestNetworkClientSupportsSecondClientAndReplaysAfterDetach` because the test synchronized on a streamed delta rather than turn completion. That test-only synchronization fix is committed locally; native CI requalification is pending.
-- **Windows AMD64 (beta):** native qualification remains outstanding; status remains beta. Native CI requalification is required for the fixes described below.
-- **macOS AMD64 and ARM64 (experimental):** native qualification remains outstanding; status remains experimental. macOS ARM64 passed native CI run `50489850949`; macOS AMD64 and Windows AMD64 require requalification after the latest test-only fix.
+- **Milestone 6.8 — reopened for cross-platform requalification.** Automated verification and maintainer-reported manual Linux GUI/TUI qualification passed on Arch Linux GNOME/Wayland using the package from commit `91867c7`. Native CI run `50468489190` on `462c17e` failed Windows AMD64 and macOS AMD64/ARM64. Native CI run `50489850949` on `9599c52` passed Linux AMD64 and macOS ARM64, but Windows AMD64 and macOS AMD64 failed `TestNetworkClientSupportsSecondClientAndReplaysAfterDetach` because the test synchronized on a streamed delta rather than turn completion. After that test-only fix, native CI run `50494485706` on `c7b93a4` passed Linux AMD64, macOS AMD64, and macOS ARM64, but Windows AMD64 failed `TestGoalDefaultsJudgeModelUnlimitedRoundsAndPersistsGoalID` because its 5-second total test deadline expired after a 4.71-second first round under Windows CI persistence contention. Heavier bounded test wait deadlines and one missing-event test ordering fix are committed locally; native CI requalification is pending.
+- **Windows AMD64 (beta):** native qualification remains outstanding; status remains beta. Native CI run `50494485706` passed all but the goal test deadline above; requalification is required after the latest test-only fix.
+- **macOS AMD64 and ARM64 (experimental):** native qualification remains outstanding; status remains experimental. Both passed native CI run `50494485706`; requalification is pending after the latest test-only fix.
 
 ## Automated verification (agent-run)
 
@@ -14,7 +14,12 @@ Qualifies the v0.6.0 release candidate from the 6.7 efficiency checkpoint, inclu
 |---|---|
 | Native CI run `50468489190` (`462c17e`) | **Failed cross-platform qualification.** Linux AMD64 passed; Windows AMD64 failed 185 tests; macOS AMD64 and ARM64 failed `TestDifferentialReadExactReconstruction` |
 | Native CI run `50489850949` (`9599c52`) | **Partially passed.** All four targets built and packaged. Linux AMD64 and macOS ARM64 passed; Windows AMD64 and macOS AMD64 each failed only `TestNetworkClientSupportsSecondClientAndReplaysAfterDetach` |
-| Repeated affected test after round-two fix | Passed 500 sequential runs and 50 race-detector runs (`TestNetworkClientSupportsSecondClientAndReplaysAfterDetach`) |
+| Native CI run `50494485706` (`c7b93a4`) | **Partially passed.** All four targets built and packaged. Linux AMD64, macOS AMD64 and macOS ARM64 passed; Windows AMD64 failed only `TestGoalDefaultsJudgeModelUnlimitedRoundsAndPersistsGoalID` after a 4.71-second first round exhausted its 5-second total test deadline |
+| Repeated affected desktop test after round-two fix | Passed 500 sequential runs and 50 race-detector runs (`TestNetworkClientSupportsSecondClientAndReplaysAfterDetach`) |
+| Repeated affected goal test after round-three fix | Passed 500 sequential runs and 50 race-detector runs (`TestGoalDefaultsJudgeModelUnlimitedRoundsAndPersistsGoalID`) |
+| Post-round-three goal lifecycle tests | Passed across `internal/gateway`, `internal/transport`, `internal/desktop`, `internal/integration`, and `internal/goal` with `GOMAXPROCS=1`, `-p 1`, `-parallel 1` |
+| Post-round-three sequential local Go suite | Passed; `GOMAXPROCS=1`, `-count=1 -p 1 -parallel 1 ./...`, all packages |
+| Post-round-three `go vet` and cross-compilation | Passed for `internal/gateway`, `internal/transport`, `internal/desktop`, and `internal/integration`; Windows AMD64 test binaries compiled for gateway and transport |
 | Post-round-two sequential local Go suite | Passed; `GOMAXPROCS=1`, `-count=1 -p 1 -parallel 1 ./...`, all packages |
 | Post-fix sequential local Go suite | Passed; `GOMAXPROCS=1`, `-count=1 -p 1 -parallel 1 ./...`, all packages |
 | Post-fix targeted `go vet` | Passed for `internal/archive`, `internal/tools`, `internal/integration`, `internal/desktop`, and `internal/tui` |
@@ -58,6 +63,16 @@ All four targets built and packaged. Linux AMD64 and macOS ARM64 passed. Windows
 The failure was a test synchronization race, not a production persistence or reconnection defect. During a turn, the session runtime persists each streamed `assistant_delta` record before the turn finishes, while the gateway subscription snapshot reads authoritative runtime history updated by the final `agent.context_snapshot`. The round-two test wait considered the assistant text present as soon as the streamed delta existed in `History`, so on slower platform schedules it detached and reconnected while the turn was still in flight; the snapshot then legitimately reflected the incomplete runtime history. The gateway publishes `agent.completed` only after applying the final context snapshot, so the test now waits for that terminal event before detaching and reconnecting. Production persistence/reconnection code and assertions were unchanged.
 
 Local verification passed 500 repeated runs and 50 race-detector runs of the affected test, plus the complete sequential local Go suite. Native CI requalification is still required before milestone 6.8 can be recorded complete again.
+
+### Native CI run `50494485706` (`c7b93a4`) and round-three test timeout fix
+
+All four targets built and packaged. Linux AMD64, macOS AMD64, and macOS ARM64 passed. Windows AMD64 failed only `TestGoalDefaultsJudgeModelUnlimitedRoundsAndPersistsGoalID` (`goal_test.go:77: goal did not complete; last update = ... Action:rejected ... Rounds:1`).
+
+The failure was an overly tight test deadline under Windows CI contention, not a goal continuation, judging, or persistence defect. The test used one 5-second deadline for all three goal rounds. Windows log timestamps show round 1 goal `StartedAt 13:50:17.2446017` and judge rejection `UpdatedAt 13:50:21.9575737` — 4.71 seconds — leaving about 0.29 seconds for continuation and rounds 2 and 3. `runJudge` publishes the `rejected` update and synchronously calls `startGoalContinuationLocked` under the session lock, so continuation begins as soon as rejection is applied. Locally the test completes in about 0.01 seconds.
+
+Goal lifecycle tests now use bounded but CI-tolerant wait deadlines: 30 seconds for the three-round gateway test and integration goal lifecycle waits, and 20 seconds for transport/desktop client goal waits and startup signals. `TestGoalReconnectionRecovery` now subscribes before `StartGoal` so the completion event cannot be missed. Production behavior and test assertions were unchanged.
+
+Local verification passed 500 repeated runs and 50 race-detector runs of the affected test, all goal tests across the affected packages, `go vet`, Windows cross-compilation of the gateway and transport test binaries, and the complete sequential local Go suite. Native CI requalification is still required before milestone 6.8 can be recorded complete again.
 
 ## Maintainer-reported manual Linux verification
 
@@ -128,6 +143,6 @@ featheragent --version
 
 ## Release readiness
 
-Milestone 6.8 is reopened for cross-platform qualification. Automated Linux checks and maintainer-reported manual Linux checks passed, but native CI run `50489850949` on `9599c52` passed Linux AMD64 and macOS ARM64 while Windows AMD64 and macOS AMD64 both failed the desktop reconnect test due to insufficient completion synchronization in the test. The corrected test passes 500 repeated runs, 50 race-detector runs, and the sequential local Go suite, but the v0.6.0 candidate is not ready for final publication until native CI requalifies all targets and this record is updated. Platform labels remain Linux AMD64 supported, Windows AMD64 beta, and macOS AMD64/ARM64 experimental.
+Milestone 6.8 is reopened for cross-platform qualification. Automated Linux checks and maintainer-reported manual Linux checks passed. Native CI run `50494485706` on `c7b93a4` passed Linux AMD64, macOS AMD64 and macOS ARM64, while Windows AMD64 failed only the goal defaults test because its 5-second total deadline covered a 4.71-second first round on a contended runner. The corrected bounded test waits pass repeated runs, race-detector runs, goal lifecycle tests and the sequential local Go suite, but the v0.6.0 candidate is not ready for final publication until native CI requalifies all targets and this record is updated. Platform labels remain Linux AMD64 supported, Windows AMD64 beta, and macOS AMD64/ARM64 experimental.
 
 Do not claim live-provider validation, billed cost savings, provider cache benefits or semantic quality from this qualification. Native Windows/macOS qualification remains outstanding and must be described as such.

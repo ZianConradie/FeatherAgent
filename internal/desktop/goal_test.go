@@ -16,6 +16,10 @@ import (
 	"github.com/featheragent/featheragent/internal/transport"
 )
 
+// goalTestTimeout bounds goal lifecycle waits. Persisted goal and session
+// updates can take seconds on contended native CI runners.
+const goalTestTimeout = 20 * time.Second
+
 type desktopGoalProvider struct {
 	text    string
 	entered chan struct{}
@@ -54,7 +58,7 @@ func (p *desktopGoalProvider) Stream(ctx context.Context, _ agent.Request) (<-ch
 
 func awaitDesktopGoalAction(t *testing.T, sub *client.Subscription, action string) client.GoalUpdate {
 	t.Helper()
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(goalTestTimeout)
 	for {
 		select {
 		case ev, ok := <-sub.Events:
@@ -72,7 +76,7 @@ func awaitDesktopGoalAction(t *testing.T, sub *client.Subscription, action strin
 
 func awaitDesktopAgentDone(t *testing.T, sub *client.Subscription) {
 	t.Helper()
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(goalTestTimeout)
 	for {
 		select {
 		case ev, ok := <-sub.Events:
@@ -169,7 +173,7 @@ func TestDesktopGoalStopCommandDoesNotCancelActiveTurnOrJudge(t *testing.T) {
 	}
 	select {
 	case <-started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(goalTestTimeout):
 		t.Fatal("goal turn did not start")
 	}
 	if err := b.RunCommand("/goal stop"); err != nil {
