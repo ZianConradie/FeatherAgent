@@ -18,7 +18,7 @@ export FEATHERAGENT_PREFIX="$work/install path"
 export FEATHERAGENT_CONFIG_HOME="$user"
 cd "$work"
 bash "$pkg/install.sh"
-"$FEATHERAGENT_PREFIX/bin/featheragent" --help
+"$FEATHERAGENT_PREFIX/bin/featheragent" --help >/dev/null
 test "$("$FEATHERAGENT_PREFIX/bin/featheragent" --version)" = "v0.6.0"
 "$FEATHERAGENT_PREFIX/bin/featheragent" --demo --help >/dev/null
 ! ldd "$FEATHERAGENT_PREFIX/lib/featheragent/bin/featheragent" | grep -q 'not found'
