@@ -11,7 +11,7 @@ pkg="$work/featheragent"
 file "$pkg/bin/featheragent" | grep -q 'x86-64'
 file "$pkg/bin/feather-rtk" | grep -q 'x86-64'
 test -f "$pkg/share/ddgs/ddgs_bridge.py" -a -f "$pkg/LICENSE-rtk" -a -f "$pkg/FeatherAgent-SKILL.md"
-test -f "$pkg/README.md" -a -f "$pkg/SERVICE.md" -a -f "$pkg/PROTOCOL.md" -a -f "$pkg/RELEASE_NOTES_v0.5.0.md"
+test -f "$pkg/README.md" -a -f "$pkg/SERVICE.md" -a -f "$pkg/PROTOCOL.md" -a -f "$pkg/RELEASE_NOTES_v0.6.0.md"
 test ! -e "$pkg/bin/rssmeasure"
 user="$work/user data"; mkdir -p "$user"
 export FEATHERAGENT_PREFIX="$work/install path"

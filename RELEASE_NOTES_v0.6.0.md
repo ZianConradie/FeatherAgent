@@ -1,0 +1,36 @@
+# FeatherAgent v0.6.0 — Agent Reliability and Context Release
+
+FeatherAgent v0.6.0 strengthens autonomous goal execution, context management, persistent recall, usage accounting, and delegated-agent lifecycle controls.
+
+## Highlights
+
+- **Goal mode:** persistent objectives, progress tracking, bounded execution and review, amendment handling, and lifecycle recovery across the TUI, desktop client, and gateway.
+- **Context management:** progressive compaction, protected-fact retention, changed-file reads, repeated-read reduction, and archive-backed recall.
+- **Subagent safety:** workers cannot control or recursively delegate other workers; parent-owned lifecycle and bounded admission handling remain enforced.
+- **Usage and cache accounting:** session-level usage persistence and cache-aware reporting preserve unknown provider cache values rather than treating them as zero.
+- **Benchmark qualification:** controlled local comparison against frozen v0.5.0, with optimization-sensitive shared scenarios and current-only mechanisms reported separately. Measurements are local estimates, not billed provider usage.
+- **Desktop and gateway:** retain v0.5.0 protocol `v1` compatibility and preserve existing gateway/session data during lifecycle operations.
+
+## Compatibility and upgrade
+
+- The gateway transport remains protocol `v1`; clients and gateway should be upgraded together. If a running gateway reports an incompatible build, stop it when no work is active, then start the updated application.
+- Existing v0.5.0 session files remain readable without destructive migration. Back up session and configuration data before manual filesystem changes.
+- Reinstalling packages is designed to preserve configuration, credentials, sessions, memories, and usage data. Review the platform-specific package instructions before upgrading.
+
+## Platform support
+
+- Linux AMD64 — supported; desktop mode requires GTK4, WebKitGTK 6 and a graphical session.
+- Windows AMD64 — beta; desktop mode requires WebView2.
+- macOS AMD64 and ARM64 — experimental; native automated build/package checks do not replace manual qualification.
+
+Automated tests do not replace interactive manual platform testing.
+
+## Known limitations
+
+- Scripted benchmark results do not measure provider cache hits, billed cost, live latency, or semantic model quality. See [COMPARATIVE_EFFICIENCY_V0.6.0.md](internal/benchmark/COMPARATIVE_EFFICIENCY_V0.6.0.md) for measured scenarios and limitations.
+- Subagents share a working tree; concurrent same-file edits still need coordination.
+- Provider-specific live behavior and manual GUI checks require separate qualification.
+
+## Verification status
+
+This release candidate was locally checked with Go tests, race tests, `go vet`, Go builds, frontend tests, TypeScript/Svelte checks, frontend production build, Wails binding checks, and packaging smoke tests where supported by the host. Windows and macOS native execution and GUI behavior require their target platforms; see the final qualification report before distribution.

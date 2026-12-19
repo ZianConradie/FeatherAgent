@@ -94,5 +94,5 @@ Worktrees:
 - Current-only checks passed; exact output appears above. Progressive test logged 2 vs 4 passes, 32 vs 34 calls, 14,353 vs 22,126 input tokens, $0.032386 vs $0.048252 estimated cost, and 3/7 vs 7/7 scripted quality checks. Qualification tests logged 13,114 vs 11,810 for changed-file reads and 22,785 vs 21,559 for archive recall.
 - Frozen `internal/benchmark/baselines/v0.5.0/*.json` SHA-256 hashes matched the pre-run manifest.
 - Both temp worktrees contain only the intentional harness test addition; no production code changed.
-- Full Go test suite and `git diff --check` are still required before this report is final.
-- No provider cache hit, real cost, semantic model quality, billed savings, or live latency is claimed. No paid calls, commits, pushes, or milestone 6.8 work occurred.
+- The full release qualification is tracked separately; benchmark-specific suite and `git diff --check` passed before checkpoint.
+- No provider cache hit, real cost, semantic model quality, billed savings, or live latency is claimed. No paid calls or pushes occurred.

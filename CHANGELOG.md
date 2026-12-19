@@ -2,6 +2,26 @@
 
 All notable changes for FeatherAgent are documented here.
 
+## v0.6.0 — Agent Reliability and Context Release
+
+See `RELEASE_NOTES_v0.6.0.md` for compatibility notes, platform support and known limitations.
+
+### Added
+- Persistent goal workflows with bounded execution, review, amendments and recovery across TUI, desktop and gateway clients.
+- Progressive compaction, protected-fact retention, archive-backed recall and changed-file/repeated-read context tools.
+- Session usage persistence and cache-aware accounting that preserves unknown provider cache metrics.
+- Controlled local efficiency comparison against frozen v0.5.0, with shared-path and current-only measurements separated.
+
+### Changed
+- Application version is v0.6.0; frontend package metadata aligned to 0.6.0.
+- Restrict subagent control to parent agents and preserve goal lifecycle and usage persistence across clients.
+- Keep gateway transport at protocol `v1`; existing v0.5.0 session data remains readable without destructive migration.
+
+### Verification and limitations
+- Local release qualification includes Go tests, race tests, `go vet`, Go builds, frontend tests/type checks/build, Wails binding checks and host-supported packaging checks.
+- Automated checks do not replace manual GUI verification or native Windows/macOS qualification. Linux AMD64 remains supported, Windows AMD64 beta, and macOS AMD64/ARM64 experimental.
+- Scripted benchmark token estimates do not establish provider cache hits, billed savings, live latency or semantic model quality.
+
 ## v0.5.0 — The Graphical Interface and Gateway Release
 
 See `RELEASE_NOTES_v0.5.0.md` for upgrade notes, compatibility details and known limitations.

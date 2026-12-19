@@ -1,6 +1,6 @@
 # FeatherAgent
 
-**FeatherAgent v0.5.0 — Graphical Interface and Gateway Release**
+**FeatherAgent v0.6.0 — Agent Reliability and Context Release**
 
 FeatherAgent is a local AI coding agent with two interfaces over a shared gateway/runtime: a native desktop graphical interface and a fullscreen tiling terminal interface (TUI). It supports OpenAI-compatible providers, project-scoped sessions, permissions, terminal and file tools, web search/extraction, memory, Agent Skills, MCP integrations, subagents, persistent todos, context compaction and usage accounting.
 
@@ -208,7 +208,8 @@ Important live-update semantics:
 ## Documentation and history
 
 - [CHANGELOG.md](CHANGELOG.md) — release history.
-- [RELEASE_NOTES_v0.5.0.md](RELEASE_NOTES_v0.5.0.md) — current release notes.
+- [RELEASE_NOTES_v0.6.0.md](RELEASE_NOTES_v0.6.0.md) — current release notes.
+- [RELEASE_NOTES_v0.5.0.md](RELEASE_NOTES_v0.5.0.md) — previous release notes.
 - [SERVICE.md](SERVICE.md) — gateway lifecycle and service notes.
 - [PROTOCOL.md](PROTOCOL.md) — local network protocol.
 - [CLIENT_MIGRATION.md](CLIENT_MIGRATION.md) and [internal/client/CAPABILITIES.md](internal/client/CAPABILITIES.md) — gateway client contract.
