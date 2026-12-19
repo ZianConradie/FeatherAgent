@@ -1,4 +1,4 @@
-# FeatherAgent v0.6.0 — Agent Reliability and Context Release
+# FeatherAgent v0.6.0 — The Efficiency Update
 
 FeatherAgent v0.6.0 strengthens autonomous goal execution, context management, persistent recall, usage accounting, and delegated-agent lifecycle controls.
 
@@ -8,7 +8,7 @@ FeatherAgent v0.6.0 strengthens autonomous goal execution, context management, p
 - **Context management:** progressive compaction, protected-fact retention, changed-file reads, repeated-read reduction, and archive-backed recall.
 - **Subagent safety:** workers cannot control or recursively delegate other workers; parent-owned lifecycle and bounded admission handling remain enforced.
 - **Usage and cache accounting:** session-level usage persistence and cache-aware reporting preserve unknown provider cache values rather than treating them as zero.
-- **Benchmark qualification:** controlled local comparison against frozen v0.5.0, with optimization-sensitive shared scenarios and current-only mechanisms reported separately. Measurements are local estimates, not billed provider usage.
+- **Benchmark qualification:** controlled local comparison against frozen v0.5.0, with optimization-sensitive shared scenarios and current-only mechanisms reported separately. The measured results include regressions as well as current-only improvements; they are local estimates and not billed provider usage or general savings claims.
 - **Desktop and gateway:** retain v0.5.0 protocol `v1` compatibility and preserve existing gateway/session data during lifecycle operations.
 
 ## Compatibility and upgrade
@@ -27,10 +27,10 @@ Automated tests do not replace interactive manual platform testing.
 
 ## Known limitations
 
-- Scripted benchmark results do not measure provider cache hits, billed cost, live latency, or semantic model quality. See [COMPARATIVE_EFFICIENCY_V0.6.0.md](internal/benchmark/COMPARATIVE_EFFICIENCY_V0.6.0.md) for measured scenarios and limitations.
+- Scripted benchmark results do not measure provider cache hits/performance, billed cost, live latency, or semantic model quality. Live-provider behavior, billed costs and semantic quality remain unverified. See [COMPARATIVE_EFFICIENCY_V0.6.0.md](internal/benchmark/COMPARATIVE_EFFICIENCY_V0.6.0.md) for measured scenarios and limitations.
 - Subagents share a working tree; concurrent same-file edits still need coordination.
-- Provider-specific live behavior and manual GUI checks require separate qualification.
+- Provider-specific live behavior and manual Windows/macOS qualification remain outstanding; manual Linux TUI and desktop checks passed on Arch Linux GNOME/Wayland.
 
 ## Verification status
 
-This candidate passed Go tests, race tests, `go vet`, Go builds, frontend tests/type checks/build, Wails binding checks, and benchmark tests locally. Linux package smoke tests and GUI interaction were not run; Windows/macOS native execution and GUI behavior require their target platforms. See [RELEASE_QUALIFICATION_V0.6.0.md](RELEASE_QUALIFICATION_V0.6.0.md) before distribution.
+This candidate passed Go tests, race tests, `go vet`, Go builds, frontend tests/type checks/build, Wails binding checks, and benchmark tests locally. Linux package smoke and non-interactive mode checks passed. The maintainer reported all seven manual Linux checks passed on Arch Linux GNOME/Wayland using the package from commit `91867c7`: isolated installation and DDGS provisioning, demo TUI, mock TUI and clean exit, live gateway TUI with a localhost-only configuration, headless mock execution and session persistence, desktop GUI interaction/session selection/settings/relaunch/gateway lifecycle, and cleanup. An optional `PySocks` warning during DDGS provisioning did not prevent installation. Windows/macOS native execution and interactive GUI qualification remain outstanding. See [RELEASE_QUALIFICATION_V0.6.0.md](RELEASE_QUALIFICATION_V0.6.0.md) before distribution.

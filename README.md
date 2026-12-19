@@ -1,6 +1,6 @@
 # FeatherAgent
 
-**FeatherAgent v0.6.0 — Agent Reliability and Context Release**
+**FeatherAgent v0.6.0 — The Efficiency Update**
 
 FeatherAgent is a local AI coding agent with two interfaces over a shared gateway/runtime: a native desktop graphical interface and a fullscreen tiling terminal interface (TUI). It supports OpenAI-compatible providers, project-scoped sessions, permissions, terminal and file tools, web search/extraction, memory, Agent Skills, MCP integrations, subagents, persistent todos, context compaction and usage accounting.
 
@@ -196,7 +196,7 @@ Important live-update semantics:
 
 ## Known limitations
 
-- **Platform qualification:** Linux AMD64 is supported; Windows AMD64 is beta; macOS AMD64/ARM64 are experimental with no manual macOS qualification. Graphical desktop functionality depends on native webview/GTK runtime availability and a display session. Native service-manager integration outside the experimental Linux user unit is not implemented.
+- **Platform qualification:** Linux AMD64 is supported, and v0.6.0 passed automated Linux checks plus maintainer-reported manual Linux TUI/desktop qualification on Arch Linux GNOME/Wayland; Windows AMD64 is beta; macOS AMD64/ARM64 are experimental with no manual macOS qualification. Graphical desktop functionality depends on native webview/GTK runtime availability and a display session. Native service-manager integration outside the experimental Linux user unit is not implemented.
 - **History and replay:** bounded in-memory replay and presentation snapshots are not full transcript queries. Use persisted history paging/search for older content. Gateway restart clears live replay, queue and pending interactions; interrupted execution is not restored. Very large single records beyond the 64 MiB reconstruction limit cannot be reconstructed over the network transport.
 - **Permissions/security:** Plan-mode terminal execution remains disabled until Linux sandbox hardening isolates filesystem Unix sockets outside the private runtime path; the read-only sandbox mount intentionally exposes readable host files. No general HTML sanitizer or content-attestation layer exists for fetched web content; treat it as untrusted. Credential redaction covers client-facing DTOs/events and does not rewrite tool arguments sent to execution/provider requests.
 - **Web:** only the DDGS search provider is implemented, public HTTP(S) HTML/XHTML/text extraction only, no JavaScript rendering/auth/cookies/PDF/office documents, process-local in-memory cache, bounded download/extraction sizes and DNS/redirect restrictions that can reject valid hosts. Live web access needs an optional DDGS environment.
