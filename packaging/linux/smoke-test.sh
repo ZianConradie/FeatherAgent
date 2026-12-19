@@ -18,8 +18,9 @@ export FEATHERAGENT_PREFIX="$work/install path"
 export FEATHERAGENT_CONFIG_HOME="$user"
 cd "$work"
 bash "$pkg/install.sh"
-"$FEATHERAGENT_PREFIX/bin/featheragent" -h
-test "$("$FEATHERAGENT_PREFIX/bin/featheragent" --version)" = "v0.5.0"
+"$FEATHERAGENT_PREFIX/bin/featheragent" --help
+test "$("$FEATHERAGENT_PREFIX/bin/featheragent" --version)" = "v0.6.0"
+"$FEATHERAGENT_PREFIX/bin/featheragent" --demo --help >/dev/null
 ! ldd "$FEATHERAGENT_PREFIX/lib/featheragent/bin/featheragent" | grep -q 'not found'
 # Run a real RTK compression invocation independent of the source checkout.
 printf 'package smoke line\n%.0s' {1..100} | "$FEATHERAGENT_PREFIX/lib/featheragent/bin/feather-rtk" pipe -f go-test > "$work/rtk-output"
