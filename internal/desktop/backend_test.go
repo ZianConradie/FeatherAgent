@@ -453,25 +453,26 @@ func TestNetworkClientSupportsSecondClientAndReplaysAfterDetach(t *testing.T) {
 			t.Fatal("peer TUI-style subscription received no stream")
 		}
 	}
+	// A streamed assistant delta is persisted before the turn completes, but the
+	// gateway snapshot is built from the runtime history updated by the final
+	// context snapshot. Wait for completion so detach/reconnect observes the
+	// authoritative completed history rather than an in-flight partial turn.
 	deadline = time.After(3 * time.Second)
-	for {
-		h, e := b.api.History(context.Background(), s.ID)
-		if e == nil {
-			persisted := false
-			for _, r := range h {
-				if strings.Contains(r.Content, "hello from real gateway provider") {
-					persisted = true
-					break
-				}
-			}
-			if persisted {
-				break
-			}
-		}
+	completed := false
+	for !completed {
 		select {
+		case ev, ok := <-sub.Events:
+			if !ok {
+				t.Fatal("peer subscription closed before turn completion")
+			}
+			switch ev.Event.Type {
+			case "agent.completed":
+				completed = true
+			case "agent.failed", "agent.cancelled":
+				t.Fatalf("turn ended before completion: %s", ev.Event.Type)
+			}
 		case <-deadline:
-			t.Fatal("assistant response was not persisted before detach")
-		case <-time.After(20 * time.Millisecond):
+			t.Fatal("peer subscription did not observe turn completion")
 		}
 	}
 	b.detach() // detach GUI while gateway work/runtime remains owned by gateway.

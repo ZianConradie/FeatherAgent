@@ -4,15 +4,18 @@
 
 Qualifies the v0.6.0 release candidate from the 6.7 efficiency checkpoint, including the milestone 6.8 release qualification. No provider calls, push, tag, publication, or v0.7.0 work were performed.
 
-- **Milestone 6.8 — reopened for cross-platform requalification.** Automated verification and maintainer-reported manual Linux GUI/TUI qualification passed on Arch Linux GNOME/Wayland using the package from commit `91867c7`. Native CI run `50468489190` on commit `462c17e` then passed Linux AMD64 but failed Windows AMD64 and macOS AMD64/ARM64. Fixes for the confirmed cross-platform failures are committed locally, but native CI requalification has not yet run.
+- **Milestone 6.8 — reopened for cross-platform requalification.** Automated verification and maintainer-reported manual Linux GUI/TUI qualification passed on Arch Linux GNOME/Wayland using the package from commit `91867c7`. Native CI run `50468489190` on `462c17e` failed Windows AMD64 and macOS AMD64/ARM64. After corrective fixes, native CI run `50489850949` on `9599c52` passed Linux AMD64 and macOS ARM64, but Windows AMD64 and macOS AMD64 still failed `TestNetworkClientSupportsSecondClientAndReplaysAfterDetach` because the test synchronized on a streamed delta rather than turn completion. That test-only synchronization fix is committed locally; native CI requalification is pending.
 - **Windows AMD64 (beta):** native qualification remains outstanding; status remains beta. Native CI requalification is required for the fixes described below.
-- **macOS AMD64 and ARM64 (experimental):** native qualification remains outstanding; status remains experimental. Native CI requalification is required for the fixes described below.
+- **macOS AMD64 and ARM64 (experimental):** native qualification remains outstanding; status remains experimental. macOS ARM64 passed native CI run `50489850949`; macOS AMD64 and Windows AMD64 require requalification after the latest test-only fix.
 
 ## Automated verification (agent-run)
 
 | Gate | Result |
 |---|---|
 | Native CI run `50468489190` (`462c17e`) | **Failed cross-platform qualification.** Linux AMD64 passed; Windows AMD64 failed 185 tests; macOS AMD64 and ARM64 failed `TestDifferentialReadExactReconstruction` |
+| Native CI run `50489850949` (`9599c52`) | **Partially passed.** All four targets built and packaged. Linux AMD64 and macOS ARM64 passed; Windows AMD64 and macOS AMD64 each failed only `TestNetworkClientSupportsSecondClientAndReplaysAfterDetach` |
+| Repeated affected test after round-two fix | Passed 500 sequential runs and 50 race-detector runs (`TestNetworkClientSupportsSecondClientAndReplaysAfterDetach`) |
+| Post-round-two sequential local Go suite | Passed; `GOMAXPROCS=1`, `-count=1 -p 1 -parallel 1 ./...`, all packages |
 | Post-fix sequential local Go suite | Passed; `GOMAXPROCS=1`, `-count=1 -p 1 -parallel 1 ./...`, all packages |
 | Post-fix targeted `go vet` | Passed for `internal/archive`, `internal/tools`, `internal/integration`, `internal/desktop`, and `internal/tui` |
 | Post-fix cross-compilation | Windows AMD64 test binaries compiled for `internal/archive`, `internal/integration`, and `internal/desktop`; macOS ARM64 `internal/tools` and macOS AMD64 `internal/archive` test binaries compiled |
@@ -46,9 +49,15 @@ Native CI run `50468489190` on `462c17e` built and ran Linux AMD64, Windows AMD6
 - **Archive handle leak on Windows:** `ArchiveSession` kept an append-only file handle open after each write, so Windows rejected archive deletion/compaction renames and temporary-directory cleanup with sharing violations across archive, session, benchmark, gateway, compaction, goal mode, desktop, transport, and integration tests. Appends now open, write, fsync, and close per record, and disk compaction closes the source handle before replacing the file. A regression test checks that the archive handle is released after append and delete.
 - **Differential read test path canonicalization:** `TestDifferentialReadExactReconstruction` compared a resolved output path from `FileSystem.resolve` (`filepath.EvalSymlinks`) against an unresolved `t.TempDir()` path, producing `/private/var` versus `/var` on macOS and expanded versus 8.3-short paths on Windows. The test now computes the expected canonical path first; production resolution behavior is unchanged.
 - **Windows integration fixture shell syntax:** Production runtime integration tests embedded POSIX `for i in $(seq ...)`, `true`, and `sleep 30` commands that produced PowerShell `ParserError` failures on Windows. Test fixtures now generate equivalent PowerShell commands on Windows and POSIX shell commands elsewhere, with a focused fixture-syntax test. The production PowerShell wrapper was not changed.
-- **Test synchronization:** The desktop reconnect test now waits for the assistant response to be persisted before detaching instead of racing on the first stream delta. The TUI configuration notification test now waits for the asynchronous adapter event instead of polling with an immediate non-blocking loop under `GOMAXPROCS=1`.
+- **Test synchronization:** The TUI configuration notification test now waits for the asynchronous adapter event instead of polling with an immediate non-blocking loop under `GOMAXPROCS=1`. The desktop reconnect test was also adjusted to wait for persisted history, but that synchronization was insufficient and was corrected after native CI run `50489850949` as described below.
 
-Local Linux verification cannot substitute for native execution. After these changes are pushed, run `50468489190`-equivalent native CI on Windows AMD64 and macOS AMD64/ARM64 (plus Linux AMD64 regression) before milestone 6.8 can be recorded complete again.
+### Native CI run `50489850949` (`9599c52`) and round-two test fix
+
+All four targets built and packaged. Linux AMD64 and macOS ARM64 passed. Windows AMD64 and macOS AMD64 each failed exactly one test, `TestNetworkClientSupportsSecondClientAndReplaysAfterDetach` (`backend_test.go:497: reattached snapshot did not restore persisted assistant history`).
+
+The failure was a test synchronization race, not a production persistence or reconnection defect. During a turn, the session runtime persists each streamed `assistant_delta` record before the turn finishes, while the gateway subscription snapshot reads authoritative runtime history updated by the final `agent.context_snapshot`. The round-two test wait considered the assistant text present as soon as the streamed delta existed in `History`, so on slower platform schedules it detached and reconnected while the turn was still in flight; the snapshot then legitimately reflected the incomplete runtime history. The gateway publishes `agent.completed` only after applying the final context snapshot, so the test now waits for that terminal event before detaching and reconnecting. Production persistence/reconnection code and assertions were unchanged.
+
+Local verification passed 500 repeated runs and 50 race-detector runs of the affected test, plus the complete sequential local Go suite. Native CI requalification is still required before milestone 6.8 can be recorded complete again.
 
 ## Maintainer-reported manual Linux verification
 
@@ -119,6 +128,6 @@ featheragent --version
 
 ## Release readiness
 
-Milestone 6.8 is reopened for cross-platform qualification. Automated Linux checks passed and the maintainer reported all seven manual Linux qualification checks passed on Arch Linux GNOME/Wayland using the package from `91867c7`, but native CI run `50468489190` failed on Windows AMD64 and macOS AMD64/ARM64. The committed fixes pass the sequential local Go suite and cross-compile, but the v0.6.0 candidate is not ready for final publication until native CI requalifies all targets and this record is updated. Platform labels remain Linux AMD64 supported, Windows AMD64 beta, and macOS AMD64/ARM64 experimental.
+Milestone 6.8 is reopened for cross-platform qualification. Automated Linux checks and maintainer-reported manual Linux checks passed, but native CI run `50489850949` on `9599c52` passed Linux AMD64 and macOS ARM64 while Windows AMD64 and macOS AMD64 both failed the desktop reconnect test due to insufficient completion synchronization in the test. The corrected test passes 500 repeated runs, 50 race-detector runs, and the sequential local Go suite, but the v0.6.0 candidate is not ready for final publication until native CI requalifies all targets and this record is updated. Platform labels remain Linux AMD64 supported, Windows AMD64 beta, and macOS AMD64/ARM64 experimental.
 
 Do not claim live-provider validation, billed cost savings, provider cache benefits or semantic quality from this qualification. Native Windows/macOS qualification remains outstanding and must be described as such.
