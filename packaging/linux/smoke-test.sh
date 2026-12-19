@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 archive="${1:?archive path required}"
+archive="$(CDPATH= cd -- "$(dirname -- "$archive")" && pwd)/$(basename -- "$archive")"
+script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/fa-package-independent.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 (cd "$(dirname "$archive")" && sha256sum -c "$(basename "$archive").sha256")
@@ -33,3 +35,7 @@ test "$(cat "$FEATHERAGENT_PREFIX/lib/featheragent/sessions")" = session
 rm -f "$FEATHERAGENT_PREFIX/bin/featheragent"
 rm -rf "$FEATHERAGENT_PREFIX/lib/featheragent"
 test ! -e "$FEATHERAGENT_PREFIX/bin/featheragent"
+
+# Independent isolated runs of the installed Full, Terminal, Desktop and
+# Headless modes, each with its own package extraction and install prefix.
+bash "$script_dir/mode-smoke.sh" "$archive"

@@ -13,8 +13,42 @@ if [ ! -x "$here/bin/featheragent" ]; then
   exit 1
 fi
 
+# The intended release version comes from the application source, so a stale
+# ignored build artifact can never be packaged under a different release.
+intended_version="$(awk -F'"' '/^const version = "/ { print $2; exit }' "$here/cmd/featheragent/main.go")"
+if [ -z "$intended_version" ]; then
+  echo "could not read release version from cmd/featheragent/main.go" >&2
+  exit 1
+fi
+intended_rtk_version="$(awk '
+  /^\[package\]$/ { in_package = 1; next }
+  /^\[/ { in_package = 0 }
+  in_package && /^version = "/ { split($0, parts, "\""); print parts[2]; exit }
+' "$here/integrations/rtk/Cargo.toml")"
+if [ -z "$intended_rtk_version" ]; then
+  echo "could not read feather-rtk version from integrations/rtk/Cargo.toml" >&2
+  exit 1
+fi
+
+check_binary_versions() {
+  local stage="$1" app_binary="$2" rtk_binary="$3"
+  local app_version rtk_version
+  app_version="$("$app_binary" --version 2>/dev/null || true)"
+  if [ "$app_version" != "$intended_version" ]; then
+    echo "$stage featheragent reports version '${app_version:-unknown}', expected $intended_version; rebuild with ./setup.sh" >&2
+    exit 1
+  fi
+  rtk_version="$("$rtk_binary" --version 2>/dev/null || true)"
+  if [ "$rtk_version" != "feather-rtk $intended_rtk_version" ]; then
+    echo "$stage feather-rtk reports version '${rtk_version:-unknown}', expected feather-rtk $intended_rtk_version; rebuild with ./setup.sh" >&2
+    exit 1
+  fi
+}
+
 # Preflight every required component before replacing an existing distribution,
 # so a failed packaging run never leaves a half-written package behind.
+check_binary_versions "source" "$here/bin/featheragent" "$here/integrations/rtk/target/release/feather-rtk"
+
 for required in \
   integrations/rtk/target/release/feather-rtk \
   integrations/rtk/LICENSE \
@@ -46,6 +80,7 @@ if [ ! -x "$here/integrations/rtk/target/release/feather-rtk" ]; then
   exit 1
 fi
 cp "$here/integrations/rtk/target/release/feather-rtk" "$out/bin/feather-rtk"
+check_binary_versions "packaged" "$out/bin/featheragent" "$out/bin/feather-rtk"
 cp "$here/integrations/rtk/LICENSE" "$out/LICENSE-rtk"
 cp "$here/integrations/rtk/ATTRIBUTION.md" "$out/rtk-ATTRIBUTION.md"
 
