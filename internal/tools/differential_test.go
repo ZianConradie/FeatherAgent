@@ -147,6 +147,11 @@ func numberedLines(n int) string {
 func TestDifferentialReadExactReconstruction(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "edit.txt")
+	resolvedPath, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path = filepath.Join(resolvedPath, "edit.txt")
 	oldContent := numberedLines(80)
 	writeFixture(t, path, oldContent)
 	fs, err := NewFileSystem(dir)

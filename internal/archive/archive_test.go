@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -1105,6 +1106,60 @@ func TestSaveAfterRealMemoryEviction(t *testing.T) {
 			t.Fatalf("record %d content mismatch after eviction+restart", i)
 		}
 	}
+}
+
+// assertArchiveHandleReleased catches persistent archive handles. Windows
+// refuses rename while a handle is open; Linux exposes open handles via
+// /proc/self/fd.
+func assertArchiveHandleReleased(t *testing.T, path string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		moved := path + ".handle-check"
+		if err := os.Rename(path, moved); err != nil {
+			t.Fatalf("archive file handle retained: %v", err)
+		}
+		if err := os.Rename(moved, path); err != nil {
+			t.Fatalf("restore archive rename: %v", err)
+		}
+		return
+	}
+	if runtime.GOOS != "linux" {
+		return
+	}
+	canonical := path
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		canonical = resolved
+	}
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		target, err := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
+		if err != nil {
+			continue
+		}
+		if target == path || target == canonical {
+			t.Fatalf("archive file handle retained: %s", path)
+		}
+	}
+}
+
+func TestArchiveSessionReleasesHandlesForAppendAndDelete(t *testing.T) {
+	tmpDir := t.TempDir()
+	store := NewArchiveStore(tmpDir)
+	session := NewArchiveSession("test-session", store)
+
+	record, err := session.AddUserMessage("persist me", "")
+	if err != nil {
+		t.Fatalf("add record: %v", err)
+	}
+	path := filepath.Join(tmpDir, "test-session.archive.jsonl")
+	assertArchiveHandleReleased(t, path)
+	if err := session.Delete(record.ID); err != nil {
+		t.Fatalf("delete record: %v", err)
+	}
+	assertArchiveHandleReleased(t, path)
 }
 
 // TestBoundedLoadAndPaginatedRetrieval verifies that startup and paginated

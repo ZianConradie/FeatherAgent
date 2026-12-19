@@ -2,16 +2,20 @@
 
 ## Scope and status
 
-Qualifies the v0.6.0 release candidate from the 6.7 efficiency checkpoint, including the milestone 6.8 Linux release qualification. No provider calls, push, tag, publication, or v0.7.0 work were performed.
+Qualifies the v0.6.0 release candidate from the 6.7 efficiency checkpoint, including the milestone 6.8 release qualification. No provider calls, push, tag, publication, or v0.7.0 work were performed.
 
-- **Milestone 6.8 — Linux release qualification: complete.** Automated verification passed, and the maintainer completed manual Linux GUI/TUI qualification on a real Arch Linux GNOME/Wayland desktop using the packaged release candidate from commit `91867c7`.
-- **Windows AMD64 (beta):** native qualification remains outstanding; status remains beta.
-- **macOS AMD64 and ARM64 (experimental):** native qualification remains outstanding; status remains experimental.
+- **Milestone 6.8 — reopened for cross-platform requalification.** Automated verification and maintainer-reported manual Linux GUI/TUI qualification passed on Arch Linux GNOME/Wayland using the package from commit `91867c7`. Native CI run `50468489190` on commit `462c17e` then passed Linux AMD64 but failed Windows AMD64 and macOS AMD64/ARM64. Fixes for the confirmed cross-platform failures are committed locally, but native CI requalification has not yet run.
+- **Windows AMD64 (beta):** native qualification remains outstanding; status remains beta. Native CI requalification is required for the fixes described below.
+- **macOS AMD64 and ARM64 (experimental):** native qualification remains outstanding; status remains experimental. Native CI requalification is required for the fixes described below.
 
 ## Automated verification (agent-run)
 
 | Gate | Result |
 |---|---|
+| Native CI run `50468489190` (`462c17e`) | **Failed cross-platform qualification.** Linux AMD64 passed; Windows AMD64 failed 185 tests; macOS AMD64 and ARM64 failed `TestDifferentialReadExactReconstruction` |
+| Post-fix sequential local Go suite | Passed; `GOMAXPROCS=1`, `-count=1 -p 1 -parallel 1 ./...`, all packages |
+| Post-fix targeted `go vet` | Passed for `internal/archive`, `internal/tools`, `internal/integration`, `internal/desktop`, and `internal/tui` |
+| Post-fix cross-compilation | Windows AMD64 test binaries compiled for `internal/archive`, `internal/integration`, and `internal/desktop`; macOS ARM64 `internal/tools` and macOS AMD64 `internal/archive` test binaries compiled |
 | Go test suite | Passed after version update; 1,009 tests, 41 packages |
 | Go race suite | Passed after version update; 1,009 tests, 41 packages |
 | `go vet` | Passed after version update |
@@ -34,6 +38,17 @@ Qualifies the v0.6.0 release candidate from the 6.7 efficiency checkpoint, inclu
 - **Terminal mode automated coverage:** installed independently and exercised with `featheragent --mock --tui` and `featheragent --demo` in a pseudo-terminal. Verified TUI rendering (`mode mock`/`mode demo`), a completed mock turn (`FeatherAgent mock run`), simulated demo output, and clean `/quit` exit with no gateway process or connection metadata created.
 - **Desktop mode automated coverage:** installed independently, verified `featheragent desktop extra` argument rejection, and verified `featheragent desktop` reaches the native Wails/GTK window layer (`Platform Info`) and fails cleanly with a non-zero status when `DISPLAY=:9999` is unavailable; gateway cleanup left status stopped. Interactive window rendering, mouse/keyboard interaction, settings and relaunch are not covered by this automated check and are reported under maintainer manual verification below.
 - **Headless mode automated coverage:** installed independently and ran `featheragent --headless --mock "safe local prompt"`. Verified completion output, session ID, persisted session under the isolated config root, no alternate-screen TUI escape sequences, no gateway or connection metadata, and session listing.
+
+## Native CI failures and corrective changes
+
+Native CI run `50468489190` on `462c17e` built and ran Linux AMD64, Windows AMD64, and macOS AMD64/ARM64, but the Go test step failed outside Linux.
+
+- **Archive handle leak on Windows:** `ArchiveSession` kept an append-only file handle open after each write, so Windows rejected archive deletion/compaction renames and temporary-directory cleanup with sharing violations across archive, session, benchmark, gateway, compaction, goal mode, desktop, transport, and integration tests. Appends now open, write, fsync, and close per record, and disk compaction closes the source handle before replacing the file. A regression test checks that the archive handle is released after append and delete.
+- **Differential read test path canonicalization:** `TestDifferentialReadExactReconstruction` compared a resolved output path from `FileSystem.resolve` (`filepath.EvalSymlinks`) against an unresolved `t.TempDir()` path, producing `/private/var` versus `/var` on macOS and expanded versus 8.3-short paths on Windows. The test now computes the expected canonical path first; production resolution behavior is unchanged.
+- **Windows integration fixture shell syntax:** Production runtime integration tests embedded POSIX `for i in $(seq ...)`, `true`, and `sleep 30` commands that produced PowerShell `ParserError` failures on Windows. Test fixtures now generate equivalent PowerShell commands on Windows and POSIX shell commands elsewhere, with a focused fixture-syntax test. The production PowerShell wrapper was not changed.
+- **Test synchronization:** The desktop reconnect test now waits for the assistant response to be persisted before detaching instead of racing on the first stream delta. The TUI configuration notification test now waits for the asynchronous adapter event instead of polling with an immediate non-blocking loop under `GOMAXPROCS=1`.
+
+Local Linux verification cannot substitute for native execution. After these changes are pushed, run `50468489190`-equivalent native CI on Windows AMD64 and macOS AMD64/ARM64 (plus Linux AMD64 regression) before milestone 6.8 can be recorded complete again.
 
 ## Maintainer-reported manual Linux verification
 
@@ -97,13 +112,13 @@ featheragent --version
 
 - **Live-provider behavior** was not tested. No paid provider requests were made.
 - **Billed costs, provider cache performance/hits, live latency and semantic model quality** remain unverified. Scripted local token estimates and current-only comparisons are not provider usage or savings claims.
-- **Windows AMD64** remains beta; native build/package and interactive manual qualification remain outstanding.
-- **macOS AMD64 and ARM64** remain experimental; native build/package and interactive manual qualification remain outstanding.
+- **Windows AMD64** remains beta; native CI requalification of the cross-platform fixes, native build/package verification, and interactive manual qualification remain outstanding.
+- **macOS AMD64 and ARM64** remain experimental; native CI requalification of the cross-platform fixes, native build/package verification, and interactive manual qualification remain outstanding.
 - The optional `PySocks` warning during DDGS provisioning is non-blocking but should be documented or cleaned up in a future maintenance change.
 - The Linux archive must be rebuilt from the final documentation commit before publication so bundled notes match the release commit.
 
 ## Release readiness
 
-Milestone 6.8 is complete for Linux AMD64: automated verification passed and the maintainer reported all seven manual Linux qualification checks passed on Arch Linux GNOME/Wayland using the package from `91867c7`. The v0.6.0 candidate is ready for final publication steps as a Linux-supported release, with Windows AMD64 labeled beta and macOS AMD64/ARM64 labeled experimental.
+Milestone 6.8 is reopened for cross-platform qualification. Automated Linux checks passed and the maintainer reported all seven manual Linux qualification checks passed on Arch Linux GNOME/Wayland using the package from `91867c7`, but native CI run `50468489190` failed on Windows AMD64 and macOS AMD64/ARM64. The committed fixes pass the sequential local Go suite and cross-compile, but the v0.6.0 candidate is not ready for final publication until native CI requalifies all targets and this record is updated. Platform labels remain Linux AMD64 supported, Windows AMD64 beta, and macOS AMD64/ARM64 experimental.
 
 Do not claim live-provider validation, billed cost savings, provider cache benefits or semantic quality from this qualification. Native Windows/macOS qualification remains outstanding and must be described as such.

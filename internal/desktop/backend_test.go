@@ -453,6 +453,27 @@ func TestNetworkClientSupportsSecondClientAndReplaysAfterDetach(t *testing.T) {
 			t.Fatal("peer TUI-style subscription received no stream")
 		}
 	}
+	deadline = time.After(3 * time.Second)
+	for {
+		h, e := b.api.History(context.Background(), s.ID)
+		if e == nil {
+			persisted := false
+			for _, r := range h {
+				if strings.Contains(r.Content, "hello from real gateway provider") {
+					persisted = true
+					break
+				}
+			}
+			if persisted {
+				break
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatal("assistant response was not persisted before detach")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 	b.detach() // detach GUI while gateway work/runtime remains owned by gateway.
 	reconnected, err := peer.Subscribe(context.Background(), s.ID, 0)
 	if err != nil {

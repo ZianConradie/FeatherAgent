@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -547,13 +548,15 @@ func TestClientSettingsLayerScopeInheritanceAndNotifications(t *testing.T) {
 		t.Fatalf("project stopped inheriting global budget: %+v", pv.Budget)
 	}
 	found := false
-	for i := 0; i < 8; i++ {
+	deadline := time.After(2 * time.Second)
+	for !found {
 		select {
 		case ev := <-other.attachment.Events:
 			if ev.Event.Type == "config.changed" {
 				found = true
 			}
-		default:
+		case <-deadline:
+			t.Fatal("attached client missed configuration notification")
 		}
 	}
 	if !found {

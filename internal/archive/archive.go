@@ -205,10 +205,6 @@ type ArchiveSession struct {
 	// evicted counts records persisted on disk but dropped from the cache, so
 	// the session record limit stays O(1) without rescanning the whole file.
 	evicted int
-	// closedFile is the currently open file for append-only writes.
-	closedFile *os.File
-	// fileMu protects access to closedFile.
-	fileMu sync.Mutex
 	// disabled indicates the archive is disabled because persistence or
 	// initialization failed. Disabled archives are never used for optimizations.
 	disabled bool
@@ -376,10 +372,9 @@ func (a *ArchiveSession) loadFromReaderBounded(r io.Reader) ([]ArchiveRecord, in
 }
 
 // appendToFile appends a JSONL record to the archive file with fsync for crash safety.
+// The file is opened and closed for each append so Windows does not retain a
+// handle that blocks archive removal, compaction or directory cleanup.
 func (a *ArchiveSession) appendToFile(record ArchiveRecord) error {
-	a.fileMu.Lock()
-	defer a.fileMu.Unlock()
-
 	if a.IsDisabled() {
 		if err := a.LastError(); err != nil {
 			return fmt.Errorf("archive is disabled: %w", err)
@@ -393,40 +388,30 @@ func (a *ArchiveSession) appendToFile(record ArchiveRecord) error {
 	}
 
 	path := SessionArchivePath(a.Store, a.SessionID)
-	var err error
-	if a.closedFile == nil {
-		a.closedFile, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, FilePerms)
-		if err != nil {
-			a.fail(err)
-			return err
-		}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, FilePerms)
+	if err != nil {
+		a.fail(err)
+		return err
 	}
 
-	encoder := json.NewEncoder(a.closedFile)
+	encoder := json.NewEncoder(file)
 	if err := encoder.Encode(record); err != nil {
+		_ = file.Close()
 		a.fail(err)
 		return err
 	}
 
 	// fsync for crash safety
-	if err := a.closedFile.Sync(); err != nil {
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		a.fail(err)
+		return err
+	}
+	if err := file.Close(); err != nil {
 		a.fail(err)
 		return err
 	}
 
-	return nil
-}
-
-// closeFile closes the append-only file handle.
-func (a *ArchiveSession) closeFile() error {
-	a.fileMu.Lock()
-	defer a.fileMu.Unlock()
-
-	if a.closedFile != nil {
-		err := a.closedFile.Close()
-		a.closedFile = nil
-		return err
-	}
 	return nil
 }
 
@@ -1079,10 +1064,6 @@ func (a *ArchiveSession) Delete(recordID string) error {
 		return errors.New("archive is disabled")
 	}
 
-	if err := a.closeFile(); err != nil {
-		a.fail(err)
-		return err
-	}
 	found, owned, err := a.compactDiskFile(recordID)
 	if err != nil {
 		a.fail(err)
@@ -1175,6 +1156,11 @@ func (a *ArchiveSession) compactDiskFile(recordID string) (found bool, owned boo
 	if err := tmpFile.Close(); err != nil {
 		return false, true, err
 	}
+	// Close the source archive before replacing it; Windows rejects rename over
+	// a path that still has an open handle.
+	if err := diskFile.Close(); err != nil {
+		return false, true, err
+	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		return false, true, err
 	}
@@ -1224,10 +1210,6 @@ func (a *ArchiveSession) truncateFile() error {
 	if a.IsDisabled() {
 		return nil
 	}
-	if err := a.closeFile(); err != nil {
-		return err
-	}
-
 	path := SessionArchivePath(a.Store, a.SessionID)
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, FilePerms)
 	if err != nil {
@@ -1254,16 +1236,6 @@ func (a *ArchiveSession) Save() error {
 		}
 		return ErrArchiveDisabled
 	}
-
-	a.fileMu.Lock()
-	if a.closedFile != nil {
-		if err := a.closedFile.Sync(); err != nil {
-			a.fileMu.Unlock()
-			a.fail(err)
-			return err
-		}
-	}
-	a.fileMu.Unlock()
 
 	if len(a.records) == 0 {
 		return nil

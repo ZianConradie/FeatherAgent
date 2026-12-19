@@ -20,7 +20,7 @@ See `RELEASE_NOTES_v0.6.0.md` for compatibility notes, platform support and know
 ### Verification and limitations
 - Local release qualification includes Go tests, race tests, `go vet`, Go builds, frontend tests/type checks/build, Wails binding checks, benchmark tests and host-supported packaging checks.
 - Automated Linux package smoke and isolated Full, Terminal, Desktop and Headless mode checks passed. The maintainer reported all seven manual Linux checks passed on Arch Linux GNOME/Wayland using the package from commit `91867c7`; an optional `PySocks` warning during DDGS provisioning did not prevent installation.
-- Automated checks do not replace manual GUI verification or native Windows/macOS qualification. Linux AMD64 remains supported, Windows AMD64 beta, and macOS AMD64/ARM64 experimental; native Windows/macOS qualification remains outstanding.
+- Native CI run `50468489190` on commit `462c17e` passed Linux AMD64 but failed Windows AMD64 and macOS AMD64/ARM64. Fixes for an archive handle leak, test path canonicalization, POSIX-only integration test commands, and test synchronization pass the sequential local Go suite and cross-compile; native CI requalification is pending and milestone 6.8 remains reopened. Automated checks do not replace manual GUI verification or native Windows/macOS qualification. Linux AMD64 remains supported, Windows AMD64 beta, and macOS AMD64/ARM64 experimental; native Windows/macOS qualification remains outstanding.
 - Scripted benchmark token estimates do not establish live-provider behavior, provider cache hits/performance, billed costs/savings, live latency or semantic model quality. No paid provider requests were made.
 
 ## v0.5.0 — The Graphical Interface and Gateway Release

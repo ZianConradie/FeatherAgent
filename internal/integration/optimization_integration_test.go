@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -109,6 +110,51 @@ func extractHeaderField(content, key string) string {
 	return ""
 }
 
+func fixtureLoop(goos, prefix string, start, end int, suffix string) string {
+	if goos == "windows" {
+		return fmt.Sprintf(`%d..%d | ForEach-Object { "%s $_%s" }`, start, end, prefix, suffix)
+	}
+	return fmt.Sprintf(`i=%d; while [ "$i" -le %d ]; do echo "%s $i%s"; i=$((i+1)); done`, start, end, prefix, suffix)
+}
+
+func fixtureEcho(goos, text string) string {
+	if goos == "windows" {
+		return "Write-Output '" + strings.ReplaceAll(text, "'", "''") + "'"
+	}
+	return `echo "` + strings.ReplaceAll(text, `"`, `\"`) + `"`
+}
+
+func fixtureExit(code int) string {
+	return fmt.Sprintf("exit %d", code)
+}
+
+func fixtureSleep(goos string, seconds int) string {
+	if goos == "windows" {
+		return fmt.Sprintf("Start-Sleep -Seconds %d", seconds)
+	}
+	return fmt.Sprintf("sleep %d", seconds)
+}
+
+func TestTerminalFixtureCommandsUsePlatformSyntax(t *testing.T) {
+	unixLoop := fixtureLoop("linux", "MARKER", 1, 3, " tail")
+	if !strings.Contains(unixLoop, `while [ "$i" -le 3 ]`) || !strings.Contains(unixLoop, `echo "MARKER $i tail"`) {
+		t.Fatalf("unix fixture loop is not POSIX shell syntax: %s", unixLoop)
+	}
+	winLoop := fixtureLoop("windows", "MARKER", 1, 3, " tail")
+	if !strings.Contains(winLoop, "1..3 | ForEach-Object") || !strings.Contains(winLoop, `"MARKER $_ tail"`) {
+		t.Fatalf("windows fixture loop is not PowerShell syntax: %s", winLoop)
+	}
+	if got := fixtureExit(0); got != "exit 0" {
+		t.Fatalf("empty fixture command = %q", got)
+	}
+	if got := fixtureSleep("windows", 30); got != "Start-Sleep -Seconds 30" {
+		t.Fatalf("windows fixture sleep = %q", got)
+	}
+	if got := fixtureSleep("linux", 30); got != "sleep 30" {
+		t.Fatalf("unix fixture sleep = %q", got)
+	}
+}
+
 func TestProductionRuntimeIntelligentToolOutputFlow(t *testing.T) {
 	workDir := t.TempDir()
 	store, meta := newStore(t, workDir)
@@ -118,9 +164,17 @@ func TestProductionRuntimeIntelligentToolOutputFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	repeatCmd := `for i in $(seq 1 80); do echo "REPEAT_CMD_MARKER $i"; done`
-	largeCmd := `for i in $(seq 1 300); do echo "noise filler line $i padding padding padding padding"; done; echo "FAIL ASSERT_MARKER expected 1"; echo "warning: WARN_MARKER"; echo "error: ERROR_MARKER"; for i in $(seq 301 600); do echo "noise filler line $i padding padding padding padding"; done`
-	failCmd := `echo FAILED_DIAG_MARKER; exit 7`
+	goos := goruntime.GOOS
+	repeatCmd := fixtureLoop(goos, "REPEAT_CMD_MARKER", 1, 80, "")
+	largeCmd := strings.Join([]string{
+		fixtureLoop(goos, "noise filler line", 1, 300, " padding padding padding padding"),
+		fixtureEcho(goos, "FAIL ASSERT_MARKER expected 1"),
+		fixtureEcho(goos, "warning: WARN_MARKER"),
+		fixtureEcho(goos, "error: ERROR_MARKER"),
+		fixtureLoop(goos, "noise filler line", 301, 600, " padding padding padding padding"),
+	}, "; ")
+	failCmd := fixtureEcho(goos, "FAILED_DIAG_MARKER") + "; " + fixtureExit(7)
+	emptyCmd := fixtureExit(0)
 
 	changed := strings.Replace(initial, "stable file line 010\n", "stable file line 010 CHANGED_MARKER\n", 1)
 	changed = strings.Replace(changed, "stable file line 050\n", "stable file line 050\ninserted line\n", 1)
@@ -137,7 +191,7 @@ func TestProductionRuntimeIntelligentToolOutputFlow(t *testing.T) {
 		{call: toolCall("term-large", "terminal", fmt.Sprintf(`{"command":%q}`, largeCmd))},
 		{call: toolCall("term-fail-1", "terminal", fmt.Sprintf(`{"command":%q}`, failCmd))},
 		{call: toolCall("term-fail-2", "terminal", fmt.Sprintf(`{"command":%q}`, failCmd))},
-		{call: toolCall("term-empty", "terminal", `{"command":"true"}`)},
+		{call: toolCall("term-empty", "terminal", fmt.Sprintf(`{"command":%q}`, emptyCmd))},
 	}}
 
 	runtime := buildSessionRuntime(t, workDir, meta.ID, store)
@@ -395,7 +449,8 @@ func TestProductionRuntimeArchiveFailureFallbackAndCancellation(t *testing.T) {
 	runtime := buildSessionRuntime(t, workDir, meta.ID, store)
 
 	var runtimeRef *sessions.Runtime = runtime
-	bodyCmd := `for i in $(seq 1 80); do echo "FALLBACK_BODY_MARKER $i"; done`
+	goos := goruntime.GOOS
+	bodyCmd := fixtureLoop(goos, "FALLBACK_BODY_MARKER", 1, 80, "")
 	provider := &optimizationProvider{
 		steps: []optimizationStep{
 			{call: toolCall("fallback-term", "terminal", fmt.Sprintf(`{"command":%q}`, bodyCmd))},
@@ -442,7 +497,7 @@ func TestProductionRuntimeArchiveFailureFallbackAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	slowProvider := &optimizationProvider{steps: []optimizationStep{
-		{call: toolCall("slow", "terminal", `{"command":"sleep 30"}`)},
+		{call: toolCall("slow", "terminal", fmt.Sprintf(`{"command":%q}`, fixtureSleep(goruntime.GOOS, 30)))},
 	}}
 	runtime.Agent.Provider = slowProvider
 	eventsCh, resultCh := runtime.Run(ctx, "start slow command")
