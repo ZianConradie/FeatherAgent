@@ -11,10 +11,10 @@ import (
 // non-secret account boundary identifier (for example a hash or configured
 // label); raw credentials are never stored in observer state.
 type Partition struct {
-	Provider   string
-	Account    string
-	Model      string
-	SessionID  string
+	Provider  string
+	Account   string
+	Model     string
+	SessionID string
 }
 
 // CacheStateStatus distinguishes observed hits/misses from estimates and
@@ -31,34 +31,34 @@ const (
 
 // CacheState is a bounded snapshot of cache state for one partition/agent.
 type CacheState struct {
-	Partition         Partition
-	AgentID           string
-	Category          string
-	Fingerprint       string
-	ToolsFingerprint  string
-	MessageCount      int
-	ObservedRequests  int
-	PrefixMatched     bool
-	LastRequestAt     time.Time
-	LastObservedAt    time.Time
-	LastInputTokens   int
-	LastCachedTokens  int
-	LastUncachedTokens int
+	Partition               Partition
+	AgentID                 string
+	Category                string
+	Fingerprint             string
+	ToolsFingerprint        string
+	MessageCount            int
+	ObservedRequests        int
+	PrefixMatched           bool
+	LastRequestAt           time.Time
+	LastObservedAt          time.Time
+	LastInputTokens         int
+	LastCachedTokens        int
+	LastUncachedTokens      int
 	LastCacheCreationTokens int
-	LastOutputTokens  int
-	Reported          bool
-	CachedKnown       bool
-	CacheCreationKnown bool
-	ProviderCostUSD   *float64
-	ConfirmedHit      bool
-	ConfirmedMiss     bool
-	EstimatedHit      bool
-	Unknown           bool
-	Expired           bool
-	EstimatedExpiresAt time.Time
-	ExpirationKnown   bool
-	ExpirationUncertain bool
-	Status            CacheStateStatus
+	LastOutputTokens        int
+	Reported                bool
+	CachedKnown             bool
+	CacheCreationKnown      bool
+	ProviderCostUSD         *float64
+	ConfirmedHit            bool
+	ConfirmedMiss           bool
+	EstimatedHit            bool
+	Unknown                 bool
+	Expired                 bool
+	EstimatedExpiresAt      time.Time
+	ExpirationKnown         bool
+	ExpirationUncertain     bool
+	Status                  CacheStateStatus
 }
 
 // RequestObservation is returned by ObserveRequest and must be passed to
@@ -77,13 +77,13 @@ type RequestObservation struct {
 // retaining full request contexts. State is bounded by MaxPartitions and each
 // partition retains only one latest observation snapshot.
 type Observer struct {
-	mu           sync.Mutex
-	now          func() time.Time
-	capabilities func(provider, model string) CacheCapability
+	mu            sync.Mutex
+	now           func() time.Time
+	capabilities  func(provider, model string) CacheCapability
 	maxPartitions int
-	order        []partitionKey
-	partitions   map[partitionKey]*partitionState
-	closed       bool
+	order         []partitionKey
+	partitions    map[partitionKey]*partitionState
+	closed        bool
 }
 
 type partitionKey struct {
@@ -92,14 +92,14 @@ type partitionKey struct {
 }
 
 type partitionState struct {
-	fingerprinter   *PrefixFingerprinter
+	fingerprinter    *PrefixFingerprinter
 	observedRequests int
-	state           CacheState
-	lastExpires   time.Time
-	lastExpKnown  bool
-	lastCached    int
-	lastCachedKnown bool
-	hadHit        bool
+	state            CacheState
+	lastExpires      time.Time
+	lastExpKnown     bool
+	lastCached       int
+	lastCachedKnown  bool
+	hadHit           bool
 }
 
 // ObserverOptions configures an Observer. Capabilities may be nil, in which
@@ -354,11 +354,11 @@ func (o *Observer) State(partition Partition, agentID string) CacheState {
 	state, ok := o.partitions[key]
 	if !ok {
 		return CacheState{
-			Partition:  partition,
-			AgentID:    agentID,
-			Unknown:    true,
+			Partition:           partition,
+			AgentID:             agentID,
+			Unknown:             true,
 			ExpirationUncertain: true,
-			Status:     CacheStatusUnknown,
+			Status:              CacheStatusUnknown,
 		}
 	}
 	capability := o.capabilityFor(partition.Provider, partition.Model)

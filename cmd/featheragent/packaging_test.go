@@ -62,6 +62,7 @@ func packagingFixture(t *testing.T, appVersion, rtkVersion string) string {
 		"README.md",
 		"SERVICE.md",
 		"PROTOCOL.md",
+		"RELEASE_NOTES_v0.6.1.md",
 		"RELEASE_NOTES_v0.6.0.md",
 		"LIVE_BENCHMARK.md",
 		"TOKEN_BENCHMARK.md",
@@ -154,11 +155,11 @@ func TestPackDistRejectsStaleBinaryVersions(t *testing.T) {
 	}
 
 	t.Run("stale application binary", func(t *testing.T) {
-		root := packagingFixture(t, "v0.6.0", "0.1.0")
+		root := packagingFixture(t, "v0.6.1", "0.1.0")
 		sentinel := filepath.Join(root, "dist", "featheragent", "sentinel")
 		writeFile(t, sentinel, "keep")
 		writeFile(t, filepath.Join(root, "cmd", "featheragent", "main.go"),
-			"package main\n\nconst version = \"v0.6.0\"\n")
+			"package main\n\nconst version = \"v0.6.1\"\n")
 		writeExecutable(t, filepath.Join(root, "bin", "featheragent"),
 			"#!/usr/bin/env bash\nprintf '%s\\n' v0.5.0\n")
 
@@ -166,7 +167,7 @@ func TestPackDistRejectsStaleBinaryVersions(t *testing.T) {
 		if err == nil {
 			t.Fatalf("pack-dist succeeded with stale featheragent binary:\n%s", out)
 		}
-		if !strings.Contains(out, "v0.5.0") || !strings.Contains(out, "v0.6.0") {
+		if !strings.Contains(out, "v0.5.0") || !strings.Contains(out, "v0.6.1") {
 			t.Fatalf("version mismatch diagnostic missing versions:\n%s", out)
 		}
 		if data, readErr := os.ReadFile(sentinel); readErr != nil || string(data) != "keep" {
@@ -175,7 +176,7 @@ func TestPackDistRejectsStaleBinaryVersions(t *testing.T) {
 	})
 
 	t.Run("stale RTK binary", func(t *testing.T) {
-		root := packagingFixture(t, "v0.6.0", "0.1.0")
+		root := packagingFixture(t, "v0.6.1", "0.1.0")
 		writeExecutable(t, filepath.Join(root, "integrations", "rtk", "target", "release", "feather-rtk"),
 			"#!/usr/bin/env bash\nprintf '%s\\n' 'feather-rtk 0.0.9'\n")
 
@@ -189,7 +190,7 @@ func TestPackDistRejectsStaleBinaryVersions(t *testing.T) {
 	})
 
 	t.Run("matching versions package and validate", func(t *testing.T) {
-		root := packagingFixture(t, "v0.6.0", "0.1.0")
+		root := packagingFixture(t, "v0.6.1", "0.1.0")
 		out, err := runPackDist(t, root)
 		if err != nil {
 			t.Fatalf("pack-dist failed for matching versions: %v\n%s", err, out)
@@ -201,7 +202,7 @@ func TestPackDistRejectsStaleBinaryVersions(t *testing.T) {
 			t.Fatalf("checksum missing: %v", err)
 		}
 		version, err := exec.Command(filepath.Join(root, "dist", "featheragent", "bin", "featheragent"), "--version").CombinedOutput()
-		if err != nil || strings.TrimSpace(string(version)) != "v0.6.0" {
+		if err != nil || strings.TrimSpace(string(version)) != "v0.6.1" {
 			t.Fatalf("packaged version = %q, %v", version, err)
 		}
 	})

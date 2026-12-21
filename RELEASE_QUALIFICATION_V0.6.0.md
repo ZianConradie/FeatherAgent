@@ -1,5 +1,7 @@
 # FeatherAgent v0.6.0 release qualification
 
+> Historical qualification record. The interactive Windows qualification listed as outstanding below was completed by the maintainer on December 21, 2026, and Windows AMD64 was promoted to supported in v0.6.1. See [RELEASE_QUALIFICATION_V0.6.1.md](RELEASE_QUALIFICATION_V0.6.1.md) for the v0.6.1 release candidate evidence and current platform status.
+
 ## Scope and status
 
 Qualifies the v0.6.0 release candidate from the 6.7 efficiency checkpoint, including the milestone 6.8 release qualification. No provider calls, push, tag, publication, or v0.7.0 work were performed.

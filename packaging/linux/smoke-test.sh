@@ -13,7 +13,7 @@ pkg="$work/featheragent"
 file "$pkg/bin/featheragent" | grep -q 'x86-64'
 file "$pkg/bin/feather-rtk" | grep -q 'x86-64'
 test -f "$pkg/share/ddgs/ddgs_bridge.py" -a -f "$pkg/LICENSE-rtk" -a -f "$pkg/FeatherAgent-SKILL.md"
-test -f "$pkg/README.md" -a -f "$pkg/SERVICE.md" -a -f "$pkg/PROTOCOL.md" -a -f "$pkg/RELEASE_NOTES_v0.6.0.md"
+test -f "$pkg/README.md" -a -f "$pkg/SERVICE.md" -a -f "$pkg/PROTOCOL.md" -a -f "$pkg/RELEASE_NOTES_v0.6.1.md"
 test ! -e "$pkg/bin/rssmeasure"
 user="$work/user data"; mkdir -p "$user"
 export FEATHERAGENT_PREFIX="$work/install path"
@@ -21,7 +21,7 @@ export FEATHERAGENT_CONFIG_HOME="$user"
 cd "$work"
 bash "$pkg/install.sh"
 "$FEATHERAGENT_PREFIX/bin/featheragent" --help >/dev/null
-test "$("$FEATHERAGENT_PREFIX/bin/featheragent" --version)" = "v0.6.0"
+test "$("$FEATHERAGENT_PREFIX/bin/featheragent" --version)" = "v0.6.1"
 "$FEATHERAGENT_PREFIX/bin/featheragent" --demo --help >/dev/null
 ! ldd "$FEATHERAGENT_PREFIX/lib/featheragent/bin/featheragent" | grep -q 'not found'
 # Run a real RTK compression invocation independent of the source checkout.

@@ -15,9 +15,9 @@ import (
 type Support string
 
 const (
-	SupportUnknown    Support = "unknown"
-	SupportAutomatic  Support = "automatic"
-	SupportExplicit   Support = "explicit"
+	SupportUnknown     Support = "unknown"
+	SupportAutomatic   Support = "automatic"
+	SupportExplicit    Support = "explicit"
 	SupportUnsupported Support = "unsupported"
 )
 
@@ -35,22 +35,22 @@ const (
 // Unknown fields remain unknown: false Known flags are never treated as zero
 // lifetime, zero price or guaranteed cache hits.
 type CacheCapability struct {
-	Support                 Support
-	Matching                Matching
-	MinPrefixTokens         int
-	MinPrefixKnown          bool
-	BlockGranularityTokens  int
-	GranularityKnown        bool
-	Lifetime                time.Duration
-	LifetimeKnown           bool
-	LifetimeBehavior        string // "ttl", "best-effort" or "unknown"
-	Automatic               bool
-	Explicit                bool
-	RefreshSupported        bool
-	RefreshKnown            bool
-	Controls                []string
-	UsageFields             []string
-	Source                  string
+	Support                Support
+	Matching               Matching
+	MinPrefixTokens        int
+	MinPrefixKnown         bool
+	BlockGranularityTokens int
+	GranularityKnown       bool
+	Lifetime               time.Duration
+	LifetimeKnown          bool
+	LifetimeBehavior       string // "ttl", "best-effort" or "unknown"
+	Automatic              bool
+	Explicit               bool
+	RefreshSupported       bool
+	RefreshKnown           bool
+	Controls               []string
+	UsageFields            []string
+	Source                 string
 }
 
 // UnknownCapability is the conservative default for any endpoint whose cache

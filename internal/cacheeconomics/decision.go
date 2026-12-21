@@ -31,11 +31,11 @@ type Candidate struct {
 // fixed round count: callers should derive it from observed session behavior
 // and expose uncertainty via ExpirationUncertainty and CacheHitProbability.
 type Forecast struct {
-	ExpectedRequests              float64
-	GrowthTokensPerRequest        int
-	CacheHitProbability           float64
-	ExpirationUncertainty        float64
-	CacheExpired                  bool
+	ExpectedRequests               float64
+	GrowthTokensPerRequest         int
+	CacheHitProbability            float64
+	ExpirationUncertainty          float64
+	CacheExpired                   bool
 	ExpectedOutputTokensPerRequest int
 }
 
@@ -53,15 +53,15 @@ type DecisionInput struct {
 // provider-reported invoice: USD is a local model estimate from normalized
 // tokens and configured prices.
 type ExpectedCost struct {
-	USD                  float64
-	Known                bool
-	CapacityExceeded     bool
-	Confidence           float64
-	ExpectedRequests     float64
-	UncachedInputTokens  float64
-	CachedReadTokens     float64
-	CacheCreationTokens  float64
-	OutputTokens         float64
+	USD                 float64
+	Known               bool
+	CapacityExceeded    bool
+	Confidence          float64
+	ExpectedRequests    float64
+	UncachedInputTokens float64
+	CachedReadTokens    float64
+	CacheCreationTokens float64
+	OutputTokens        float64
 }
 
 // Decision is the result of comparing preserve versus rebuild.
