@@ -144,14 +144,14 @@ func (f *FileSystem) resolve(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	root, rootErr := filepath.EvalSymlinks(f.WorkDir)
+	root, rootErr := resolveExistingPath(f.WorkDir)
 	if rootErr != nil {
 		root, rootErr = filepath.Abs(f.WorkDir)
 	}
 	if rootErr != nil {
 		return "", rootErr
 	}
-	resolved, err := filepath.EvalSymlinks(abs)
+	resolved, err := resolveExistingPath(abs)
 	if err == nil {
 		resolved = filepath.Clean(resolved)
 		if !withinPath(root, resolved) {
@@ -164,7 +164,7 @@ func (f *FileSystem) resolve(path string) (string, error) {
 	}
 	parent, base := filepath.Dir(abs), filepath.Base(abs)
 	for {
-		resolved, statErr := filepath.EvalSymlinks(parent)
+		resolved, statErr := resolveExistingPath(parent)
 		if statErr == nil {
 			resolved = filepath.Join(resolved, base)
 			if !withinPath(root, resolved) {

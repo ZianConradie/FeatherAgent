@@ -2,10 +2,27 @@ package skills
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
+
+func createDirectoryLink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err == nil {
+		return
+	} else if runtime.GOOS != "windows" {
+		t.Fatal(err)
+	}
+	// Creating symlinks on Windows requires SeCreateSymbolicLinkPrivilege or
+	// Developer Mode. Directory junctions are equivalent reparse points for
+	// traversal checks and are available to standard users.
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Fatalf("create directory link: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+}
 
 func skillMarkdown(name, description, body string) []byte {
 	return []byte("---\nname: " + name + "\ndescription: " + description + "\n---\n\n" + body + "\n")
@@ -109,14 +126,33 @@ func TestSkillsRejectTraversalAndSymlinks(t *testing.T) {
 		t.Fatal("absolute reference path was accepted")
 	}
 	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, SkillFile), skillMarkdown("linked", "desc", "outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "secret.md"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(project, ".featheragent", "skills"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(project, ".featheragent", "skills", "linked")); err != nil {
+	createDirectoryLink(t, outside, filepath.Join(project, ".featheragent", "skills", "linked"))
+	if items, err := manager.List(); err != nil {
 		t.Fatal(err)
+	} else {
+		for _, item := range items {
+			if item.Name == "linked" {
+				t.Fatal("symbolic-link skill directory was discovered")
+			}
+		}
 	}
 	if _, err := manager.Mutate("create", "linked", "project", SkillFile, skillMarkdown("linked", "desc", "x")); err == nil {
 		t.Fatal("symbolic-link skill directory was accepted")
+	}
+	if _, err := manager.Mutate("update", "linked", "project", SkillFile, skillMarkdown("linked", "desc", "overwritten")); err == nil {
+		t.Fatal("symbolic-link skill directory was updated")
+	}
+	if data, err := os.ReadFile(filepath.Join(outside, SkillFile)); err != nil || string(data) != string(skillMarkdown("linked", "desc", "outside")) {
+		t.Fatalf("outside skill file was modified through link: %q %v", data, err)
 	}
 
 	if err := os.MkdirAll(filepath.Join(project, ".featheragent", "skills", "real"), 0o700); err != nil {
@@ -125,10 +161,16 @@ func TestSkillsRejectTraversalAndSymlinks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, ".featheragent", "skills", "real", SkillFile), skillMarkdown("real", "desc", "body"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(outside, "secret.md"), filepath.Join(project, ".featheragent", "skills", "real", "ref.md")); err != nil {
+	if err := os.Symlink(filepath.Join(outside, "secret.md"), filepath.Join(project, ".featheragent", "skills", "real", "ref.md")); err == nil {
+		if _, _, err := manager.Read("real", "ref.md"); err == nil {
+			t.Fatal("symbolic-link reference was read")
+		}
+	} else if runtime.GOOS == "windows" {
+		createDirectoryLink(t, outside, filepath.Join(project, ".featheragent", "skills", "real", "refdir"))
+		if _, _, err := manager.Read("real", "refdir/secret.md"); err == nil {
+			t.Fatal("reparse-point reference was read")
+		}
+	} else {
 		t.Fatal(err)
-	}
-	if _, _, err := manager.Read("real", "ref.md"); err == nil {
-		t.Fatal("symbolic-link reference was read")
 	}
 }

@@ -60,7 +60,7 @@ func TestTerminalRTKCompressionKeepsFullOutput(t *testing.T) {
 	manager := NewProcessManager()
 	t.Cleanup(func() { _ = manager.Close() })
 	raw := strings.Repeat("raw-output-", 20)
-	command := "printf '" + raw + "\\n'"
+	command := commandForOS(t, "[Console]::Write(\""+raw+"`n\")", "printf '"+raw+"\\n'")
 	arguments, _ := json.Marshal(map[string]any{"command": command})
 	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true, RTK: &rtk.Compressor{Path: fakeRTK(t, `printf 'COMPRESSED'`), Timeout: time.Second}}
 
@@ -94,7 +94,7 @@ func TestTerminalRTKReportsTokenSavings(t *testing.T) {
 	manager := NewProcessManager()
 	t.Cleanup(func() { _ = manager.Close() })
 	raw := strings.Repeat("raw-output-", 20)
-	command := "printf '" + raw + "\\n'"
+	command := commandForOS(t, "[Console]::Write(\""+raw+"`n\")", "printf '"+raw+"\\n'")
 	arguments, _ := json.Marshal(map[string]any{"command": command})
 	tool := &TerminalTool{
 		WorkDir: root, Manager: manager, Enabled: true,
@@ -124,7 +124,7 @@ func TestTerminalRTKFallbackKeepsRawOutput(t *testing.T) {
 	manager := NewProcessManager()
 	t.Cleanup(func() { _ = manager.Close() })
 	raw := strings.Repeat("fallback-", 20)
-	command := "printf '" + raw + "\\n'"
+	command := commandForOS(t, "[Console]::Write(\""+raw+"`n\")", "printf '"+raw+"\\n'")
 	arguments, _ := json.Marshal(map[string]any{"command": command})
 	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true, RTK: &rtk.Compressor{Path: fakeRTK(t, `echo 'broken' >&2; exit 2`), Timeout: time.Second}}
 
@@ -149,7 +149,8 @@ func TestServiceClassificationModes(t *testing.T) {
 
 	// A non-service command above the threshold runs in the foreground.
 	manager.Classifier = fixedServiceDetector(false)
-	out, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"printf 'foreground'","timeout":601}`))
+	args, _ := json.Marshal(map[string]any{"command": commandForOS(t, "Write-Output 'foreground'", "printf 'foreground'"), "timeout": 601})
+	out, err := tool.Execute(context.Background(), args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,13 +160,15 @@ func TestServiceClassificationModes(t *testing.T) {
 
 	// Classification errors are reported instead of silently backgrounding.
 	manager.Classifier = errorServiceDetector{}
-	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"printf 'x'","timeout":601}`)); err == nil || !strings.Contains(err.Error(), "service classification") {
+	args, _ = json.Marshal(map[string]any{"command": commandForOS(t, "Write-Output 'x'", "printf 'x'"), "timeout": 601})
+	if _, err := tool.Execute(context.Background(), args); err == nil || !strings.Contains(err.Error(), "service classification") {
 		t.Fatalf("classification error = %v", err)
 	}
 
 	// Timeouts at or below the threshold never invoke the classifier.
 	manager.Classifier = errorServiceDetector{}
-	out, err = tool.Execute(context.Background(), json.RawMessage(`{"command":"printf 'short'","timeout":600}`))
+	args, _ = json.Marshal(map[string]any{"command": commandForOS(t, "Write-Output 'short'", "printf 'short'"), "timeout": 600})
+	out, err = tool.Execute(context.Background(), args)
 	if err != nil {
 		t.Fatal(err)
 	}

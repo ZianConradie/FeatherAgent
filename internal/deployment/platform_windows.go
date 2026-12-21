@@ -183,5 +183,8 @@ func killProcess(pid int) error {
 }
 
 func detachedSysProcAttr() *syscall.SysProcAttr {
-	return nil
+	// Detach the managed gateway from the launching client's console so closing
+	// the TUI or terminal (or closing a ConPTY) does not terminate work that the
+	// gateway owns.
+	return &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP}
 }

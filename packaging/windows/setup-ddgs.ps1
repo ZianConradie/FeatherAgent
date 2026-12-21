@@ -1,6 +1,7 @@
 [CmdletBinding()]
-param([string]$VenvPath = (Join-Path $PSScriptRoot '.venv'))
+param([string]$VenvPath)
 $ErrorActionPreference = 'Stop'
+if (-not $VenvPath) { $VenvPath = Join-Path $PSScriptRoot '.venv' }
 $python = $env:FEATHERAGENT_DDGS_PYTHON
 if (-not $python) {
   $pythonCommand = Get-Command py.exe -ErrorAction SilentlyContinue
@@ -21,4 +22,5 @@ $venvPython = Join-Path $VenvPath 'Scripts\python.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Failed to install pip in DDGS virtual environment.' }
 & $venvPython -m pip install --disable-pip-version-check -r (Join-Path $PSScriptRoot 'requirements.lock')
 if ($LASTEXITCODE -ne 0) { throw 'Failed to install DDGS dependencies.' }
-& $venvPython -c 'import ddgs, trafilatura; print("DDGS ready")'
+& $venvPython -c "import ddgs, trafilatura; print('DDGS ready')"
+if ($LASTEXITCODE -ne 0) { throw 'Failed to verify DDGS dependencies.' }

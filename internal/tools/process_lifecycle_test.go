@@ -85,7 +85,9 @@ func TestProcessDocumentedActionsAndHandoff(t *testing.T) {
 		t.Fatalf("parent list = %q, %v", out, err)
 	}
 
-	stdinID, err := terminal.startBackground(context.Background(), "cat >/dev/null; echo eof", root)
+	stdinID, err := terminal.startBackground(context.Background(), commandForOS(t,
+		`$null = [Console]::In.ReadToEnd(); Write-Output eof`,
+		"cat >/dev/null; echo eof"), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +98,7 @@ func TestProcessDocumentedActionsAndHandoff(t *testing.T) {
 		t.Fatalf("wait after close = %q, %v", out, err)
 	}
 
-	killID, err := terminal.startBackground(context.Background(), "sleep 30", root)
+	killID, err := terminal.startBackground(context.Background(), commandForOS(t, "Start-Sleep -Seconds 30", "sleep 30"), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +112,7 @@ func TestProcessDocumentedActionsAndHandoff(t *testing.T) {
 	noParent := NewProcessManager()
 	defer noParent.Close()
 	noParentTerminal := &TerminalTool{WorkDir: root, Manager: noParent, Enabled: true}
-	noParentID, err := noParentTerminal.startBackground(context.Background(), "sleep 30", root)
+	noParentID, err := noParentTerminal.startBackground(context.Background(), commandForOS(t, "Start-Sleep -Seconds 30", "sleep 30"), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,14 +202,14 @@ func TestProcessManagerCleanupStopsProcessesAndRemovesSpools(t *testing.T) {
 	root := t.TempDir()
 	manager := NewProcessManager()
 	terminal := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
-	completedID, err := terminal.startBackground(context.Background(), "printf done", root)
+	completedID, err := terminal.startBackground(context.Background(), commandForOS(t, "Write-Output done", "printf done"), root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := processCall(t, &ProcessTool{Manager: manager}, "wait", completedID, "", 2, 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	runningID, err := terminal.startBackground(context.Background(), "sleep 30", root)
+	runningID, err := terminal.startBackground(context.Background(), commandForOS(t, "Start-Sleep -Seconds 30", "sleep 30"), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,6 +226,38 @@ func TestProcessManagerCleanupStopsProcessesAndRemovesSpools(t *testing.T) {
 	}
 }
 
+func waitForTestFile(t *testing.T, path string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", path)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// foregroundChildCommand starts a descendant that records its startup, waits,
+// then writes a completion marker. The outer shell waits for the descendant, so
+// cancellation must terminate the process tree to prevent the marker.
+func foregroundChildCommand(t *testing.T, root, marker, started string, delayMS int) string {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return fmt.Sprintf("sh -c 'touch %q; sleep %.2f; touch %q' & wait", started, float64(delayMS)/1000, marker)
+	}
+	script := filepath.Join(root, "foreground-child.ps1")
+	escape := func(value string) string { return strings.ReplaceAll(value, "'", "''") }
+	content := fmt.Sprintf("Set-Content -LiteralPath '%s' -Value x\nStart-Sleep -Milliseconds %d\nSet-Content -LiteralPath '%s' -Value x\n",
+		escape(started), delayMS, escape(marker))
+	if err := os.WriteFile(script, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf(`$child = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "%s"' -PassThru -WindowStyle Hidden; Wait-Process -Id $child.Id`, escape(script))
+}
+
 func TestForegroundCancellationStopsChildProcess(t *testing.T) {
 	t.Setenv("FEATHERAGENT_SHELL", testShell(t))
 	root := t.TempDir()
@@ -231,15 +265,23 @@ func TestForegroundCancellationStopsChildProcess(t *testing.T) {
 	t.Cleanup(func() { _ = manager.Close() })
 	terminal := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
 	marker := filepath.Join(root, "child-finished")
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	started := marker + ".started"
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// Keep a real descendant alive while the outer shell waits. The marker
 	// distinguishes killing only the shell from terminating its process group.
-	command := fmt.Sprintf("sh -c 'sleep 0.25; touch %q' & wait", marker)
-	if _, err := terminal.Execute(ctx, json.RawMessage(fmt.Sprintf(`{"command":%q}`, command))); err == nil {
+	command := foregroundChildCommand(t, root, marker, started, 250)
+	result := make(chan error, 1)
+	go func() {
+		_, err := terminal.Execute(ctx, json.RawMessage(fmt.Sprintf(`{"command":%q}`, command)))
+		result <- err
+	}()
+	waitForTestFile(t, started, 5*time.Second)
+	cancel()
+	if err := <-result; err == nil {
 		t.Fatal("cancelled foreground command succeeded")
 	}
-	time.Sleep(350 * time.Millisecond)
+	time.Sleep(400 * time.Millisecond)
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("child process survived cancellation and created marker: %v", err)
 	}
@@ -252,15 +294,22 @@ func TestForegroundTimeoutStopsChildProcess(t *testing.T) {
 	t.Cleanup(func() { _ = manager.Close() })
 	terminal := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
 	marker := filepath.Join(root, "timeout-child-finished")
-	command := fmt.Sprintf("sh -c 'sleep 1.2; touch %q' & wait", marker)
-	args, err := json.Marshal(map[string]any{"command": command, "timeout": 1})
+	started := marker + ".started"
+	command := foregroundChildCommand(t, root, marker, started, 2200)
+	args, err := json.Marshal(map[string]any{"command": command, "timeout": 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := terminal.Execute(context.Background(), args); err == nil {
+	result := make(chan error, 1)
+	go func() {
+		_, err := terminal.Execute(context.Background(), args)
+		result <- err
+	}()
+	waitForTestFile(t, started, 1800*time.Millisecond)
+	if err := <-result; err == nil {
 		t.Fatal("timed out foreground command succeeded")
 	}
-	time.Sleep(350 * time.Millisecond)
+	time.Sleep(500 * time.Millisecond)
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("child process survived timeout and created marker: %v", err)
 	}

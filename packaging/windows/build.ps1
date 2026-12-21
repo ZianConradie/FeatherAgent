@@ -1,7 +1,8 @@
 [CmdletBinding()]
-param([string]$OutputDir = (Join-Path $PSScriptRoot 'dist'))
+param([string]$OutputDir)
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+if (-not $OutputDir) { $OutputDir = Join-Path $PSScriptRoot 'dist' }
 $OutputDir = [IO.Path]::GetFullPath($OutputDir)
 $payload = Join-Path $OutputDir 'FeatherAgent'
 $archive = Join-Path $OutputDir 'FeatherAgent-windows-amd64.zip'

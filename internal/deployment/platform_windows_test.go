@@ -125,3 +125,14 @@ func TestWindowsProcessStatusClassification(t *testing.T) {
 		t.Fatalf("invalid process status = %v, want dead", got)
 	}
 }
+
+func TestWindowsDetachedGatewayUsesDetachedConsole(t *testing.T) {
+	attr := detachedSysProcAttr()
+	if attr == nil {
+		t.Fatal("Windows gateway process is not detached")
+	}
+	want := uint32(windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP)
+	if attr.CreationFlags&want != want {
+		t.Fatalf("CreationFlags = %#x, want detached console and new process group bits %#x", attr.CreationFlags, want)
+	}
+}

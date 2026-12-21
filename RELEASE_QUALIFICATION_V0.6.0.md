@@ -5,7 +5,7 @@
 Qualifies the v0.6.0 release candidate from the 6.7 efficiency checkpoint, including the milestone 6.8 release qualification. No provider calls, push, tag, publication, or v0.7.0 work were performed.
 
 - **Milestone 6.8 — complete.** Automated verification and maintainer-reported manual Linux GUI/TUI qualification passed on Arch Linux GNOME/Wayland using the package from commit `91867c7`. Native CI run `50496391125` on `0062097` then passed every applicable build, packaging, integration and complete Go test suite check on Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64. Earlier failed runs and their resolutions are recorded below. Native CI is automated qualification only; interactive manual qualification remains Linux-only, so platform labels remain Linux AMD64 supported, Windows AMD64 beta, and macOS AMD64/ARM64 experimental.
-- **Windows AMD64 (beta):** automated native CI qualification passed on `0062097`; status remains beta because interactive manual qualification on Windows remains outstanding.
+- **Windows AMD64 (beta):** automated native CI qualification passed on `0062097`; status remains beta because interactive manual qualification on Windows remains outstanding. Additional native Windows qualification on branch `v0.6.1-windows-qualification` (based on tag `v0.6.0`, commit `7cc4f93`) passed on Windows 11 Pro AMD64, including native builds, the full Go and frontend suites, final-artifact install/upgrade/uninstall, DDGS provisioning, and isolated Full/Terminal/Desktop/Headless package checks. Interactive TUI/GUI confirmation still remains manual, so the beta label is unchanged.
 - **macOS AMD64 and ARM64 (experimental):** automated native CI qualification passed on `0062097`; status remains experimental because interactive manual qualification on macOS remains outstanding.
 
 ## Automated verification (agent-run)
@@ -99,7 +99,108 @@ The maintainer reported all seven manual checks passed on a real Arch Linux GNOM
 
 This manual result is maintainer-reported; it is separate from the agent-run automated checks above.
 
-## Manual Linux GUI and TUI procedure (completed)
+## Native Windows AMD64 qualification (`v0.6.1-windows-qualification`)
+
+This additional qualification was performed natively on Windows Pro AMD64 (`10.0.26300`, build 26300) on branch `v0.6.1-windows-qualification`, based on tag `v0.6.0` at commit `7cc4f93`. No WSL was used. No provider calls, push, tag, publication, version bump, or v0.7.0 work were performed. Platform labels are unchanged.
+
+### Environment and dependency audit
+
+- **Windows PowerShell 5.1** was the only PowerShell installed; `pwsh`/PowerShell 7 was absent. Windows 11 Pro, interactive desktop session, and Microsoft Edge WebView2 Runtime `159.0.4402.72` were present.
+- **Go 1.27.5** was installed user-locally from the official Windows AMD64 ZIP after SHA-256 verification and added to `PATH` per shell.
+- **Rust 1.100.1** (`stable-x86_64-pc-windows-gnu`) and **winlibs MinGW GCC 16.2.0** were installed user-locally from official distribution channels after checksum verification. Cargo builds used `CARGO_HOME=%USERPROFILE%\.cargo` and `RUSTUP_HOME=%USERPROFILE%\.rustup`.
+- **Node/npm**, **Python 3.15.3** (official python.org installer, Authenticode-valid, user-local), and all build/test tools were isolated to user-local directories. No system-wide changes, execution-policy changes, or approval requests were required.
+- `cargo build --manifest-path integrations/rtk/Cargo.toml --release --locked --bin feather-rtk` succeeded; `integrations\rtk\target\release\feather-rtk.exe --version` reported `feather-rtk 0.1.0`.
+- The frontend build and package build used native Windows executables only. The packaged application reported `v0.6.0`.
+
+### Automated verification
+
+| Gate | Result |
+|---|---|
+| `go vet ./...` | Passed |
+| `go test -count=1 ./...` | Passed; 1,013 test/subtest passes, 906 top-level tests, 31 test-bearing packages of 41 listed packages, 20 platform-specific skips, 0 failures |
+| `go test -race -count=1 ./...` | Passed; full Windows AMD64 race suite |
+| Frontend `npm run check` | Passed; 0 errors, 0 warnings |
+| Frontend `npm test -- --run` | Passed; 88 tests in 2 files |
+| Frontend `npm run build` | Passed; 218 modules transformed |
+| Native RTK build | Passed; `feather-rtk 0.1.0` |
+| Final Windows archive build | Passed; archive and SHA-256 checksum created |
+| `packaging/windows/verify-package.ps1` | Passed; payload, install, launch, upgrade-preservation and uninstall checks |
+| Final-artifact checksum/install/upgrade/uninstall | Passed on the exact downloadable ZIP; PowerShell 5.1 script parsing and execution; isolated spaced installation path; existing user `PATH` entry preserved; `-NoPath` upgrade did not modify `PATH`; credentials/session data preserved; version `v0.6.0`; bundled skill present; uninstall removed the install directory and its exact `PATH` entry |
+| DDGS provisioning from final artifact | Passed with Python 3.15.3; isolated virtual environment created, pinned dependencies installed, `ddgs` and `trafilatura` imported, and local HTML extraction produced readable Markdown; installer `-ProvisionDDGS` path also passed |
+| Isolated Full mode | Passed; installed payload/version/help, RTK compression and version, mock turn and session listing, gateway `status/start/status/restart/status/stop/status`, both gateway PIDs gone after replacement/stop, owner-only gateway connection ACL, and live fullscreen TUI through the gateway in a ConPTY with an isolated localhost-only config; `/quit` left the detached gateway running, and `gateway stop` then stopped it |
+| Isolated Terminal mode | Passed; `--mock --tui` and `--demo` rendered in a ConPTY, reported `mode mock`/`mode demo`, completed/simulated output, exited cleanly, and left no gateway or connection metadata |
+| Isolated Desktop mode | Passed for argument rejection, native window launch and WebView2 initialization, embedded asset serving, process cleanup and gateway cleanup; interactive window behavior remains manual |
+| Isolated Headless mode | Passed; `--headless --mock "safe local prompt"` completed, emitted one session ID, persisted the session under the isolated config root, listed it via `--list-sessions`, emitted no alternate-screen sequence, and left no gateway |
+
+### Defects found and fixed on Windows
+
+1. **Windows PowerShell 5.1 parameter defaults broke DDGS/build scripts.** `[CmdletBinding()]` scripts that evaluated `$PSScriptRoot` inside a `param()` default (`packaging/windows/build.ps1`, `packaging/windows/setup-ddgs.ps1`) failed on Windows PowerShell 5.1 with `Join-Path : Cannot bind argument to parameter 'Path' because it is an empty string`. Defaults are now computed in the script body. A regression test checks all packaged Windows scripts and executes `setup-ddgs.ps1` through Windows PowerShell with its default `VenvPath`.
+2. **DDGS verification used a quoting pattern Windows PowerShell 5.1 mangles.** `setup-ddgs.ps1` invoked Python with `-c '... print("DDGS ready")'`; Windows PowerShell 5.1 stripped the embedded double quotes before passing the native argument, producing `SyntaxError: '(' was never closed`. The command now uses a double-quoted PowerShell string with single quotes inside, and the verification exit status is checked. Final-artifact provisioning passed after the fix.
+3. **A gateway started by a Windows TUI could die with the launching console.** The Windows gateway child inherited the client's console/job, so closing a ConPTY/terminal could terminate gateway-owned work; the isolated live-TUI check observed `Gateway stopped` after `/quit`. `detachedSysProcAttr` now spawns the gateway with `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`, a unit test asserts the flags, and the native ConPTY smoke now verifies the gateway remains running after the TUI detaches and stops only on `gateway stop`.
+4. **Junction/reparse-point escapes and POSIX-only test fixtures.** Native Windows testing also fixed skills/filesystem resolution so junctions cannot escape a skill or workspace root, converted platform-specific benchmark/integration fixtures to native PowerShell commands, and added real Windows descendant-process cancellation/timeout coverage. These changes preserve Linux/macOS behavior.
+
+Windows-specific path, file-operation, terminal/PowerShell execution, process cancellation, session persistence, permission-mode and owner-only gateway-file behavior are covered by the native Go suite and the package mode checks above. No tests were weakened, skipped for Windows, or made Linux-only to obtain a pass.
+
+### Remaining limitations and manual requirements
+
+- No paid provider calls were made. Live-provider behavior, billed cost, provider cache behavior, live latency and semantic quality remain unverified.
+- DDGS live search was not exercised (only provisioning and local HTML extraction); the non-blocking `PySocks` warning remains.
+- PowerShell 7 was unavailable, so packaged PowerShell 7 parse checks from the cross-platform workflow could not be repeated locally; Windows PowerShell 5.1 parsing/execution passed. Native CI remains responsible for PowerShell 7 coverage.
+- The desktop check launched the real WebView2 window and verified initialization/asset serving, but did not automate mouse/keyboard/settings interaction. Interactive Windows TUI/GUI qualification below remains outstanding, so Windows AMD64 remains beta.
+- No system service manager integration was tested on Windows; only the supported `gateway start|stop|restart|status` lifecycle was qualified.
+
+### Manual Windows TUI/GUI checklist
+
+Run this on an interactive Windows desktop. Keep all paths, configuration, and install state under a disposable work directory. Do not enter a prompt against a paid provider. Record the Windows build, PowerShell version and WebView2 version with the results.
+
+```powershell
+$ZIP = 'C:\path\to\FeatherAgent-windows-amd64.zip'
+$WORK = Join-Path $env:TEMP ('featheragent-manual-' + [guid]::NewGuid().ToString('N'))
+$EXTRACT = Join-Path $WORK 'downloaded'
+$PKG = Join-Path $EXTRACT 'FeatherAgent'
+$INSTALL = Join-Path $WORK 'Install Path'
+$CONFIG = Join-Path $WORK 'Config'
+$PROJECT = Join-Path $WORK 'project'
+New-Item -ItemType Directory -Force -Path $EXTRACT, $CONFIG, $PROJECT | Out-Null
+Expand-Archive -LiteralPath $ZIP -DestinationPath $EXTRACT
+& (Join-Path $PKG 'install.ps1') -Archive $ZIP -InstallDir $INSTALL -NoPath
+$env:FEATHERAGENT_CONFIG_HOME = $CONFIG
+$env:FEATHERAGENT_RTK_BIN = Join-Path $INSTALL 'feather-rtk.exe'
+$env:FEATHER_QA_KEY = 'unused'
+Set-Location $PROJECT
+$EXE = Join-Path $INSTALL 'featheragent.exe'
+& $EXE --version
+& $EXE --help
+```
+
+1. [ ] Verify `--version` prints `v0.6.0`, `--help` exits 0, the installed folder contains `featheragent.exe`, `feather-rtk.exe`, `integrations\ddgs\setup.ps1`, DDGS bridge/lock files, licenses and `FeatherAgent-SKILL.md`, and `& (Join-Path $INSTALL 'feather-rtk.exe') --version` prints `feather-rtk 0.1.0`.
+2. [ ] **Demo TUI:** run `& $EXE --demo`. Verify animated simulated panes render without executing real commands, then type `/quit` and Enter. Confirm exit code 0 and `& $EXE gateway status` reports `Gateway stopped`.
+3. [ ] **Mock TUI:** run `& $EXE --mock --tui`. Type `/help` and Enter, close help with Esc, type `hello` and Enter. Verify `FeatherAgent mock run complete.` and a chat/tool pane update, then `/quit` and Enter. Confirm exit code 0 and gateway status stopped.
+4. [ ] **Live TUI without a provider call:**
+   ```powershell
+   New-Item -ItemType Directory -Force -Path (Join-Path $CONFIG 'featheragent') | Out-Null
+   @'
+   providers:
+     local:
+       base_url: http://127.0.0.1:1/v1
+       api_key_env: FEATHER_QA_KEY
+   models:
+     main: main
+   subagents:
+     main:
+       model: local-test-model
+       provider: local
+       description: Local QA model
+   '@ | Set-Content -LiteralPath (Join-Path $CONFIG 'featheragent\config.yaml') -Encoding ascii
+   & $EXE
+   ```
+   Verify `READY`, `mode gateway`, `local-test-model`, tiled panes, `/settings` opening/closing with Esc, input editing, and `/quit` + Enter. Then verify `& $EXE gateway status` still reports running, run `& $EXE gateway stop`, and confirm status is stopped. Close/reopen the terminal or Windows Terminal tab before checking status to prove the detached gateway survives client exit.
+5. [ ] **Desktop GUI:** with the same localhost-only config, run `& $EXE desktop`. Verify the window renders, session creation/selection works, Settings opens/closes, model/permission controls respond, `/copy` reports success or an explicit clipboard error, and no WebView2 error appears. Do not send a prompt to a paid provider. Close the window, check `& $EXE gateway status`, relaunch `desktop` against the same session, close it, then run `& $EXE gateway stop` and confirm stopped.
+6. [ ] **Headless:** run `& $EXE --headless --mock "safe local prompt"`. Verify `FeatherAgent mock run complete.` and one `[session ...]` line, no fullscreen alternate-screen UI, and `& $EXE --list-sessions` lists the session. Confirm the session directory exists under `$CONFIG\featheragent\sessions\<id>` and gateway status is stopped.
+7. [ ] **Optional DDGS:** set `$env:FEATHERAGENT_DDGS_PYTHON` to a Python 3.10+ executable and run `& (Join-Path $INSTALL 'integrations\ddgs\setup.ps1')`. Verify `DDGS ready` and that no gateway is started. A live search is optional; if used, confirm it is the public DDGS backend rather than a paid provider.
+8. [ ] **Cleanup:** run `& $EXE gateway stop`; run `& (Join-Path $INSTALL 'uninstall.ps1') -InstallDir $INSTALL`; confirm the install directory is gone, no isolated `featheragent`/gateway process remains, and any pre-existing production gateway was left untouched. Remove `$WORK` only after copying any desired logs.
+
+
 
 The procedure below was completed by the maintainer on Arch Linux GNOME/Wayland and is retained for future regression checks. Keep everything inside a disposable prefix and do not enter a prompt against a paid provider.
 
@@ -141,7 +242,7 @@ featheragent --version
 5. [x] Headless mode: run `featheragent --headless --mock "safe local prompt"`. Verify `FeatherAgent mock run complete.` and one `[session ...]` line appear without a fullscreen UI, then `featheragent --list-sessions` lists the session.
 6. [x] Desktop GUI: with `DISPLAY` or `WAYLAND_DISPLAY` set to a working graphical session, run `featheragent desktop`. Verify the window renders, session creation/selection works, Settings opens/closes, permission/model controls respond, and no missing-library or WebKit error appears. Do not send a prompt to a paid provider. Close the window, confirm `featheragent gateway status`, relaunch `featheragent desktop` against the same session, then close and run `featheragent gateway stop`.
 7. [x] Cleanup: run `featheragent gateway stop`, then `rm -rf "$WORK"`. Confirm no isolated `featheragent` gateway process remains while leaving any pre-existing production gateway running.
-8. [ ] Repeat native install, upgrade-preservation, gateway and GUI/TUI checks on Windows AMD64 and macOS AMD64/ARM64 and record OS versions and results.
+8. [ ] Repeat native install, upgrade-preservation, gateway and GUI/TUI checks on Windows AMD64 and macOS AMD64/ARM64 and record OS versions and results. Native Windows AMD64 automated builds, suites, final-artifact install/upgrade/uninstall, DDGS provisioning and isolated Full/Terminal/Desktop/Headless checks were completed on `v0.6.1-windows-qualification` (see above); the interactive Windows TUI/GUI checklist remains outstanding, and macOS interactive checks remain outstanding.
 
 ## Outstanding limitations and unverified areas
 

@@ -124,8 +124,12 @@ func discover(root, scope string) ([]Skill, error) {
 			continue
 		}
 		dir := filepath.Join(root, entry.Name())
+		info, err := os.Lstat(dir)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || isReparsePoint(dir, info) {
+			continue
+		}
 		skillPath := filepath.Join(dir, SkillFile)
-		if info, err := os.Lstat(skillPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
+		if info, err := os.Lstat(skillPath); err != nil || info.Mode()&os.ModeSymlink != 0 || isReparsePoint(skillPath, info) {
 			continue
 		}
 		data, err := os.ReadFile(skillPath)
@@ -203,7 +207,10 @@ func (m *Manager) Read(name, file string) (Skill, string, error) {
 	if err != nil {
 		return Skill{}, "", err
 	}
-	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if err := rejectReparse(skill.Dir, file); err != nil {
+		return Skill{}, "", err
+	}
+	if info, err := os.Lstat(path); err == nil && (info.Mode()&os.ModeSymlink != 0 || isReparsePoint(path, info)) {
 		return Skill{}, "", errors.New("skill reference must not be a symbolic link")
 	}
 	data, err := os.ReadFile(path)
@@ -250,8 +257,11 @@ func (m *Manager) Mutate(action, name, scope, file string, content []byte) (Muta
 	if err != nil {
 		return Mutation{}, err
 	}
+	if err := rejectReparse(root, filepath.Join(name, file)); err != nil {
+		return Mutation{}, err
+	}
 	if info, err := os.Lstat(dir); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
+		if info.Mode()&os.ModeSymlink != 0 || isReparsePoint(dir, info) {
 			return Mutation{}, errors.New("skill directory must not be a symbolic link")
 		}
 		resolved, err := filepath.EvalSymlinks(dir)
@@ -261,7 +271,7 @@ func (m *Manager) Mutate(action, name, scope, file string, content []byte) (Muta
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Mutation{}, err
 	}
-	if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if info, err := os.Lstat(target); err == nil && (info.Mode()&os.ModeSymlink != 0 || isReparsePoint(target, info)) {
 		return Mutation{}, errors.New("skill file must not be a symbolic link")
 	}
 	if _, ok := m.GetBuiltin(name); ok {
@@ -468,6 +478,33 @@ func safeJoin(base, relative string) (string, error) {
 		}
 	}
 	return target, nil
+}
+
+// rejectReparse rejects any existing path component, including base, that is
+// a symbolic link or Windows reparse point (such as a directory junction).
+func rejectReparse(base, relative string) error {
+	if info, err := os.Lstat(base); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || isReparsePoint(base, info) {
+			return errors.New("skill path must not traverse symbolic links or reparse points")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	current := base
+	for _, part := range strings.Split(filepath.Clean(relative), string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || isReparsePoint(current, info) {
+			return errors.New("skill path must not traverse symbolic links or reparse points")
+		}
+	}
+	return nil
 }
 
 func within(root, target string) bool {

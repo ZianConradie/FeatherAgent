@@ -80,6 +80,69 @@ func runPackDist(t *testing.T, root string) (string, error) {
 	return string(out), err
 }
 
+func TestWindowsPowerShellScriptsSupportParamDefaults(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows PowerShell compatibility check")
+	}
+	powershell, err := exec.LookPath("powershell.exe")
+	if err != nil {
+		t.Skipf("Windows PowerShell unavailable: %v", err)
+	}
+	scripts, err := filepath.Glob(filepath.Join("..", "..", "packaging", "windows", "*.ps1"))
+	if err != nil || len(scripts) == 0 {
+		t.Fatalf("packaging scripts not found: %v", err)
+	}
+	for _, script := range scripts {
+		data, err := os.ReadFile(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inParam := false
+		for _, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "param(") {
+				inParam = true
+			}
+			if inParam && strings.Contains(trimmed, "$PSScriptRoot") {
+				t.Fatalf("%s evaluates $PSScriptRoot in a param default, which Windows PowerShell 5.1 leaves empty", filepath.Base(script))
+			}
+			if inParam && trimmed == ")" {
+				inParam = false
+			} else if inParam && strings.HasSuffix(trimmed, ")") {
+				inParam = false
+			}
+			// Windows PowerShell 5.1 strips embedded double quotes from
+			// single-quoted native arguments, so Python -c code must not rely
+			// on that pattern.
+			if strings.Contains(line, "-c '") && strings.Contains(line, `"`) {
+				t.Fatalf("%s passes embedded double quotes through a single-quoted native argument", filepath.Base(script))
+			}
+		}
+	}
+
+	// Reproduce Windows PowerShell 5.1 invoking the packaged-style script with
+	// its default VenvPath. A fake interpreter keeps provisioning offline while
+	// exercising parameter binding and the interpreter validation error path.
+	root := t.TempDir()
+	data, err := os.ReadFile(filepath.Join("..", "..", "packaging", "windows", "setup-ddgs.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(root, "setup.ps1")
+	writeFile(t, script, string(data))
+	fakePython := filepath.Join(root, "python.cmd")
+	writeFile(t, fakePython, "@exit /b 1\r\n")
+	cmd := exec.Command(powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script)
+	cmd.Env = append(os.Environ(), "FEATHERAGENT_DDGS_PYTHON="+fakePython)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("setup script unexpectedly succeeded with failing interpreter:\n%s", out)
+	}
+	if strings.Contains(string(out), "Cannot bind argument") || !strings.Contains(string(out), "Python 3.10+ is required") {
+		t.Fatalf("unexpected setup script failure:\n%s", out)
+	}
+}
+
 func TestPackDistRejectsStaleBinaryVersions(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux distribution packaging helper is Linux-specific")
