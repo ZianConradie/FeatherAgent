@@ -25,6 +25,8 @@ func serveRuntime(addr, token string) error {
 	if !isLoopbackAddress(addr) {
 		return errors.New("gateway must bind to loopback")
 	}
+	servingGateway.Store(true)
+	defer servingGateway.Store(false)
 	store, e := sessions.DefaultStore()
 	if e != nil {
 		return e

@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,6 +115,77 @@ func TestSkillsValidateMutationsAndBundledReadOnly(t *testing.T) {
 	}
 	if _, err := manager.Mutate("delete", "featheragent", "project", SkillFile, nil); err == nil {
 		t.Fatal("bundled skill was mutable")
+	}
+}
+
+func TestSkillsRejectRootAndAncestorLinks(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		scope string
+		setup func(t *testing.T, manager *Manager, project, outside string)
+	}{
+		{
+			name:  "project skills root link",
+			scope: ScopeProject,
+			setup: func(t *testing.T, manager *Manager, _ string, outside string) {
+				if err := os.MkdirAll(filepath.Dir(manager.ProjectRoot), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				createDirectoryLink(t, filepath.Join(outside, "skills"), manager.ProjectRoot)
+			},
+		},
+		{
+			name:  "project ancestor link",
+			scope: ScopeProject,
+			setup: func(t *testing.T, _ *Manager, project, outside string) {
+				createDirectoryLink(t, outside, filepath.Join(project, ".featheragent"))
+			},
+		},
+		{
+			name:  "global skills root link",
+			scope: ScopeGlobal,
+			setup: func(t *testing.T, manager *Manager, _ string, outside string) {
+				if err := os.MkdirAll(filepath.Dir(manager.GlobalRoot), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				createDirectoryLink(t, filepath.Join(outside, "skills"), manager.GlobalRoot)
+			},
+		},
+		{
+			name:  "global ancestor link",
+			scope: ScopeGlobal,
+			setup: func(t *testing.T, manager *Manager, _ string, outside string) {
+				createDirectoryLink(t, outside, filepath.Dir(manager.GlobalRoot))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager, project := newTestManager(t)
+			outside := t.TempDir()
+			linkedSkills := filepath.Join(outside, "skills", "leaked")
+			if err := os.MkdirAll(linkedSkills, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(linkedSkills, SkillFile), skillMarkdown("leaked", "outside", "secret"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(linkedSkills, "secret.md"), []byte("secret"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, manager, project, outside)
+			if _, err := manager.List(); err == nil {
+				t.Fatal("discovered skills through a linked skills root")
+			}
+			if _, _, err := manager.Read("leaked", SkillFile); err == nil {
+				t.Fatal("read a skill through a linked skills root")
+			}
+			if _, err := manager.Mutate("create", "escaped", tc.scope, SkillFile, skillMarkdown("escaped", "outside", "x")); err == nil {
+				t.Fatal("created a skill through a linked skills root")
+			}
+			if _, err := os.Stat(filepath.Join(outside, "skills", "escaped", SkillFile)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("outside skill file was written through linked root: %v", err)
+			}
+		})
 	}
 }
 

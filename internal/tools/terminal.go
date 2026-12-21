@@ -682,10 +682,20 @@ func (t *TerminalTool) startBackground(ctx context.Context, command, workdir str
 		_ = spool.Remove()
 		return "", err
 	}
+	if err := processStarted(cmd); err != nil {
+		cancel()
+		_ = entry.process.Cancel()
+		_, _ = entry.process.Wait()
+		_ = entry.process.Cleanup()
+		_ = pipe.Close()
+		_ = spool.Remove()
+		return "", err
+	}
 	if err := manager.register(entry); err != nil {
 		cancel()
 		_ = entry.process.Cancel()
 		_, _ = entry.process.Wait()
+		_ = entry.process.Cleanup()
 		_ = pipe.Close()
 		_ = spool.Remove()
 		return "", err

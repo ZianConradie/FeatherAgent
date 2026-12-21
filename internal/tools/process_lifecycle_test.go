@@ -315,6 +315,55 @@ func TestForegroundTimeoutStopsChildProcess(t *testing.T) {
 	}
 }
 
+func TestBackgroundKillStopsChildProcess(t *testing.T) {
+	t.Setenv("FEATHERAGENT_SHELL", testShell(t))
+	root := t.TempDir()
+	manager := NewProcessManager()
+	t.Cleanup(func() { _ = manager.Close() })
+	terminal := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
+	marker := filepath.Join(root, "background-child-finished")
+	started := marker + ".started"
+	// The background shell waits for a real descendant. Killing only the shell
+	// would leave the descendant alive to create the marker.
+	command := foregroundChildCommand(t, root, marker, started, 300)
+	id, err := terminal.startBackground(context.Background(), command, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForTestFile(t, started, 5*time.Second)
+	if out, err := processCall(t, &ProcessTool{Manager: manager}, "kill", id, "", 0, 0, 0); err != nil {
+		t.Fatalf("kill = %q, %v", out, err)
+	}
+	if _, err := processCall(t, &ProcessTool{Manager: manager}, "wait", id, "", 2, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("background child process survived kill and created marker: %v", err)
+	}
+}
+
+func TestProcessManagerCleanupStopsBackgroundChildProcess(t *testing.T) {
+	t.Setenv("FEATHERAGENT_SHELL", testShell(t))
+	root := t.TempDir()
+	manager := NewProcessManager()
+	terminal := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
+	marker := filepath.Join(root, "cleanup-child-finished")
+	started := marker + ".started"
+	command := foregroundChildCommand(t, root, marker, started, 300)
+	if _, err := terminal.startBackground(context.Background(), command, root); err != nil {
+		t.Fatal(err)
+	}
+	waitForTestFile(t, started, 5*time.Second)
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("background child process survived manager cleanup and created marker: %v", err)
+	}
+}
+
 func TestProcessManagerCleanupRejectsClosedParent(t *testing.T) {
 	parent, child := NewProcessManager(), NewProcessManager()
 	if err := parent.Close(); err != nil {

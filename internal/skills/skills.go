@@ -46,6 +46,8 @@ type Mutation struct {
 type Manager struct {
 	ProjectRoot string
 	GlobalRoot  string
+	projectBase string
+	globalBase  string
 }
 
 //go:embed bundled/featheragent/SKILL.md
@@ -63,6 +65,8 @@ func NewManager(workingDir string) (*Manager, error) {
 	return &Manager{
 		ProjectRoot: filepath.Join(abs, ".featheragent", "skills"),
 		GlobalRoot:  filepath.Join(configDir, "featheragent", "skills"),
+		projectBase: abs,
+		globalBase:  configDir,
 	}, nil
 }
 
@@ -80,6 +84,9 @@ func (m *Manager) List() ([]Skill, error) {
 		{m.ProjectRoot, ScopeProject},
 		{m.GlobalRoot, ScopeGlobal},
 	} {
+		if err := m.rejectScopeRoot(source.scope); err != nil {
+			return nil, err
+		}
 		items, err := discover(source.root, source.scope)
 		if err != nil {
 			return nil, err
@@ -110,6 +117,9 @@ func (m *Manager) List() ([]Skill, error) {
 func discover(root, scope string) ([]Skill, error) {
 	if root == "" {
 		return nil, nil
+	}
+	if err := rejectReparse(root, ""); err != nil {
+		return nil, err
 	}
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -241,7 +251,13 @@ func (m *Manager) Mutate(action, name, scope, file string, content []byte) (Muta
 	if err != nil {
 		return Mutation{}, err
 	}
+	if err := m.rejectScopeRoot(scope); err != nil {
+		return Mutation{}, err
+	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
+		return Mutation{}, err
+	}
+	if err := m.rejectScopeRoot(scope); err != nil {
 		return Mutation{}, err
 	}
 	resolvedRoot, err := filepath.EvalSymlinks(root)
@@ -480,6 +496,31 @@ func safeJoin(base, relative string) (string, error) {
 	return target, nil
 }
 
+// rejectScopeRoot rejects symbolic links or reparse points between the
+// configured scope base and its skills root, including an ancestor such as a
+// linked .featheragent directory or the skills root itself.
+func (m *Manager) rejectScopeRoot(scope string) error {
+	root, err := m.scopeRoot(scope)
+	if err != nil {
+		return err
+	}
+	base := ""
+	switch scope {
+	case ScopeProject:
+		base = m.projectBase
+	case ScopeGlobal:
+		base = m.globalBase
+	}
+	if base == "" {
+		return rejectReparse(root, "")
+	}
+	rel, err := filepath.Rel(base, root)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return errors.New("skill root escapes the authorized scope")
+	}
+	return rejectReparseBelow(base, rel)
+}
+
 // rejectReparse rejects any existing path component, including base, that is
 // a symbolic link or Windows reparse point (such as a directory junction).
 func rejectReparse(base, relative string) error {
@@ -490,8 +531,21 @@ func rejectReparse(base, relative string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	return rejectReparseBelow(base, relative)
+}
+
+// rejectReparseBelow rejects any existing component of relative below base
+// that is a symbolic link or reparse point.
+func rejectReparseBelow(base, relative string) error {
+	clean := filepath.Clean(relative)
+	if clean == "." || clean == "" {
+		return nil
+	}
 	current := base
-	for _, part := range strings.Split(filepath.Clean(relative), string(filepath.Separator)) {
+	for _, part := range strings.Split(clean, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
 		current = filepath.Join(current, part)
 		info, err := os.Lstat(current)
 		if errors.Is(err, os.ErrNotExist) {
