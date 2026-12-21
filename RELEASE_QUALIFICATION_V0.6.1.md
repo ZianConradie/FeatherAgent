@@ -85,10 +85,12 @@ The full native Windows automated qualification on the same code (commit `bf4fe3
 
 ## Native cross-platform CI
 
-Native CI runs `.github/workflows/cross-platform.yml` on Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64 for pushes and pull requests. CI status represents automated build, packaging, integration and Go test suite checks only; it is not interactive manual qualification. The v0.6.1 branch run and any resolved failures are recorded below after monitoring.
+Native CI runs `.github/workflows/cross-platform.yml` on Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64 for pushes and pull requests. CI status represents automated build, packaging, integration and Go test suite checks only; it is not interactive manual qualification.
 
-- Commit: pending push
-- Result: pending
+- Workflow run: [50779899537](https://github.com/ZianConradie/FeatherAgent/actions/runs/50779899537) — **passed**
+- Commit: `564765ea7fc1ee2b4144a80c520e9ee5e486bc3b`
+- Result: All four native jobs completed with conclusion `success`: Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64. No CI failure required resolution.
+- Follow-up: this qualification record was updated in a documentation-only commit after the run; no code, packaging input or platform label changed.
 
 ## Remaining limitations and unverified areas
 
