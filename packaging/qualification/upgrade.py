@@ -10,8 +10,8 @@ import zipfile
 
 ASSETS = {
     "linux-amd64": ("featheragent-linux-amd64.tar.gz", "14d8bfee0733eafa0dfcd18364632cbd379edc5775cebece70bf7addaa6499d4"),
-    "windows-amd64": ("FeatherAgent-windows-amd64.zip", "4794bceb07d92b44dc3e9da4a7daddb229fcdfc39f063a7bba732dad2de840de5"),
-    "darwin-amd64": ("featheragent-darwin-amd64.zip", "3b5cf4a695ec66969338a4b6852177f48b153d9a13262b0ed4e76d410fa25b15b"),
+    "windows-amd64": ("FeatherAgent-windows-amd64.zip", "4794bceb7d92b44dc3e9da4a7daddb229fcdfc39f063a7bba732dad2de840de5"),
+    "darwin-amd64": ("featheragent-darwin-amd64.zip", "3b5cf4a695ec66969338a4b6852177f48b153d9a13262b0ed4e76d410fa25b15"),
     "darwin-arm64": ("featheragent-darwin-arm64.zip", "6afcc71bd6cb335ae1ac30f0a14ae33aaeb1349ce4668fa5d80725c46ffda450"),
 }
 

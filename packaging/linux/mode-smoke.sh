@@ -123,20 +123,25 @@ run_tui_pty() {
   local root="$1" prefix="$2" typescript="$3" ready="$4" schedule="$5"
   shift 5
   # The shell command receives literal paths; all paths are under mktemp dirs.
-  local cmd="stty rows 30 cols 100; cd '$root/project' && env HOME='$root/home' FEATHERAGENT_CONFIG_HOME='$root/user data' FEATHERAGENT_PREFIX='$prefix' FEATHER_LOCAL_TEST_KEY=dummy '$prefix/bin/featheragent' $*"
+  local cmd="export TERM=xterm-256color; stty rows 30 cols 100; cd '$root/project' && env HOME='$root/home' FEATHERAGENT_CONFIG_HOME='$root/user data' FEATHERAGENT_PREFIX='$prefix' FEATHER_LOCAL_TEST_KEY=dummy '$prefix/bin/featheragent' $*"
   # Wait for the TUI to render its ready screen before sending keystrokes.
   # Under script(1) with no terminal emulator, terminal capability queries
   # can delay first render by several seconds; fixed input sleeps are flaky.
   (
-    for _ in $(seq 1 300); do
+    for _ in $(seq 1 600); do
       if grep -aq "$ready" "$typescript" 2>/dev/null; then
         break
       fi
       sleep 0.1
     done
     sleep 0.3
-    bash -c "$schedule"
-  ) | timeout 45 script -qefc "$cmd" "$typescript" >/dev/null
+    TUI_TYPESCRIPT="$typescript" bash -c "$schedule"
+  ) | timeout 120 script -qefc "$cmd" "$typescript" >/dev/null || {
+    local status=$?
+    echo "TUI smoke timed out or failed (status $status, expected $ready). Transcript tail:" >&2
+    tail -c 8192 "$typescript" >&2 || true
+    return "$status"
+  }
 }
 
 # Full: complete installed payload, full runtime mock turn, RTK helper, gateway
@@ -196,7 +201,7 @@ exercise_terminal() {
 
   typescript="$root/mock-tui.log"
   run_tui_pty "$root" "$prefix" "$typescript" 'mode mock' \
-    'printf "hello\r"; sleep 2; printf "/quit\r"; sleep 1' --mock --tui
+    'printf "hello\r"; for _ in $(seq 1 600); do grep -aq "FeatherAgent mock run" "$TUI_TYPESCRIPT" 2>/dev/null && break; sleep 0.1; done; printf "/quit\r"; sleep 2' --mock --tui
   grep -aq 'mode mock' "$typescript"
   grep -aq 'FeatherAgent mock run' "$typescript"
 
