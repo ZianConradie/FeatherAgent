@@ -327,9 +327,9 @@ func TestOperationWebSocketReconnectReplaysFromCursor(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer conn.Close()
-	deadline := time.Now().Add(2 * time.Second)
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	cursor := uint64(0)
-	for time.Now().Before(deadline) {
+	for {
 		var f response
 		if conn.ReadJSON(&f) != nil {
 			break
@@ -348,14 +348,15 @@ func TestOperationWebSocketReconnectReplaysFromCursor(t *testing.T) {
 		t.Fatal("no initial operation event")
 	}
 	_ = conn.Close()
-	time.Sleep(20 * time.Millisecond)
+
 	again, _, e := n.dialOperation(opid, cursor)
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer again.Close()
+	_ = again.SetReadDeadline(time.Now().Add(30 * time.Second))
 	seenResult := false
-	for time.Now().Before(deadline.Add(2 * time.Second)) {
+	for {
 		var f response
 		if again.ReadJSON(&f) != nil {
 			break

@@ -270,7 +270,7 @@ jobs:
           set -euo pipefail
           case "$TARGET" in
             linux-amd64) archive="$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz" ;;
-            windows-amd64) archive="$RUNNER_TEMP/Feather Agent Distribution/FeatherAgent-windows-amd64.zip" ;;
+            windows-amd64) archive="$RUNNER_TEMP/Final Windows Artifact/FeatherAgent-windows-amd64.zip" ;;
             darwin-*) archive="$RUNNER_TEMP/Feather Agent Distribution/featheragent-${TARGET}.zip" ;;
             *) exit 1 ;;
           esac

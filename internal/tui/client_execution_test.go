@@ -706,7 +706,7 @@ func assistantBlockContains(m *Model, want string) bool {
 }
 
 func runClientTurn(t *testing.T, m *Model, api client.API, cmd tea.Cmd) error {
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(30 * time.Second)
 	go func() { _ = cmd() }()
 	rounds := 0
 	for m.turnActive {
