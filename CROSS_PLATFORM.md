@@ -1,11 +1,12 @@
 # Cross-platform compatibility tracker
 
-## Current status — v0.6.1
+## Current status — v0.7.0
 
-- **Linux AMD64 — supported.** Native automated qualification passed. Maintainer-reported manual Linux TUI/desktop checks passed on Arch Linux GNOME/Wayland for v0.6.0. Native CI re-verifies the Linux target for v0.6.1.
-- **Windows AMD64 — supported (promoted from beta in v0.6.1).** Native automated qualification passed and the maintainer completed the interactive Windows TUI, gateway, desktop GUI, headless and uninstall checklist on Windows 11 Pro AMD64 on December 21, 2026 against the checksummed artifact. The Windows installer requires a process-scoped `RemoteSigned` execution policy (or an approved equivalent).
+- **Linux AMD64 — supported.** Native automated qualification passed, including Linux package build/install/upgrade/uninstall and mode smoke checks, plus the v0.6.0 maintainer-reported manual Linux TUI/desktop qualification on Arch Linux GNOME/Wayland. Native CI re-verifies the Linux target for v0.7.0.
+- **Windows AMD64 — supported (promoted from beta in v0.6.1).** Native automated qualification is retained in v0.7.0, along with the v0.6.1 maintainer-reported interactive Windows TUI, gateway, desktop GUI, headless and uninstall qualification on Windows 11 Pro AMD64 on December 21, 2026. The Windows installer requires a process-scoped `RemoteSigned` execution policy (or an approved equivalent).
 - **macOS AMD64 and ARM64 — experimental.** Native automated builds and tests pass, but interactive manual macOS qualification remains unavailable. macOS stays experimental.
-- No live-provider or live DDGS search validation is claimed. See [RELEASE_QUALIFICATION_V0.6.1.md](RELEASE_QUALIFICATION_V0.6.1.md), [RELEASE_NOTES_v0.6.1.md](RELEASE_NOTES_v0.6.1.md) and [CHANGELOG.md](CHANGELOG.md). The sections below are historical milestone records; earlier beta/experimental wording describes the qualification state at that time.
+- **v0.7.0** embeds FeatherBrowser v0.1.0 (`internal/featherbrowser/`, upstream commit `9ec6349`) as the runtime web backend with seven web tools; no separate FeatherBrowser installation or Python is required. See [docs/featherbrowser-integration.md](docs/featherbrowser-integration.md).
+- No live-provider validation or live DDGS search validation is claimed. See [RELEASE_QUALIFICATION_V0.7.0.md](RELEASE_QUALIFICATION_V0.7.0.md), [RELEASE_NOTES_v0.7.0.md](RELEASE_NOTES_v0.7.0.md) and [CHANGELOG.md](CHANGELOG.md). The sections below are historical milestone records; earlier beta/experimental wording describes the qualification state at that time.
 
 ---
 

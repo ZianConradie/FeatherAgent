@@ -28,14 +28,11 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $payload $script))) { throw "ZIP is missing FeatherAgent/$script" }
   }
   if (Test-Path -LiteralPath $InstallDir) {
-    $backup = Join-Path $stage 'preserved'
-    New-Item -ItemType Directory -Path $backup | Out-Null
-    foreach ($name in @('config','credentials.json','memory','sessions','usage','.featheragent')) {
-      $existing = Join-Path $InstallDir $name
-      if (Test-Path -LiteralPath $existing) { Move-Item -LiteralPath $existing -Destination (Join-Path $backup $name) }
-    }
     # Keep existing user-owned data in place while replacing only packaged files.
     foreach ($item in Get-ChildItem -LiteralPath $payload -Force) {
+      if ($item.Name -in @('config','credentials.json','memory','sessions','usage','.featheragent')) {
+        throw "Distribution contains reserved user-data path: $($item.Name)"
+      }
       $dest = Join-Path $InstallDir $item.Name
       if (Test-Path -LiteralPath $dest) {
         if ($item.PSIsContainer) {
@@ -45,11 +42,7 @@ try {
       } else { Move-Item -LiteralPath $item.FullName -Destination $dest }
     }
     Remove-Item -LiteralPath $payload -Recurse -Force
-    foreach ($saved in Get-ChildItem -LiteralPath $backup -Force) {
-      $dest = Join-Path $InstallDir $saved.Name
-      if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
-      Move-Item -LiteralPath $saved.FullName -Destination $dest
-    }
+
   } else {
     Move-Item -LiteralPath $payload -Destination $InstallDir
   }

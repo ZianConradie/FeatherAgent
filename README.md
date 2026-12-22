@@ -1,6 +1,6 @@
 # FeatherAgent
 
-**FeatherAgent v0.6.1 — Windows Qualification Release**
+**FeatherAgent v0.7.0 — Embedded FeatherBrowser Web Runtime**
 
 FeatherAgent is a local AI coding agent with two interfaces over a shared gateway/runtime: a native desktop graphical interface and a fullscreen tiling terminal interface (TUI). It supports OpenAI-compatible providers, project-scoped sessions, permissions, terminal and file tools, embedded web search/extraction/browsing/crawling, memory, Agent Skills, MCP integrations, subagents, persistent todos, context compaction and usage accounting.
 
@@ -35,7 +35,7 @@ featheragent desktop # launch the graphical interface
 featheragent        # launch the live fullscreen TUI
 ```
 
-The package contains the precompiled application (with embedded graphical assets and the embedded FeatherBrowser runtime), the optional `feather-rtk` companion, legacy DDGS bridge/provisioning files, bundled skill and license notices. The installer is idempotent and preserves configuration, credentials, sessions, memories and usage data. `FEATHERAGENT_CONFIG_HOME` overrides the user configuration root for isolated setups.
+The package contains the precompiled application (with embedded graphical assets and the embedded FeatherBrowser runtime), the optional `feather-rtk` companion, legacy DDGS bridge/provisioning files, bundled skill, uninstaller and license notices. The installer is idempotent and preserves configuration, credentials, sessions, memories and usage data; re-run `./install.sh` to upgrade, or run `./uninstall.sh` from the package (or the installed `$prefix/lib/featheragent/uninstall.sh`) to remove installed application files while keeping configuration and user data stored outside the install directory. `FEATHERAGENT_CONFIG_HOME` overrides the user configuration root for isolated setups.
 
 Windows and macOS use native packages built on their target platforms. See [packaging/windows/README.md](packaging/windows/README.md), [packaging/macos/README.md](packaging/macos/README.md) and [BETA_TESTING.md](BETA_TESTING.md).
 
@@ -185,7 +185,7 @@ Important live-update semantics:
 - **Sessions and history:** JSONL persistence, resume, session list/rename, transcript and global search, bounded newest-tail loading with backward paging, compaction records that preserve original history.
 - **Tools:** `terminal`, `process`, `read_file`, `edit_file`, `write_file`, `web_search`, `web_extract`, `web_fetch`, `web_browse`, `web_crawl`, `web_recall`, `web_capabilities`, `memory`, `skill`, `todo`, `ask_user`, `session_search`, `load_tool`, `delegate`, `message_agent`.
 
-  Web tools are backed by the embedded FeatherBrowser v0.1.0 runtime in `internal/featherbrowser/`. `web_search` uses keyless multi-provider search with attribution, partial-success reporting and caching; `web_extract` converts HTML, text, JSON, XML, CSV, PDF, DOCX and PPTX with Unicode character budgets, section selection, pagination and provenance; `web_fetch` preserves the earlier paginated Markdown interface; `web_browse` provides isolated HTTP or optional Chromium sessions with element references and screenshots; `web_crawl` runs bounded scoped crawls; `web_recall` searches local stored documents/cache and inspects revisions/diffs; `web_capabilities` reports version and availability. Fetched content is always untrusted. State-changing browse actions and `web_recall clear` require permission approval. `web.provider: featherbrowser` is the documented default; legacy `ddgs` is still accepted as a configuration label, and runtime tools use the embedded FeatherBrowser backend.
+  Web tools are backed by the embedded FeatherBrowser v0.1.0 runtime in `internal/featherbrowser/`. `web_search` uses keyless multi-provider search with attribution, partial-success reporting and caching; `web_extract` converts HTML, text, JSON, XML, CSV, PDF, DOCX and PPTX with Unicode character budgets, section selection, pagination and provenance; `web_fetch` preserves the earlier paginated Markdown interface; `web_browse` provides isolated HTTP or optional Chromium sessions with element references and screenshots; `web_crawl` runs bounded scoped crawls with background job control; `web_recall` searches local stored documents/cache and inspects revisions/diffs; `web_capabilities` reports version and availability. Fetched content is always untrusted. State-changing browse actions (`click`, `type`, `select`) and `web_recall clear` require permission approval. `web.provider: featherbrowser` is the documented default; legacy `ddgs` is still accepted as a configuration label, and runtime tools use the embedded FeatherBrowser backend. The model-facing schemas advertise all supported per-tool options (including extract privacy/filter flags, crawl limits/durations/retry controls and browse submission controls).
 - **Permissions:** Plan, Manual, Auto and Bypass enforcement, approval interactions, stale shared-permission fail-closed behavior. Plan-mode terminal execution remains disabled pending sandbox hardening; `read_file` and read-only process operations remain available.
 - **Reliability:** cancellation, queueing with pause/resume/clear via client/gateway, steering, side questions, clarification, retries/overflow recovery, repeated-call bounds, context compaction, optional RTK output compression, local usage accounting and credential redaction in client-facing DTOs/events.
 - **MCP:** global/project integration directories, lazy `load_tool`, stdio and Streamable HTTP transports, trust authorization for local stdio, permission enforcement and turn-scoped dynamic tools.
@@ -210,7 +210,7 @@ Important live-update semantics:
 
 ## Known limitations
 
-- **Platform qualification:** Linux AMD64 and Windows AMD64 are supported. v0.6.0 passed automated Linux checks plus maintainer-reported manual Linux TUI/desktop qualification on Arch Linux GNOME/Wayland. v0.6.1 passed native Windows AMD64 automated qualification plus maintainer-reported interactive manual Windows qualification on Windows 11 Pro AMD64 on December 21, 2026, including the checksummed artifact, installation, CLI/RTK, demo/mock/live TUI, gateway survival after PowerShell closure, desktop GUI, headless mode and uninstall. macOS AMD64/ARM64 remain experimental because interactive manual macOS qualification remains outstanding. Automated native CI qualification does not replace manual qualification. Graphical desktop functionality depends on native webview/GTK runtime availability and a display session. Native service-manager integration outside the experimental Linux user unit is not implemented. See [RELEASE_QUALIFICATION_V0.6.1.md](RELEASE_QUALIFICATION_V0.6.1.md) for full evidence and limitations.
+- **Platform qualification:** Linux AMD64 and Windows AMD64 are supported. v0.6.0 passed automated Linux checks plus maintainer-reported manual Linux TUI/desktop qualification on Arch Linux GNOME/Wayland. v0.6.1 passed native Windows AMD64 automated qualification plus maintainer-reported interactive manual Windows qualification on Windows 11 Pro AMD64 on December 21, 2026, including the checksummed artifact, installation, CLI/RTK, demo/mock/live TUI, gateway survival after PowerShell closure, desktop GUI, headless mode and uninstall. v0.7.0 adds the embedded FeatherBrowser runtime and retains the v0.6.1 Windows/security fixes; its automated qualification is recorded in [RELEASE_QUALIFICATION_V0.7.0.md](RELEASE_QUALIFICATION_V0.7.0.md). macOS AMD64/ARM64 remain experimental because interactive manual macOS qualification remains outstanding. Automated native CI qualification does not replace manual qualification. Graphical desktop functionality depends on native webview/GTK runtime availability and a display session. Native service-manager integration outside the experimental Linux user unit is not implemented.
 - **Live validation:** No paid provider requests were made. Live-provider behavior, billed cost and semantic quality remain unverified. DDGS provisioning passed automated checks, but no live DDGS search was validated and optional manual DDGS provisioning was skipped.
 - **History and replay:** bounded in-memory replay and presentation snapshots are not full transcript queries. Use persisted history paging/search for older content. Gateway restart clears live replay, queue and pending interactions; interrupted execution is not restored. Very large single records beyond the 64 MiB reconstruction limit cannot be reconstructed over the network transport.
 - **Permissions/security:** Plan-mode terminal execution remains disabled until Linux sandbox hardening isolates filesystem Unix sockets outside the private runtime path; the read-only sandbox mount intentionally exposes readable host files. No general HTML sanitizer or content-attestation layer exists for fetched web content; treat it as untrusted. Credential redaction covers client-facing DTOs/events and does not rewrite tool arguments sent to execution/provider requests.
@@ -223,9 +223,11 @@ Important live-update semantics:
 ## Documentation and history
 
 - [CHANGELOG.md](CHANGELOG.md) — release history.
-- [RELEASE_NOTES_v0.6.1.md](RELEASE_NOTES_v0.6.1.md) — current release notes.
+- [RELEASE_NOTES_v0.7.0.md](RELEASE_NOTES_v0.7.0.md) — current release notes.
+- [RELEASE_NOTES_v0.6.1.md](RELEASE_NOTES_v0.6.1.md) — previous release notes.
 - [RELEASE_NOTES_v0.6.0.md](RELEASE_NOTES_v0.6.0.md) — previous release notes.
-- [RELEASE_QUALIFICATION_V0.6.1.md](RELEASE_QUALIFICATION_V0.6.1.md) — current release qualification evidence.
+- [RELEASE_QUALIFICATION_V0.7.0.md](RELEASE_QUALIFICATION_V0.7.0.md) — current release qualification evidence.
+- [RELEASE_QUALIFICATION_V0.6.1.md](RELEASE_QUALIFICATION_V0.6.1.md) — previous qualification evidence.
 - [SERVICE.md](SERVICE.md) — gateway lifecycle and service notes.
 - [PROTOCOL.md](PROTOCOL.md) — local network protocol.
 - [CLIENT_MIGRATION.md](CLIENT_MIGRATION.md) and [internal/client/CAPABILITIES.md](internal/client/CAPABILITIES.md) — gateway client contract.
@@ -237,7 +239,7 @@ Important live-update semantics:
 
 ## Verification and packaging
 
-`./verify.sh` runs formatting (`gofmt`), `go vet ./...`, `go build ./...`, `go test -count=1 ./...`, `go test -race ./...` and `git diff --check`. Frontend validation runs in `frontend/`: `npm test -- --run`, `npm run check` and `npm run build`. Native package builders (packages report `v0.6.1`):
+`./verify.sh` runs formatting (`gofmt`), `go vet ./...`, `go build ./...`, `go test -count=1 ./...`, `go test -race ./...` and `git diff --check`. Frontend validation runs in `frontend/`: `npm test -- --run`, `npm run check` and `npm run build`. Native package builders (packages report `v0.7.0`):
 
 - Linux: `./pack-dist.sh` / `packaging/build-linux.sh [output-dir]`, validated by `packaging/linux/smoke-test.sh`.
 - Windows: `packaging/windows/build.ps1`, validated by `packaging/windows/verify-package.ps1` on Windows.

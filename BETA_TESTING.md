@@ -1,6 +1,6 @@
 # FeatherAgent beta testing
 
-This document covers optional platform testing and the bug-report template. As of v0.6.1, Linux AMD64 and Windows AMD64 are supported; macOS AMD64/ARM64 remain experimental. Native automated qualification and maintainer-reported interactive manual qualification passed on Windows 11 Pro AMD64 on December 21, 2026; interactive manual macOS testing remains unavailable. Back up important project and user data before testing. Do not submit API keys, credentials, private source code, or session contents in a bug report.
+This document covers optional platform testing and the bug-report template. As of v0.7.0, Linux AMD64 and Windows AMD64 are supported; macOS AMD64/ARM64 remain experimental. Native automated qualification and maintainer-reported interactive manual qualification passed on Windows 11 Pro AMD64 on December 21, 2026; interactive manual macOS testing remains unavailable. v0.7.0 embeds the FeatherBrowser web runtime, so web tools do not require Python or a separate FeatherBrowser installation. Back up important project and user data before testing. Do not submit API keys, credentials, private source code, or session contents in a bug report.
 
 ## Download and install (Windows AMD64)
 

@@ -180,6 +180,7 @@ mkdir -p "$bin_dir" "$lib_dir"
 rm -rf "$lib_dir/bin" "$lib_dir/share" "$lib_dir/LICENSE" "$lib_dir/LICENSE-rtk" "$lib_dir/rtk-ATTRIBUTION.md" "$lib_dir/README.md"
 cp -a "$here/bin" "$here/share" "$lib_dir/"
 cp "$here/LICENSE" "$here/THIRD_PARTY_NOTICES.md" "$here/README.md" "$here/SERVICE.md" "$here/PROTOCOL.md" "$lib_dir/"
+cp "$here/uninstall.sh" "$lib_dir/"
 cp "$here"/RELEASE_NOTES_v*.md "$lib_dir/"
 cp "$here/LIVE_BENCHMARK.md" "$here/TOKEN_BENCHMARK.md" "$here/TUI_BENCHMARK.md" "$here/CHANGELOG.md" "$lib_dir/"
 [ -f "$here/LICENSE-rtk" ] && cp "$here/LICENSE-rtk" "$lib_dir/"
@@ -219,21 +220,43 @@ echo "If 'featheragent' is not found, add $bin_dir to your PATH."
 EOF
 chmod 0755 "$out/install.sh"
 
+cat >"$out/uninstall.sh" <<'EOF'
+#!/usr/bin/env bash
+# FeatherAgent uninstaller (Linux). Removes installed application files while
+# preserving configuration, credentials and user data stored outside the
+# install lib directory.
+set -euo pipefail
+prefix="${FEATHERAGENT_PREFIX:-$HOME/.local}"
+lib_dir="$prefix/lib/featheragent"
+if [ -d "$lib_dir" ]; then
+  echo "Removing installed FeatherAgent files from $lib_dir."
+  echo "Data stored inside that directory is removed; user configuration under the configuration directory is preserved."
+  rm -rf "$lib_dir"
+fi
+rm -f "$prefix/bin/featheragent"
+echo "FeatherAgent uninstalled. Remove any PATH line you added if needed."
+EOF
+chmod 0755 "$out/uninstall.sh"
+
 cat >"$out/INSTALL.md" <<'EOF'
-# FeatherAgent — Arch Linux x86-64    Self-contained precompiled distribution. No Go, Rust, Node.js or Python
-package installs are required from you. MIT, Apache-2.0 and embedded
-FeatherBrowser dependency notices/licenses are included under
+# FeatherAgent — Linux x86-64
+
+Self-contained precompiled distribution. No Go, Rust, Node.js or Python
+package installs are required for the core application. MIT, Apache-2.0 and
+embedded FeatherBrowser dependency notices/licenses are included under
 THIRD_PARTY_NOTICES.md and share/licenses/featherbrowser/.
 
 ## Install (one command)
 
     ./install.sh
 
-The installer checks platform dependencies (Python 3.10+ for optional web
-tools, GTK4/WebKitGTK 6 and related graphical runtime libraries) and asks
-before using pacman. Everything else is bundled. Re-running the installer
-updates FeatherAgent and preserves your configuration, credentials, memories
-and sessions.
+The installer checks platform dependencies (Python 3.10+ for optional legacy
+DDGS tooling, GTK4/WebKitGTK 6 and related graphical runtime libraries) and
+asks before using pacman. Everything else is bundled. Re-running the installer
+upgrades FeatherAgent and preserves your configuration, credentials, memories
+and sessions. Run `./uninstall.sh` from the package (or the installed
+`$prefix/lib/featheragent/uninstall.sh`) to remove installed application files;
+configuration and user data stored outside the install directory are kept.
 
 Then run:
 

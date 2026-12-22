@@ -1282,3 +1282,96 @@ func TestFBCrawlBackgroundJobLimitIsEnforced(t *testing.T) {
 	}
 	handle.job.Cancel()
 }
+
+func TestFBAllSevenToolSchemasExposeSupportedArguments(t *testing.T) {
+	tools := map[string]agent.ToolSpec{
+		"web_search":       (&WebSearchTool{}).Spec(),
+		"web_extract":      (&WebExtractTool{}).Spec(),
+		"web_fetch":        (&WebFetchTool{}).Spec(),
+		"web_browse":       (&WebBrowseTool{}).Spec(),
+		"web_crawl":        (&WebCrawlTool{}).Spec(),
+		"web_recall":       (&WebRecallTool{}).Spec(),
+		"web_capabilities": (&WebCapabilitiesTool{}).Spec(),
+	}
+	if len(tools) != 7 {
+		t.Fatalf("tool schema count = %d, want 7", len(tools))
+	}
+	required := map[string][]string{
+		"web_search":       {"query", "max_results", "limit", "mode", "providers", "category", "depth", "force_refresh", "response_format"},
+		"web_extract":      {"url", "format", "mode", "query", "max_chars", "page", "sections", "include_comments", "include_navigation", "diagnostics", "private", "response_format"},
+		"web_fetch":        {"url", "offset", "limit"},
+		"web_browse":       {"url", "session", "close_session", "engine", "max_chars", "response_format", "screenshot", "actions"},
+		"web_crawl":        {"action", "job_id", "url", "scope", "order", "query", "engine", "max_pages", "max_depth", "workers", "max_requests", "max_bytes", "max_output_chars", "max_duration", "request_timeout", "delay", "retries", "disable_sitemaps", "private", "max_chars", "response_format"},
+		"web_recall":       {"action", "query", "limit", "document_id", "revision", "from", "to", "max_chars", "expired_only", "authorized", "response_format"},
+		"web_capabilities": {},
+	}
+	for name, spec := range tools {
+		if spec.Name != name {
+			t.Errorf("spec name = %q, want %q", spec.Name, name)
+		}
+		var schema struct {
+			Type       string                     `json:"type"`
+			Properties map[string]json.RawMessage `json:"properties"`
+			Required   []string                   `json:"required"`
+		}
+		if err := json.Unmarshal(spec.Parameters, &schema); err != nil {
+			t.Fatalf("%s schema invalid: %v (%s)", name, err, spec.Parameters)
+		}
+		if schema.Type != "object" {
+			t.Errorf("%s schema type = %q, want object", name, schema.Type)
+		}
+		for _, property := range required[name] {
+			if _, ok := schema.Properties[property]; !ok {
+				t.Errorf("%s schema missing supported argument %q", name, property)
+			}
+		}
+	}
+	var browseActions struct {
+		Properties map[string]struct {
+			Items struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"items"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(tools["web_browse"].Parameters, &browseActions); err != nil {
+		t.Fatal(err)
+	}
+	for _, property := range []string{"type", "ref", "value", "allow_submit", "submit_url"} {
+		if _, ok := browseActions.Properties["actions"].Items.Properties[property]; !ok {
+			t.Errorf("web_browse action schema missing %q", property)
+		}
+	}
+}
+
+func TestFBBrowseOutputBounds(t *testing.T) {
+	elements := make([]fb.BrowserElement, 200)
+	removed := make([]string, 200)
+	for i := range elements {
+		elements[i] = fb.BrowserElement{ID: fmt.Sprintf("e%d", i), Role: "link", Name: "link"}
+		removed[i] = fmt.Sprintf("removed-%d", i)
+	}
+	out := fbBrowseOutput{
+		Session:  "s",
+		URL:      "https://example.com/page",
+		Text:     strings.Repeat("é", 120),
+		Elements: elements,
+		Changed:  elements,
+		Removed:  removed,
+	}
+	var decoded fbBrowseOutput
+	if err := json.Unmarshal([]byte(formatFBBrowse(out, 50, "json")), &decoded); err != nil {
+		t.Fatalf("browse JSON: %v", err)
+	}
+	if len(decoded.Elements) != 80 || len(decoded.Changed) != 80 || len(decoded.Removed) != 80 {
+		t.Fatalf("browse JSON lists not bounded: elements=%d changed=%d removed=%d", len(decoded.Elements), len(decoded.Changed), len(decoded.Removed))
+	}
+	if got := len([]rune(decoded.Text)); got != 50 || !decoded.Truncated {
+		t.Fatalf("browse JSON text runes=%d truncated=%v, want 50/true", got, decoded.Truncated)
+	}
+	compact := formatFBBrowse(out, 50, "compact")
+	for _, want := range []string{"untrusted_content: true", "elements: 80", "[page text truncated by max_chars]"} {
+		if !strings.Contains(compact, want) {
+			t.Errorf("browse compact output missing %q", want)
+		}
+	}
+}

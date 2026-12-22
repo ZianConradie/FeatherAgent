@@ -2,6 +2,33 @@
 
 All notable changes for FeatherAgent are documented here.
 
+## v0.7.0 — Embedded FeatherBrowser Web Runtime
+
+See `RELEASE_NOTES_v0.7.0.md` for upgrade notes, compatibility, platform support and known limitations.
+
+### Added
+- Embedded FeatherBrowser v0.1.0 runtime (`internal/featherbrowser/`, upstream commit `9ec6349e716a1b5a1adfb219870771b936076278`), compiled into the FeatherAgent binary with provenance and notices in `internal/featherbrowser/` and `share/licenses/featherbrowser/`.
+- Seven production web tools: `web_search`, `web_extract`, `web_fetch` (compatibility), `web_browse`, `web_crawl`, `web_recall` and `web_capabilities`.
+- Keyless multi-provider search with adaptive selection, canonical URL deduplication, deterministic fusion, provider attribution, explicit partial-success status and caching.
+- Deterministic HTML/text/Markdown/JSON/XML/CSV/PDF/DOCX/PPTX extraction with `raw`/`full`/`main`/`focused` modes, Unicode character budgets, pagination, section selection, omission metadata and document/revision provenance.
+- Isolated HTTP or optional Chromium browse sessions with element references, bounded screenshots (8 MiB per file, 32 retained) and optional explicit form-submission actions.
+- Bounded scoped crawl jobs with page/depth/request/byte/worker/duration/output/retry limits and background start/status/pause/resume/cancel control tied to runtime shutdown.
+- Local stored-document full-text recall, revisions, diffs and cache statistics, including offline use.
+- Embedded `web.*` configuration (`provider`, `engine`, `timeout_seconds`, `cache_seconds`, `cache_dir`, `cache_mode`, `offline`, `allow_private_network`, `max_chars`, `browser_executable`), validated on load and editable in `/settings`.
+- Linux distribution `uninstall.sh` and explicit upgrade/uninstall documentation.
+
+### Changed
+- Application version is v0.7.0; frontend package metadata aligned to 0.7.0; embedded FeatherBrowser provider `User-Agent` identifies `FeatherAgent/0.7.0` while retaining upstream attribution.
+- Production web tools now use the embedded FeatherBrowser runtime instead of the legacy Python DDGS bridge. `web.provider: ddgs` remains accepted as a compatibility label, `web.python` remains accepted for older configuration, and legacy DDGS files remain optional for comparison.
+- Runtime web tools no longer require Python; Chromium remains optional for JavaScript browsing, interaction and screenshots.
+- Model-facing schemas advertise all supported per-tool arguments; browse output caps changed/removed element lists; recall search/revision compact output honors `max_chars`.
+- Includes all v0.6.1 Windows qualification and security fixes (Windows AMD64 supported, PowerShell 5.1 defaults/quoting, detached gateway, junction/reparse-point escape rejection, background descendant cleanup, stale gateway identity cleanup).
+- Gateway transport remains protocol `v1`; existing v0.6.0/v0.6.1 session and configuration data remain readable without destructive migration.
+
+### Verification and limitations
+- See `RELEASE_QUALIFICATION_V0.7.0.md` for local and native CI evidence, artifact checksums, install/upgrade/uninstall results and the independent audit.
+- No paid provider requests or live DDGS search validation were performed. Keyless web providers can rate-limit or fail; partial results and provider errors are reported explicitly. Chromium is optional; native Windows/macOS browser interaction qualification remains outstanding, and macOS AMD64/ARM64 remain experimental.
+
 ## v0.6.1 — Windows Qualification Release
 
 See `RELEASE_NOTES_v0.6.1.md` for upgrade notes, platform support, installed-platform requirements and known limitations. No new features and no v0.7.0 work.

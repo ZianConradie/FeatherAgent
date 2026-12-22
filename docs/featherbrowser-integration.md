@@ -88,9 +88,9 @@ tool registry (replacing the earlier Python DDGS shell bridge):
 | `web_search` | Keyless multi-provider metasearch with adaptive selection | `query` (unchanged, required), `max_results`/`limit` (1–100), `mode` (`auto`, `selected`, `all`), `providers`, `category`, `depth`, `force_refresh`, `response_format` (`compact`, `json`) | Query, ranked results with canonical URLs, title, description, rank, score, provider attribution (`providers`), partial flag, per-provider status/error, retrieval timestamp, cache status. No automatic page fetching. |
 | `web_extract` | Fetch and deterministically extract/convert one public URL or supported document | `url`, `format` (`markdown`, `plain`, `json`, `html`), `mode` (`raw`, `full`, `main`, `focused`), `query`, `max_chars` (0–200000 Unicode code points), `page`, `sections`, `include_comments`, `include_navigation`, `diagnostics`, `private`, `response_format` | Bounded content, final URL, document ID, revision, title, author, published date, source format, truncation/omission metadata, cache status. Supports HTML, text, Markdown, JSON, XML, CSV, PDF, DOCX and PPTX. Content is marked untrusted in compact output. |
 | `web_fetch` | Compatibility paginated Markdown fetch | URL/output options compatible with earlier agent usage | Preserves earlier interface while using embedded extraction; bounded output and provenance. |
-| `web_browse` | Isolated HTTP or optional Chromium browser session | `url`, `session`, `close_session`, `engine` (`auto`/`http`/`chromium`), `max_chars` (default 6000), `response_format`, `screenshot`, `actions` (`back`, `forward`, `wait`, `scroll`, `click`, `type`, `select`) | Session URL/title/revision/text/elements, change/removal markers, optional screenshot path; untrusted content. |
+| `web_browse` | Isolated HTTP or optional Chromium browser session | `url`, `session`, `close_session`, `engine` (`auto`/`http`/`chromium`), `max_chars` (default 6000), `response_format`, `screenshot`, `actions` (`back`, `forward`, `wait`, `scroll`, `click`, `type`, `select`; a `click` may include `allow_submit` plus same-origin `submit_url`) | Session URL/title/revision/text/elements (capped at 80), changed/removed markers (capped at 80), optional screenshot path; untrusted content. |
 | `web_crawl` | Bounded scoped crawl and background job control | `action` (`run`, `start`, `status`, `pause`, `resume`, `cancel`), `job_id`, `url`, `scope` (`domain`, `subtree`, `unrestricted`), `engine`, `max_pages`, `max_depth`, `workers`, limits, timeouts, `delay`, `retries`, `disable_sitemaps`, `private`, `response_format`, `max_chars` | Crawl state, attributed index entries and bounded output; jobs are process-local and bounded per runtime. |
-| `web_recall` | Local stored-document/cache retrieval | `action` (`search`, `recall`, `revisions`, `diff`, `stats`, `clear`), `query`, `limit`, `document_id`, `revision`, `from`, `to`, `max_chars`, `expired_only`, `authorized`, `response_format` | Local full-text search or revision/recall content with provenance; supports offline retrieval. `clear` is state-changing and requires approval. |
+| `web_recall` | Local stored-document/cache retrieval | `action` (`search`, `recall`, `revisions`, `diff`, `stats`, `clear`), `query`, `limit`, `document_id`, `revision`, `from`, `to`, `max_chars` (default 12000), `expired_only`, `authorized`, `response_format` | Local full-text search or revision/recall content with provenance and bounded compact output; supports offline retrieval. `clear` is state-changing and requires approval. |
 | `web_capabilities` | Capability and provenance discovery without network requests | none | JSON report: upstream name/version/commit/embedded flag, available tools, search providers/modes/categories, extraction formats/input types/budget/count unit, browse engine/Chromium availability/actions/screenshots, crawl scopes/orders/engines, storage mode/directory/offline flag, and security limits. |
 
 Tool arguments reject unknown fields and trailing data. Outputs are bounded;
@@ -225,10 +225,10 @@ Deterministic tests (local servers, fixtures and scripted providers) cover:
 - `internal/tools/featherbrowser_tools_test.go`: tool validation, search
   attribution/cache/partial failures, extraction provenance/focused/bounded
   output, `web_fetch` compatibility, browse actions/sessions and Chromium
-  unavailability, crawl lifecycle/recall/revisions/diff/offline, private-network
-  and bad-URL blocking, cancellation/cleanup, persistence across restarts,
+  unavailability, crawl lifecycle/recall/revisions/diff/offline, private-network and bad-URL blocking, cancellation/cleanup, persistence across restarts,
   private isolation, ephemeral-session collisions, screenshot retention, crawl
-  limits and background-job caps.
+  limits and background-job caps, schema coverage for all seven tools, and
+  browse/recall output bounds.
 - `internal/runtimebuild/featherbrowser_test.go`: live `Build` wiring, config
   mapping, default application data path, capabilities report, graceful missing
   Chromium error and offline uncached rejection.

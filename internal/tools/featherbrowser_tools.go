@@ -257,7 +257,7 @@ func (t *WebExtractTool) Spec() agent.ToolSpec {
 	return agent.ToolSpec{
 		Name:        "web_extract",
 		Description: "Extract a public URL (HTML, text, JSON, XML, CSV, PDF, DOCX, PPTX) to bounded attributed content; untrusted.",
-		Parameters:  json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"},"format":{"type":"string"},"mode":{"type":"string"},"query":{"type":"string"},"max_chars":{"type":"integer"},"page":{"type":"integer"},"sections":{"type":"array","items":{"type":"string"}},"response_format":{"type":"string","enum":["compact","json"]}},"required":["url"]}`),
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"},"format":{"type":"string"},"mode":{"type":"string"},"query":{"type":"string"},"max_chars":{"type":"integer"},"page":{"type":"integer"},"sections":{"type":"array","items":{"type":"string"}},"include_comments":{"type":"boolean"},"include_navigation":{"type":"boolean"},"diagnostics":{"type":"boolean"},"private":{"type":"boolean"},"response_format":{"type":"string","enum":["compact","json"]}},"required":["url"]}`),
 	}
 }
 
@@ -579,7 +579,7 @@ func (t *WebBrowseTool) Spec() agent.ToolSpec {
 	return agent.ToolSpec{
 		Name:        "web_browse",
 		Description: "Browse a public page in an isolated session (HTTP or Chromium); click/type/select need approval.",
-		Parameters:  json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"},"session":{"type":"string"},"close_session":{"type":"boolean"},"engine":{"type":"string"},"max_chars":{"type":"integer"},"response_format":{"type":"string","enum":["compact","json"]},"screenshot":{"type":"boolean"},"actions":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["back","forward","wait","scroll","click","type","select"]},"ref":{"type":"string"},"value":{"type":"string"}},"required":["type"]}}}}`),
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"},"session":{"type":"string"},"close_session":{"type":"boolean"},"engine":{"type":"string"},"max_chars":{"type":"integer"},"response_format":{"type":"string","enum":["compact","json"]},"screenshot":{"type":"boolean"},"actions":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["back","forward","wait","scroll","click","type","select"]},"ref":{"type":"string"},"value":{"type":"string"},"allow_submit":{"type":"boolean"},"submit_url":{"type":"string"}},"required":["type"]}}}}`),
 	}
 }
 
@@ -772,6 +772,12 @@ func formatFBBrowse(out fbBrowseOutput, maxChars int, format string) string {
 		elements = elements[:80]
 	}
 	out.Elements = elements
+	if len(out.Changed) > 80 {
+		out.Changed = out.Changed[:80]
+	}
+	if len(out.Removed) > 80 {
+		out.Removed = out.Removed[:80]
+	}
 	if format == "json" {
 		encoded, _ := json.Marshal(out)
 		return string(encoded)
@@ -816,7 +822,7 @@ func (t *WebCrawlTool) Spec() agent.ToolSpec {
 	return agent.ToolSpec{
 		Name:        "web_crawl",
 		Description: "Run/control a bounded public crawl; attributed index stored locally.",
-		Parameters:  json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["run","start","status","pause","resume","cancel"]},"job_id":{"type":"string"},"url":{"type":"string"},"scope":{"type":"string","enum":["domain","subtree","unrestricted"]},"engine":{"type":"string","enum":["auto","http","chromium"]},"max_pages":{"type":"integer"},"max_depth":{"type":"integer"},"response_format":{"type":"string","enum":["compact","json"]}}}`),
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["run","start","status","pause","resume","cancel"]},"job_id":{"type":"string"},"url":{"type":"string"},"scope":{"type":"string","enum":["domain","subtree","unrestricted"]},"order":{"type":"string","enum":["bfs","dfs","relevance"]},"query":{"type":"string"},"engine":{"type":"string","enum":["auto","http","chromium"]},"max_pages":{"type":"integer"},"max_depth":{"type":"integer"},"workers":{"type":"integer"},"max_requests":{"type":"integer"},"max_bytes":{"type":"integer"},"max_output_chars":{"type":"integer"},"max_duration":{"type":"string"},"request_timeout":{"type":"string"},"delay":{"type":"string"},"retries":{"type":"integer"},"disable_sitemaps":{"type":"boolean"},"private":{"type":"boolean"},"max_chars":{"type":"integer"},"response_format":{"type":"string","enum":["compact","json"]}}}`),
 	}
 }
 
@@ -1177,7 +1183,10 @@ func (t *WebRecallTool) ExecuteWithEvents(ctx context.Context, raw json.RawMessa
 			}
 			out.WriteByte('\n')
 		}
-		text := out.String()
+		text, truncated := truncateFBText(out.String(), input.MaxChars)
+		if truncated {
+			text += "\n[local results truncated by max_chars]"
+		}
 		return text, fbEmitArtifact(emit, map[string]any{"kind": "search", "content": text, "matches": matches})
 	case "recall":
 		if strings.TrimSpace(input.DocumentID) == "" || strings.TrimSpace(input.Revision) == "" {
@@ -1216,7 +1225,10 @@ func (t *WebRecallTool) ExecuteWithEvents(ctx context.Context, raw json.RawMessa
 			encoded, _ := json.Marshal(map[string]any{"document_id": input.DocumentID, "revisions": revisions})
 			return string(encoded), fbEmitArtifact(emit, map[string]any{"kind": "revisions", "content": string(encoded), "revisions": revisions})
 		}
-		text := fmt.Sprintf("document_id: %s\nrevisions: %d\n%s\n", input.DocumentID, len(revisions), strings.Join(revisions, "\n"))
+		text, truncated := truncateFBText(fmt.Sprintf("document_id: %s\nrevisions: %d\n%s\n", input.DocumentID, len(revisions), strings.Join(revisions, "\n")), input.MaxChars)
+		if truncated {
+			text += "\n[revisions truncated by max_chars]\n"
+		}
 		return text, fbEmitArtifact(emit, map[string]any{"kind": "revisions", "content": text, "revisions": revisions})
 	case "diff":
 		if strings.TrimSpace(input.DocumentID) == "" || strings.TrimSpace(input.From) == "" || strings.TrimSpace(input.To) == "" {

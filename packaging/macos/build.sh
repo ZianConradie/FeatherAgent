@@ -42,21 +42,12 @@ prefix="${FEATHERAGENT_PREFIX:-$HOME/.local}"
 bin="$prefix/bin"
 lib="$prefix/lib/featheragent"
 mkdir -p "$bin" "$lib"
-stage="$(mktemp -d "${TMPDIR:-/tmp}/featheragent-install.XXXXXX")"
-trap 'rm -rf "$stage"' EXIT
-# Preserve user data before replacing application-owned payload.
-for name in config credentials.json memory sessions usage .featheragent; do
-  if [ -e "$lib/$name" ]; then mkdir -p "$stage/$name.parent"; mv "$lib/$name" "$stage/$name.parent/$name"; fi
-done
+# User-owned files live alongside the payload. Leave them in place, including on failure.
 cp -R "$here/bin" "$here/share" "$lib/"
 cp "$here/LICENSE" "$here/THIRD_PARTY_NOTICES.md" "$here/README.md" "$here/SERVICE.md" "$here/PROTOCOL.md" "$here/CHANGELOG.md" "$lib/"
 cp "$here"/RELEASE_NOTES_v*.md "$lib/"
 [ ! -f "$here/LICENSE-rtk" ] || cp "$here/LICENSE-rtk" "$lib/"
 [ ! -f "$here/rtk-ATTRIBUTION.md" ] || cp "$here/rtk-ATTRIBUTION.md" "$lib/"
-for name in config credentials.json memory sessions usage .featheragent; do
-  saved="$stage/$name.parent/$name"
-  if [ -e "$saved" ]; then rm -rf "$lib/$name"; mv "$saved" "$lib/$name"; fi
-done
 cat > "$bin/featheragent" <<'WRAPPER'
 #!/usr/bin/env bash
 set -euo pipefail

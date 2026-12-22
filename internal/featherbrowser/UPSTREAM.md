@@ -45,7 +45,7 @@ rewrites:
    - Changed the provider HTTP `User-Agent` from
      `FeatherBrowser/0.1.0-dev (https://github.com/ZianConradie/FeatherBrowser)`
      to
-     `FeatherAgent/0.6.0 (embedded FeatherBrowser/0.1.0; https://github.com/ZianConradie/FeatherBrowser)`
+     `FeatherAgent/0.7.0 (embedded FeatherBrowser/0.1.0; https://github.com/ZianConradie/FeatherBrowser)`
      to identify the embedded consumer while retaining upstream attribution.
 
 No search, extraction, networking, security, browser, crawl or storage behavior
