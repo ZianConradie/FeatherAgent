@@ -2,7 +2,7 @@
 
 **FeatherAgent v0.6.0 — The Efficiency Update**
 
-FeatherAgent is a local AI coding agent with two interfaces over a shared gateway/runtime: a native desktop graphical interface and a fullscreen tiling terminal interface (TUI). It supports OpenAI-compatible providers, project-scoped sessions, permissions, terminal and file tools, web search/extraction, memory, Agent Skills, MCP integrations, subagents, persistent todos, context compaction and usage accounting.
+FeatherAgent is a local AI coding agent with two interfaces over a shared gateway/runtime: a native desktop graphical interface and a fullscreen tiling terminal interface (TUI). It supports OpenAI-compatible providers, project-scoped sessions, permissions, terminal and file tools, embedded web search/extraction/browsing/crawling, memory, Agent Skills, MCP integrations, subagents, persistent todos, context compaction and usage accounting.
 
 The application runs locally. Provider requests and optional web access use the network services you configure. Credentials remain in your user configuration and are never included in distribution archives.
 
@@ -12,7 +12,7 @@ The application runs locally. Provider requests and optional web access use the 
 - **Windows AMD64 — beta.** Requires Windows WebView2 for the graphical client (included with current Windows releases). Guided beta instructions are in [BETA_TESTING.md](BETA_TESTING.md).
 - **macOS AMD64 and ARM64 — experimental.** The graphical client uses the native WKWebView. Automated native builds and package checks exist, but manual macOS qualification is unavailable.
 - Native CI verifies builds, packaging and Go tests on all four targets. Automated checks do not replace manual interactive qualification.
-- The optional DDGS web integration requires Python 3.10+ only when you provision or rebuild its isolated environment. Core runtime and TUI tools do not require Python.
+- Web tools use the embedded FeatherBrowser v0.1.0 runtime (copied into this repository, with upstream provenance in `internal/featherbrowser/UPSTREAM.md`); no separate FeatherBrowser installation is required. Chromium is optional for JavaScript browsing; the HTTP tier and all other tools work without it. The legacy DDGS bridge/provisioning files and optional Python 3.10+ environment remain in the repository for compatibility and are not required by the core runtime or TUI tools.
 
 Linux GUI build dependencies (source builds): a C compiler, `pkg-config`, GTK4 development files and WebKitGTK 6 development files. On Arch Linux:
 
@@ -35,14 +35,14 @@ featheragent desktop # launch the graphical interface
 featheragent        # launch the live fullscreen TUI
 ```
 
-The package contains the precompiled application (with embedded graphical assets), the optional `feather-rtk` companion, DDGS bridge/provisioning files, bundled skill and license notices. The installer is idempotent and preserves configuration, credentials, sessions, memories and usage data. `FEATHERAGENT_CONFIG_HOME` overrides the user configuration root for isolated setups.
+The package contains the precompiled application (with embedded graphical assets and the embedded FeatherBrowser runtime), the optional `feather-rtk` companion, legacy DDGS bridge/provisioning files, bundled skill and license notices. The installer is idempotent and preserves configuration, credentials, sessions, memories and usage data. `FEATHERAGENT_CONFIG_HOME` overrides the user configuration root for isolated setups.
 
 Windows and macOS use native packages built on their target platforms. See [packaging/windows/README.md](packaging/windows/README.md), [packaging/macos/README.md](packaging/macos/README.md) and [BETA_TESTING.md](BETA_TESTING.md).
 
 ### From source
 
 ```sh
-./setup.sh          # build frontend assets when npm is available, build the app and RTK, provision optional DDGS
+./setup.sh          # build frontend assets when npm is available, build the app and RTK, provision optional legacy DDGS
 ./setup.sh --verify # additionally run verify.sh
 ./setup.sh --dist   # additionally assemble the Linux distribution and tarball
 ```
@@ -172,7 +172,9 @@ Important live-update semantics:
 - **Interfaces:** graphical desktop client, fullscreen TUI, headless single-turn mode, deterministic mock runtime and safe demo.
 - **Providers:** configurable OpenAI-compatible providers, role-specific profiles for main/compaction/permissions/service-check and subagents. Streaming text/reasoning, tool calls and usage reporting when supplied by the provider.
 - **Sessions and history:** JSONL persistence, resume, session list/rename, transcript and global search, bounded newest-tail loading with backward paging, compaction records that preserve original history.
-- **Tools:** `terminal`, `process`, `read_file`, `edit_file`, `write_file`, `web_search`, `web_fetch`, `memory`, `skill`, `todo`, `ask_user`, `session_search`, `load_tool`, `delegate`, `message_agent`.
+- **Tools:** `terminal`, `process`, `read_file`, `edit_file`, `write_file`, `web_search`, `web_extract`, `web_fetch`, `web_browse`, `web_crawl`, `web_recall`, `web_capabilities`, `memory`, `skill`, `todo`, `ask_user`, `session_search`, `load_tool`, `delegate`, `message_agent`.
+
+  Web tools are backed by the embedded FeatherBrowser v0.1.0 runtime in `internal/featherbrowser/`. `web_search` uses keyless multi-provider search with attribution, partial-success reporting and caching; `web_extract` converts HTML, text, JSON, XML, CSV, PDF, DOCX and PPTX with Unicode character budgets, section selection, pagination and provenance; `web_fetch` preserves the earlier paginated Markdown interface; `web_browse` provides isolated HTTP or optional Chromium sessions with element references and screenshots; `web_crawl` runs bounded scoped crawls; `web_recall` searches local stored documents/cache and inspects revisions/diffs; `web_capabilities` reports version and availability. Fetched content is always untrusted. State-changing browse actions and `web_recall clear` require permission approval. `web.provider: featherbrowser` is the documented default; legacy `ddgs` is still accepted as a configuration label, and runtime tools use the embedded FeatherBrowser backend.
 - **Permissions:** Plan, Manual, Auto and Bypass enforcement, approval interactions, stale shared-permission fail-closed behavior. Plan-mode terminal execution remains disabled pending sandbox hardening; `read_file` and read-only process operations remain available.
 - **Reliability:** cancellation, queueing with pause/resume/clear via client/gateway, steering, side questions, clarification, retries/overflow recovery, repeated-call bounds, context compaction, optional RTK output compression, local usage accounting and credential redaction in client-facing DTOs/events.
 - **MCP:** global/project integration directories, lazy `load_tool`, stdio and Streamable HTTP transports, trust authorization for local stdio, permission enforcement and turn-scoped dynamic tools.
@@ -193,13 +195,14 @@ Important live-update semantics:
 - Project state: `.featheragent/` (project config, `MEMORY.md`, owner-scoped `todos/`, skills and MCP integrations). Project agent files and `.env`/credentials are excluded from distributions by packaging checks.
 - The setup wizard (`featheragent setup`) validates provider URL/key-variable/model/context/permission settings, backs up an existing `config.yaml` to `config.yaml.bak`, and never writes secrets into YAML.
 - Environment overrides include `FEATHERAGENT_CONFIG_HOME`, `FEATHERAGENT_PREFIX`, `FEATHERAGENT_RTK_BIN`, `FEATHERAGENT_DDGS_PYTHON`, `FEATHERAGENT_DDGS_SCRIPT`, `FEATHERAGENT_SHELL`.
+- Web configuration keys: `web.provider` (`featherbrowser`, or legacy `ddgs` label), `web.engine` (`auto`, `http`, `chromium`), `web.cache_dir` (defaults to `<FEATHERAGENT_CONFIG_HOME>/featheragent/featherbrowser/cache`), `web.cache_mode` (`persistent`, `private`, `stateless`), `web.offline` (blocks all external requests, including browser traffic), `web.allow_private_network` (default false), `web.max_chars` (0–200000; default extraction budget for `web_extract` when omitted, embedded default 12000), `web.browser_executable`, `web.timeout_seconds` (0 uses 30s) and `web.cache_seconds` (0 uses 24h). All are editable in `/settings`. See [docs/featherbrowser-integration.md](docs/featherbrowser-integration.md) for installation, capabilities, security, permissions, provenance, comparative evidence, limitations and troubleshooting.
 
 ## Known limitations
 
 - **Platform qualification:** Linux AMD64 is supported, and v0.6.0 passed automated Linux checks plus maintainer-reported manual Linux TUI/desktop qualification on Arch Linux GNOME/Wayland; Windows AMD64 is beta; macOS AMD64/ARM64 are experimental with no manual Windows/macOS qualification. Native CI run `50496391125` on `0062097` passed all four native targets for every applicable build, packaging, integration and complete Go test suite check, completing milestone 6.8 after earlier archive-handle, path-canonicalization, Windows-fixture, test-synchronization and goal-test-deadline failures were resolved. Automated native CI qualification does not replace interactive manual Windows/macOS qualification, which remains outstanding. Graphical desktop functionality depends on native webview/GTK runtime availability and a display session. Native service-manager integration outside the experimental Linux user unit is not implemented.
 - **History and replay:** bounded in-memory replay and presentation snapshots are not full transcript queries. Use persisted history paging/search for older content. Gateway restart clears live replay, queue and pending interactions; interrupted execution is not restored. Very large single records beyond the 64 MiB reconstruction limit cannot be reconstructed over the network transport.
 - **Permissions/security:** Plan-mode terminal execution remains disabled until Linux sandbox hardening isolates filesystem Unix sockets outside the private runtime path; the read-only sandbox mount intentionally exposes readable host files. No general HTML sanitizer or content-attestation layer exists for fetched web content; treat it as untrusted. Credential redaction covers client-facing DTOs/events and does not rewrite tool arguments sent to execution/provider requests.
-- **Web:** only the DDGS search provider is implemented, public HTTP(S) HTML/XHTML/text extraction only, no JavaScript rendering/auth/cookies/PDF/office documents, process-local in-memory cache, bounded download/extraction sizes and DNS/redirect restrictions that can reject valid hosts. Live web access needs an optional DDGS environment.
+- **Web:** embedded FeatherBrowser v0.1.0 uses keyless public providers (Wikipedia/Wikinews, GitHub, Stack Exchange, FreeSerp and Tavily keyless mode); provider availability, ranking and freshness vary with live upstream services and are not guaranteed. Extraction supports HTML/text/JSON/XML/CSV/PDF/DOCX/PPTX with bounded Unicode character budgets, determinism and provenance; PDF parsing remains bounded by in-memory parser limits. Browsing uses static HTTP by default; JavaScript rendering, interaction and screenshots require an installed sandbox-capable Chromium and native browser qualification on Windows/macOS remains outstanding. Crawls are bounded and process-local (pause/resume state is not durable across restarts). SQLite storage is subject to logical quotas rather than physical WAL limits. Private-network blocking, DNS-rebinding protection, offline enforcement, isolated sessions and bounded downloads/timeouts apply by default and can reject valid hosts. Legacy DDGS files remain for compatibility only; Python is not required for runtime web tools. Live provider behavior and comparative evidence are recorded in FeatherBrowser `docs/milestone9-report.md`.
 - **Subagents:** workers share the project working tree; concurrent edits to the same file are not automatically serialized. They cannot recursively delegate and are disposable (no resume). Lifecycle events are best-effort; terminal results use the parent mailbox. Late completion reports may wait for the parent's next turn.
 - **Terminal/UI:** Plan mode denies terminal commands. Clipboard support depends on the desktop/terminal environment; TUI Ctrl+Shift+C may be intercepted by some terminal emulators, so Alt+C is the fallback. Interactive PTY behavior differs by OS and is covered by native tests where available.
 - **Usage/cost:** costs are known only when provider prices are configured and provider usage fields are present; cached/reasoning fields remain unknown when omitted. Cache statistics are not fabricated. Usage-log retention/rotation for long-lived multi-installation use is still a future operational concern.
@@ -215,6 +218,7 @@ Important live-update semantics:
 - [CLIENT_MIGRATION.md](CLIENT_MIGRATION.md) and [internal/client/CAPABILITIES.md](internal/client/CAPABILITIES.md) — gateway client contract.
 - [BETA_TESTING.md](BETA_TESTING.md) — platform beta instructions.
 - [CROSS_PLATFORM.md](CROSS_PLATFORM.md) — cross-platform qualification evidence.
+- [docs/featherbrowser-integration.md](docs/featherbrowser-integration.md) — embedded FeatherBrowser integration guide and M9 evidence.
 - [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) — historical release readiness notes.
 - Historical release notes are preserved: [v0.3.0](RELEASE_NOTES_v0.3.0.md), [v0.3.1](RELEASE_NOTES_v0.3.1.md), [v0.4.0](RELEASE_NOTES_v0.4.0.md).
 

@@ -57,6 +57,9 @@ install_mode() {
   test -f "$pkg/PROTOCOL.md"
   test -f "$pkg/RELEASE_NOTES_v0.6.0.md"
   test -f "$pkg/INSTALL.md"
+  test -f "$pkg/THIRD_PARTY_NOTICES.md"
+  test -f "$pkg/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md"
+  test -f "$pkg/share/licenses/featherbrowser/licenses/BurntSushi-toml-COPYING.txt"
 
   if ! env HOME="$root/home" FEATHERAGENT_CONFIG_HOME="$root/user data" \
     FEATHERAGENT_PREFIX="$prefix" bash "$pkg/install.sh" >"$root/install.log" 2>&1; then
@@ -76,6 +79,9 @@ install_mode() {
   test -f "$prefix/lib/featheragent/SERVICE.md"
   test -f "$prefix/lib/featheragent/PROTOCOL.md"
   test -f "$prefix/lib/featheragent/RELEASE_NOTES_v0.6.0.md"
+  test -f "$prefix/lib/featheragent/THIRD_PARTY_NOTICES.md"
+  test -f "$prefix/lib/featheragent/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md"
+  test -f "$prefix/lib/featheragent/share/licenses/featherbrowser/licenses/BurntSushi-toml-COPYING.txt"
 
   test "$(env HOME="$root/home" FEATHERAGENT_CONFIG_HOME="$root/user data" \
     "$prefix/bin/featheragent" --version)" = "v0.6.0"

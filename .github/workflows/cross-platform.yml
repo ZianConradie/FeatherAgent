@@ -161,6 +161,8 @@ jobs:
           if (-not (Test-Path (Join-Path $install 'featheragent.exe'))) { throw 'Installer did not install launcher' }
           if (-not (Test-Path (Join-Path $install 'feather-rtk.exe'))) { throw 'RTK companion missing' }
           if (-not (Test-Path (Join-Path $install 'integrations/ddgs/ddgs_bridge.py'))) { throw 'DDGS files missing' }
+          if (-not (Test-Path (Join-Path $install 'THIRD_PARTY_NOTICES.md'))) { throw 'Third-party notices missing' }
+          if (-not (Test-Path (Join-Path $install 'share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md'))) { throw 'Embedded FeatherBrowser notices missing' }
           # Bundled skills are compiled into the Windows launcher through Go embed.
           Set-Content -LiteralPath (Join-Path $install 'credentials.json') -Value 'preserve-me'
           Set-Content -LiteralPath (Join-Path $install '.featheragent') -Value 'preserve-session'
@@ -192,6 +194,7 @@ jobs:
           pkg="$out/extracted/FeatherAgent"
           test -x "$pkg/bin/featheragent" && test -x "$pkg/bin/feather-rtk"
           test -f "$pkg/share/ddgs/setup.sh" && test -f "$pkg/FeatherAgent-SKILL.md"
+          test -f "$pkg/THIRD_PARTY_NOTICES.md" && test -f "$pkg/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md"
           file "$pkg/bin/featheragent" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
           file "$pkg/bin/feather-rtk" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
           ! find "$pkg" \( -name credentials.json -o -name .venv -o -name .git \) -print | grep .
@@ -240,6 +243,7 @@ jobs:
           file "$pkg/bin/featheragent" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
           file "$pkg/bin/feather-rtk" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
           test -f "$pkg/share/ddgs/setup.sh" && test -f "$pkg/LICENSE-rtk" && test -f "$pkg/FeatherAgent-SKILL.md"
+          test -f "$pkg/THIRD_PARTY_NOTICES.md" && test -f "$pkg/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md"
           ! find "$pkg" \( -name credentials.json -o -name .venv -o -name .git \) -print | grep .
       - name: Upload verified distribution artifact
         if: ${{ always() && (matrix.goos == 'linux' || matrix.goos == 'windows' || matrix.goos == 'darwin') }}

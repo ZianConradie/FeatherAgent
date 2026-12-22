@@ -220,7 +220,9 @@ func toolLabel(tool string) string {
 	labels := map[string]string{
 		"read_file": "READ FILE", "edit_file": "EDIT FILE", "write_file": "WRITE FILE",
 		"ask_user": "ASK USER", "todo": "TODO", "web_search": "WEB SEARCH",
-		"web_fetch": "WEB FETCH", "memory": "MEMORY", "skill": "SKILL",
+		"web_fetch": "WEB FETCH", "web_extract": "WEB EXTRACT", "web_browse": "WEB BROWSE",
+		"web_crawl": "WEB CRAWL", "web_recall": "WEB RECALL", "web_capabilities": "WEB CAPABILITIES",
+		"memory": "MEMORY", "skill": "SKILL",
 	}
 	if label, ok := labels[tool]; ok {
 		return label

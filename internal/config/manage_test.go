@@ -48,9 +48,16 @@ context:
 	cfg.Context.WindowTokens = 64000
 	cfg.Budget.MaxTokens = 123
 	cfg.Budget.MaxCostUSD = 2.5
-	cfg.Web.Provider = "ddgs"
+	cfg.Web.Provider = "featherbrowser"
 	cfg.Web.TimeoutSeconds = 20
 	cfg.Web.CacheSeconds = 60
+	cfg.Web.Engine = "chromium"
+	cfg.Web.CacheDir = filepath.Join(root, "cache")
+	cfg.Web.CacheMode = "private"
+	cfg.Web.Offline = true
+	cfg.Web.AllowPrivateNetwork = true
+	cfg.Web.MaxChars = 9000
+	cfg.Web.BrowserExecutable = "/opt/chromium"
 	cfg.RTK.Enabled = nil
 	cfg.Permissions.Mode = "plan"
 	cfg.SubagentConcurrency = 4
@@ -66,7 +73,10 @@ context:
 	if reloaded.Context.WindowTokens != 64000 || reloaded.Budget.MaxTokens != 123 || reloaded.Budget.MaxCostUSD != 2.5 {
 		t.Fatalf("saved limits = context %d budget %+v", reloaded.Context.WindowTokens, reloaded.Budget)
 	}
-	if reloaded.Web.Provider != "ddgs" || reloaded.Web.TimeoutSeconds != 20 || reloaded.Web.CacheSeconds != 60 {
+	if reloaded.Web.Provider != "featherbrowser" || reloaded.Web.TimeoutSeconds != 20 || reloaded.Web.CacheSeconds != 60 ||
+		reloaded.Web.Engine != "chromium" || reloaded.Web.CacheDir != filepath.Join(root, "cache") ||
+		reloaded.Web.CacheMode != "private" || !reloaded.Web.Offline || !reloaded.Web.AllowPrivateNetwork ||
+		reloaded.Web.MaxChars != 9000 || reloaded.Web.BrowserExecutable != "/opt/chromium" {
 		t.Fatalf("saved web settings = %+v", reloaded.Web)
 	}
 	if !reloaded.RTKEnabled() || reloaded.RTK.Path != "/opt/custom/rtk" {
@@ -82,6 +92,41 @@ context:
 	}
 	if reloaded.Providers["openai"].APIKeyEnv != "TEST_KEY" {
 		t.Fatalf("providers were overwritten: %+v", reloaded.Providers)
+	}
+}
+
+func TestWebConfigValidationForEmbeddedFeatherBrowser(t *testing.T) {
+	valid := Config{}
+	valid.Web.Provider = "featherbrowser"
+	valid.Web.Engine = "chromium"
+	valid.Web.CacheMode = "stateless"
+	valid.Web.MaxChars = 200000
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid embedded web config rejected: %v", err)
+	}
+	legacy := Config{}
+	legacy.Web.Provider = "ddgs"
+	if err := legacy.Validate(); err != nil {
+		t.Fatalf("legacy compatibility provider rejected: %v", err)
+	}
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+	}{
+		{"provider", func(c *Config) { c.Web.Provider = "other" }},
+		{"engine", func(c *Config) { c.Web.Engine = "gecko" }},
+		{"cache mode", func(c *Config) { c.Web.CacheMode = "shared" }},
+		{"max chars negative", func(c *Config) { c.Web.MaxChars = -1 }},
+		{"max chars high", func(c *Config) { c.Web.MaxChars = 200001 }},
+		{"cache dir nul", func(c *Config) { c.Web.CacheDir = "/tmp/a\x00b" }},
+		{"browser executable nul", func(c *Config) { c.Web.BrowserExecutable = "/tmp/chrome\x00" }},
+	}
+	for _, tc := range cases {
+		cfg := Config{}
+		tc.mutate(&cfg)
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s invalid config accepted", tc.name)
+		}
 	}
 }
 

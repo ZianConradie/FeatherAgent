@@ -1,0 +1,12 @@
+{
+  "title": "Structured Data Report",
+  "author": "Data Team",
+  "datePublished": "2025-02-01",
+  "summary": "A deterministic JSON document.",
+  "metrics": {"documents": 42, "budget": 12000},
+  "tags": ["extraction", "local"],
+  "items": [
+    {"name": "Alpha", "value": 1},
+    {"name": "Beta", "value": 2}
+  ]
+}

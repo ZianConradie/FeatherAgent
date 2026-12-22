@@ -57,7 +57,11 @@ for required in \
   integrations/ddgs/requirements.txt \
   integrations/ddgs/requirements.lock \
   integrations/ddgs/setup.sh \
-  integrations/ddgs/.venv/bin/python; do
+  integrations/ddgs/.venv/bin/python \
+  THIRD_PARTY_NOTICES.md \
+  internal/featherbrowser/THIRD_PARTY_NOTICES.md \
+  internal/featherbrowser/LICENSE \
+  internal/featherbrowser/licenses; do
   if [ ! -e "$here/$required" ]; then
     echo "required component missing: $required (run ./setup.sh)" >&2
     exit 1
@@ -69,8 +73,12 @@ mkdir -p "$out/bin" "$out/share"
 
 cp "$here/bin/featheragent" "$out/bin/featheragent"
 cp "$here/internal/skills/bundled/featheragent/SKILL.md" "$out/FeatherAgent-SKILL.md"
-cp "$here/LICENSE" "$out/"
+cp "$here/LICENSE" "$here/THIRD_PARTY_NOTICES.md" "$out/"
 cp "$here/README.md" "$here/SERVICE.md" "$here/PROTOCOL.md" "$out/"
+mkdir -p "$out/share/licenses/featherbrowser"
+cp "$here/internal/featherbrowser/LICENSE" "$here/internal/featherbrowser/THIRD_PARTY_NOTICES.md" "$out/share/licenses/featherbrowser/"
+cp -R "$here/internal/featherbrowser/licenses" "$out/share/licenses/featherbrowser/"
+cp "$here/internal/featherbrowser/UPSTREAM.md" "$out/share/licenses/featherbrowser/"
 cp "$here"/RELEASE_NOTES_v*.md "$out/"
 cp "$here/LIVE_BENCHMARK.md" "$here/TOKEN_BENCHMARK.md" "$here/TUI_BENCHMARK.md" "$here/CHANGELOG.md" "$out/"
 
@@ -171,7 +179,7 @@ fi
 mkdir -p "$bin_dir" "$lib_dir"
 rm -rf "$lib_dir/bin" "$lib_dir/share" "$lib_dir/LICENSE" "$lib_dir/LICENSE-rtk" "$lib_dir/rtk-ATTRIBUTION.md" "$lib_dir/README.md"
 cp -a "$here/bin" "$here/share" "$lib_dir/"
-cp "$here/LICENSE" "$here/README.md" "$here/SERVICE.md" "$here/PROTOCOL.md" "$lib_dir/"
+cp "$here/LICENSE" "$here/THIRD_PARTY_NOTICES.md" "$here/README.md" "$here/SERVICE.md" "$here/PROTOCOL.md" "$lib_dir/"
 cp "$here"/RELEASE_NOTES_v*.md "$lib_dir/"
 cp "$here/LIVE_BENCHMARK.md" "$here/TOKEN_BENCHMARK.md" "$here/TUI_BENCHMARK.md" "$here/CHANGELOG.md" "$lib_dir/"
 [ -f "$here/LICENSE-rtk" ] && cp "$here/LICENSE-rtk" "$lib_dir/"
@@ -212,10 +220,10 @@ EOF
 chmod 0755 "$out/install.sh"
 
 cat >"$out/INSTALL.md" <<'EOF'
-# FeatherAgent — Arch Linux x86-64
-
-Self-contained precompiled distribution. No Go, Rust, Node.js or Python
-package installs are required from you.
+# FeatherAgent — Arch Linux x86-64    Self-contained precompiled distribution. No Go, Rust, Node.js or Python
+package installs are required from you. MIT, Apache-2.0 and embedded
+FeatherBrowser dependency notices/licenses are included under
+THIRD_PARTY_NOTICES.md and share/licenses/featherbrowser/.
 
 ## Install (one command)
 

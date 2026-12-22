@@ -27,7 +27,6 @@ import (
 	"github.com/featheragent/featheragent/internal/tokens"
 	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/usage"
-	"github.com/featheragent/featheragent/internal/web"
 )
 
 const executionCompletionPrompt = `# Execution and completion
@@ -312,8 +311,17 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		})
 		runtime.MCP = mcpManager
 		runtime.OnTurnEnd = mcpManager.EndTurn
-		searcher := web.NewDDGS(cfg.Web.Python)
-		searcher.Timeout = cfg.WebTimeout()
+		fbTools, fbErr := newFeatherBrowserTools(cfg, workingDir)
+		if fbErr != nil {
+			return agent.Runtime{}, nil, nil, nil, nil, fbErr
+		}
+		if runtime.Close != nil {
+			previousClose := runtime.Close
+			runtime.Close = func() error { return errors.Join(fbTools.Close(), previousClose()) }
+		} else {
+			runtime.Close = fbTools.Close
+		}
+		ownedClose = runtime.Close
 		approveSkill := func(ctx context.Context, request agent.PermissionRequest) (bool, error) {
 			if !interactive {
 				return false, errors.New("persistent skill changes require an interactive approval client")
@@ -335,8 +343,8 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		archiveSession := archive.OpenSession(archiveRoot(store, workingDir), sessionID)
 		if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 			FS: filesystem, WorkDir: workingDir, Skills: skillManager, Clarifications: clarifications,
-			Searcher: searcher, Fetcher: web.NewSafeFetcher(), Extractor: searcher,
-			ApproveSkill: approveSkill, CacheTTL: cfg.WebCacheTTL(), Todo: todo,
+			Browser:      fbTools,
+			ApproveSkill: approveSkill, Todo: todo,
 			ArchiveSession: archiveSession, CurrentSessionID: sessionID,
 		}); err != nil {
 			return agent.Runtime{}, nil, nil, nil, nil, err
@@ -653,8 +661,16 @@ func buildSubagentManager(cfg config.Config, workDir, sessionID string, interact
 		if err != nil {
 			return subagents.WorkerDeps{}, err
 		}
-		searcher := web.NewDDGS(cfg.Web.Python)
-		searcher.Timeout = cfg.WebTimeout()
+		fbTools, fbErr := newFeatherBrowserTools(cfg, workDir)
+		if fbErr != nil {
+			return subagents.WorkerDeps{}, fbErr
+		}
+		if childRuntime.Close != nil {
+			previousChildClose := childRuntime.Close
+			childRuntime.Close = func() error { return errors.Join(fbTools.Close(), previousChildClose()) }
+		} else {
+			childRuntime.Close = fbTools.Close
+		}
 		approveSkill := func(ctx context.Context, request agent.PermissionRequest) (bool, error) {
 			if !interactive {
 				return false, errors.New("persistent skill changes require an interactive approval client")
@@ -694,8 +710,8 @@ func buildSubagentManager(cfg config.Config, workDir, sessionID string, interact
 		}
 		if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 			FS: childFS, WorkDir: workDir, Skills: skillManager, Clarifications: childClarifications,
-			Searcher: searcher, Fetcher: web.NewSafeFetcher(), Extractor: searcher,
-			ApproveSkill: approveSkill, CacheTTL: cfg.WebCacheTTL(), Todo: todo,
+			Browser:      fbTools,
+			ApproveSkill: approveSkill, Todo: todo,
 			ArchiveSession: archiveSession, CurrentSessionID: id,
 		}); err != nil {
 			return subagents.WorkerDeps{}, err

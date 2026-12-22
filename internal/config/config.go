@@ -157,13 +157,40 @@ func validHeaderName(name string) bool {
 	return true
 }
 
-// Web configures the replaceable search/extraction backend. DDGS is the only
-// implemented provider; python and script paths may be overridden explicitly.
+// Web configures the web integration. FeatherBrowser is the embedded default
+// implementation (search, extraction, browsing, crawling and local storage).
+// The legacy ddgs provider value is retained only as a documented compatibility
+// label; embedded FeatherBrowser components do not require Python.
+// python and script paths may be overridden explicitly for legacy tooling.
 type Web struct {
 	Provider       string `yaml:"provider,omitempty" json:"provider,omitempty"`
 	Python         string `yaml:"python,omitempty" json:"python,omitempty"`
 	TimeoutSeconds int    `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
 	CacheSeconds   int    `yaml:"cache_seconds,omitempty" json:"cache_seconds,omitempty"`
+	// Engine selects the FeatherBrowser browser tier: auto (HTTP), http or
+	// chromium. Chromium is optional and uses an installed sandbox-capable
+	// executable.
+	Engine string `yaml:"engine,omitempty" json:"engine,omitempty"`
+	// CacheDir overrides the embedded FeatherBrowser cache directory. Empty
+	// uses the FeatherAgent application data directory
+	// (<user-config>/featheragent/featherbrowser/cache). Relative paths
+	// resolve against the project working directory.
+	CacheDir string `yaml:"cache_dir,omitempty" json:"cache_dir,omitempty"`
+	// CacheMode selects shared persistent/private/stateless storage:
+	// persistent (default), private or stateless.
+	CacheMode string `yaml:"cache_mode,omitempty" json:"cache_mode,omitempty"`
+	// Offline blocks all external FeatherBrowser network requests, including
+	// browser-originated traffic, and allows only cached local retrieval.
+	Offline bool `yaml:"offline,omitempty" json:"offline,omitempty"`
+	// AllowPrivateNetwork explicitly trusts local/private destinations.
+	// Blocked by default to prevent SSRF and DNS-rebinding access.
+	AllowPrivateNetwork bool `yaml:"allow_private_network,omitempty" json:"allow_private_network,omitempty"`
+	// MaxChars is the default extraction character budget (Unicode code
+	// points) for web_extract when the caller omits max_chars.
+	MaxChars int `yaml:"max_chars,omitempty" json:"max_chars,omitempty"`
+	// BrowserExecutable optionally selects a Chromium executable. When empty,
+	// standard system locations are discovered for capability reporting.
+	BrowserExecutable string `yaml:"browser_executable,omitempty" json:"browser_executable,omitempty"`
 }
 
 // Context configures reactive compaction and global fallbacks for model
@@ -473,14 +500,26 @@ func (c Config) Validate() error {
 	if c.Budget.MaxTokens < 0 || c.Budget.MaxCostUSD < 0 {
 		return errors.New("budget limits must not be negative")
 	}
-	if c.Web.Provider != "" && c.Web.Provider != "ddgs" {
-		return errors.New("web.provider must be ddgs")
+	if c.Web.Provider != "" && c.Web.Provider != "ddgs" && c.Web.Provider != "featherbrowser" {
+		return errors.New("web.provider must be featherbrowser or ddgs")
 	}
 	if c.Web.TimeoutSeconds < 0 || c.Web.TimeoutSeconds > 300 {
 		return errors.New("web.timeout_seconds must be between 0 and 300")
 	}
 	if c.Web.CacheSeconds < 0 || c.Web.CacheSeconds > 86400 {
 		return errors.New("web.cache_seconds must be between 0 and 86400")
+	}
+	if c.Web.Engine != "" && c.Web.Engine != "auto" && c.Web.Engine != "http" && c.Web.Engine != "chromium" {
+		return errors.New("web.engine must be auto, http or chromium")
+	}
+	if c.Web.CacheMode != "" && c.Web.CacheMode != "persistent" && c.Web.CacheMode != "private" && c.Web.CacheMode != "stateless" {
+		return errors.New("web.cache_mode must be persistent, private or stateless")
+	}
+	if c.Web.MaxChars < 0 || c.Web.MaxChars > 200000 {
+		return errors.New("web.max_chars must be between 0 and 200000")
+	}
+	if strings.ContainsAny(c.Web.CacheDir, "\x00") || strings.ContainsAny(c.Web.BrowserExecutable, "\x00") {
+		return errors.New("web paths must not contain NUL bytes")
 	}
 	if c.SubagentConcurrency < 0 || c.SubagentConcurrency > 32 {
 		return errors.New("subagent_concurrency must be between 0 and 32")
@@ -575,7 +614,7 @@ func (c Config) WebCacheTTL() time.Duration {
 	if c.Web.CacheSeconds > 0 {
 		return time.Duration(c.Web.CacheSeconds) * time.Second
 	}
-	return 15 * time.Minute
+	return 24 * time.Hour
 }
 
 // Price describes optional per-million-token pricing from a profile.

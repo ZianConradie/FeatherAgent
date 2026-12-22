@@ -6,7 +6,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
 )
 
 type kaFixture struct {
@@ -374,4 +373,3 @@ func TestKeepaliveRefreshErrorNoRetryLoop(t *testing.T) {
 		t.Fatalf("failed refresh record = %+v", records)
 	}
 }
-

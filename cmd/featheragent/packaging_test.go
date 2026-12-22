@@ -59,6 +59,11 @@ func packagingFixture(t *testing.T, appVersion, rtkVersion string) string {
 	for _, rel := range []string{
 		"internal/skills/bundled/featheragent/SKILL.md",
 		"LICENSE",
+		"THIRD_PARTY_NOTICES.md",
+		"internal/featherbrowser/LICENSE",
+		"internal/featherbrowser/THIRD_PARTY_NOTICES.md",
+		"internal/featherbrowser/UPSTREAM.md",
+		"internal/featherbrowser/licenses/BurntSushi-toml-COPYING.txt",
 		"README.md",
 		"SERVICE.md",
 		"PROTOCOL.md",
@@ -136,6 +141,16 @@ func TestPackDistRejectsStaleBinaryVersions(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(root, "dist", "featheragent-arch-x86_64.tar.gz.sha256")); err != nil {
 			t.Fatalf("checksum missing: %v", err)
+		}
+		for _, rel := range []string{
+			"THIRD_PARTY_NOTICES.md",
+			"share/licenses/featherbrowser/LICENSE",
+			"share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md",
+			"share/licenses/featherbrowser/licenses/BurntSushi-toml-COPYING.txt",
+		} {
+			if _, err := os.Stat(filepath.Join(root, "dist", "featheragent", rel)); err != nil {
+				t.Fatalf("packaged notice %s missing: %v", rel, err)
+			}
 		}
 		version, err := exec.Command(filepath.Join(root, "dist", "featheragent", "bin", "featheragent"), "--version").CombinedOutput()
 		if err != nil || strings.TrimSpace(string(version)) != "v0.6.0" {

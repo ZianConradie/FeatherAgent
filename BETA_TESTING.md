@@ -10,7 +10,7 @@ This document covers beta testing of current releases. Linux AMD64 is supported;
 4. In File Explorer, open the extracted `FeatherAgent` folder. Right-click in empty space and choose **Open in Terminal** (or open PowerShell and `cd` to that folder). Run `.\install.ps1`. The installer finds the original package ZIP in the parent folder, installs for your Windows user, and adds its install folder to your user PATH. It does not need administrator access or change PowerShell's execution policy. If Windows blocks the unsigned beta, do not bypass security warnings; stop and report the issue.
 5. Close and reopen Terminal/PowerShell, run `featheragent setup`, and follow the prompts to configure a provider. Then run `featheragent` to start. Keep API keys private.
 6. To upgrade, repeat installation with the new beta package; existing user data is preserved. To uninstall, run the installed `uninstall.ps1` from the install folder, for example `& "$env:LOCALAPPDATA\Programs\FeatherAgent\uninstall.ps1"`. Back up any data stored inside the install folder first.
-7. Web search is optional and requires Python 3.10+ plus network access. To enable it, run the installed `integrations\ddgs\setup.ps1`. Core functions do not require Python.
+7. Web tools use the embedded FeatherBrowser runtime and work without a separate FeatherBrowser installation or Python. Live web access needs network access; Chromium is optional for JavaScript browsing. The legacy DDGS files remain optional and are not required.
 
 The Windows package is unsigned. Windows SmartScreen or antivirus may warn; do not disable security controls. Only proceed if you independently trust the source and verify the checksum.
 
@@ -26,7 +26,7 @@ Please record the OS version, architecture, package artifact name, and FeatherAg
 - Exercise file read/write only on disposable files; confirm approval prompts behave as expected in Manual mode.
 - Try a small coding task and inspect the diff; verify RTK compression does not lose the complete raw output needed by the UI.
 - Check sessions, project memory and configuration survive closing/reopening. Re-run the installer as an upgrade and verify your data remains.
-- Try DDGS only if provisioned; otherwise confirm core functionality works without it.
+- Confirm web search/extract/browse/crawl work without provisioning DDGS or Python.
 - Uninstall using the included uninstaller. Back up any personal data stored inside the install folder first; data outside it is not normally removed.
 
 No benchmark runs are requested. Token efficiency features and prefix stability are retained; beta feedback should report regressions without posting secrets or full private prompts.

@@ -17,7 +17,7 @@ import (
 // TestFailedWebToolPanesShowErrorDetails covers the live-test bug where failed
 // web_search and web_fetch panes showed only their arguments.
 func TestFailedWebToolPanesShowErrorDetails(t *testing.T) {
-	for _, tool := range []string{"web_search", "web_fetch"} {
+	for _, tool := range []string{"web_search", "web_extract", "web_fetch", "web_browse", "web_crawl", "web_recall", "web_capabilities"} {
 		t.Run(tool, func(t *testing.T) {
 			model := New(nil)
 			call := &agent.ToolCall{ID: "call-" + tool, Name: tool, Arguments: json.RawMessage(`{"query":"public docs"}`)}

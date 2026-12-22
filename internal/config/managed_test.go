@@ -265,3 +265,60 @@ func TestManagedFieldPatchPreservesGroupSiblingsInheritanceAndPresence(t *testin
 		t.Fatalf("inheritance after global reload: %+v", got.Web)
 	}
 }
+
+func TestManagedWebFeatherBrowserFieldsPersistAndValidate(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "home"))
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(work, 0700); err != nil {
+		t.Fatal(err)
+	}
+	global := filepath.Join(root, "home", "featheragent", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(global), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(global, []byte("web:\n  provider: featherbrowser\n  engine: auto\n  cache_mode: persistent\n  max_chars: 12000\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	patch := ManagedPatch{Fields: map[string]any{
+		"web.engine":                "chromium",
+		"web.cache_dir":             filepath.Join(root, "cache"),
+		"web.cache_mode":            "private",
+		"web.offline":               true,
+		"web.allow_private_network": true,
+		"web.max_chars":             8000,
+		"web.browser_executable":    "/opt/chromium",
+	}}
+	if err := UpdateManaged(work, ScopeProject, patch); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Web.Provider != "featherbrowser" || got.Web.Engine != "chromium" || got.Web.CacheDir != filepath.Join(root, "cache") ||
+		got.Web.CacheMode != "private" || !got.Web.Offline || !got.Web.AllowPrivateNetwork || got.Web.MaxChars != 8000 ||
+		got.Web.BrowserExecutable != "/opt/chromium" {
+		t.Fatalf("merged web config = %+v", got.Web)
+	}
+	view, err := ReadManaged(work, ScopeProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicit := view.Explicit["web"].(map[string]any)
+	if explicit["engine"] != "chromium" || explicit["offline"] != true || explicit["max_chars"] != 8000 {
+		t.Fatalf("explicit web fields = %#v", explicit)
+	}
+	// Invalid managed values are rejected atomically.
+	before, _ := os.ReadFile(filepath.Join(work, ".featheragent", "config.yaml"))
+	if err := UpdateManaged(work, ScopeProject, ManagedPatch{Fields: map[string]any{"web.engine": "gecko"}}); err == nil {
+		t.Fatal("invalid managed web engine accepted")
+	}
+	if err := UpdateManaged(work, ScopeProject, ManagedPatch{Fields: map[string]any{"web.offline": "yes"}}); err == nil {
+		t.Fatal("invalid managed web bool accepted")
+	}
+	after, _ := os.ReadFile(filepath.Join(work, ".featheragent", "config.yaml"))
+	if string(before) != string(after) {
+		t.Fatal("invalid managed web update changed project file")
+	}
+}

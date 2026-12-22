@@ -14,6 +14,8 @@ file "$pkg/bin/featheragent" | grep -q 'x86-64'
 file "$pkg/bin/feather-rtk" | grep -q 'x86-64'
 test -f "$pkg/share/ddgs/ddgs_bridge.py" -a -f "$pkg/LICENSE-rtk" -a -f "$pkg/FeatherAgent-SKILL.md"
 test -f "$pkg/README.md" -a -f "$pkg/SERVICE.md" -a -f "$pkg/PROTOCOL.md" -a -f "$pkg/RELEASE_NOTES_v0.6.0.md"
+test -f "$pkg/THIRD_PARTY_NOTICES.md" -a -f "$pkg/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md" -a -f "$pkg/share/licenses/featherbrowser/LICENSE"
+test -f "$pkg/share/licenses/featherbrowser/licenses/BurntSushi-toml-COPYING.txt"
 test ! -e "$pkg/bin/rssmeasure"
 user="$work/user data"; mkdir -p "$user"
 export FEATHERAGENT_PREFIX="$work/install path"
@@ -24,6 +26,7 @@ bash "$pkg/install.sh"
 test "$("$FEATHERAGENT_PREFIX/bin/featheragent" --version)" = "v0.6.0"
 "$FEATHERAGENT_PREFIX/bin/featheragent" --demo --help >/dev/null
 ! ldd "$FEATHERAGENT_PREFIX/lib/featheragent/bin/featheragent" | grep -q 'not found'
+test -f "$FEATHERAGENT_PREFIX/lib/featheragent/THIRD_PARTY_NOTICES.md" -a -f "$FEATHERAGENT_PREFIX/lib/featheragent/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md"
 # Run a real RTK compression invocation independent of the source checkout.
 printf 'package smoke line\n%.0s' {1..100} | "$FEATHERAGENT_PREFIX/lib/featheragent/bin/feather-rtk" pipe -f go-test > "$work/rtk-output"
 test -s "$work/rtk-output"

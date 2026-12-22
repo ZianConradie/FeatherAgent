@@ -529,13 +529,60 @@ func paneForTool(id layout.ID, tool string, args json.RawMessage, now time.Time)
 		}
 		_ = json.Unmarshal(args, &input)
 		p.Title = input.Query
-	case "web_fetch":
+	case "web_fetch", "web_extract":
 		p.Kind = "markdown"
 		var input struct {
 			URL string `json:"url"`
 		}
 		_ = json.Unmarshal(args, &input)
 		p.Title = input.URL
+	case "web_browse":
+		p.Kind = "markdown"
+		var input struct {
+			URL     string `json:"url"`
+			Session string `json:"session"`
+		}
+		_ = json.Unmarshal(args, &input)
+		p.Title = input.URL
+		if p.Title == "" {
+			p.Title = input.Session
+		}
+		if p.Title == "" {
+			p.Title = "web_browse"
+		}
+	case "web_crawl":
+		p.Kind = "markdown"
+		var input struct {
+			URL    string `json:"url"`
+			JobID  string `json:"job_id"`
+			Action string `json:"action"`
+		}
+		_ = json.Unmarshal(args, &input)
+		p.Title = input.URL
+		if p.Title == "" {
+			p.Title = input.JobID
+		}
+		if p.Title == "" {
+			p.Title = "web_crawl"
+		}
+	case "web_recall":
+		var input struct {
+			Action     string `json:"action"`
+			Query      string `json:"query"`
+			DocumentID string `json:"document_id"`
+		}
+		_ = json.Unmarshal(args, &input)
+		p.Title = input.Action
+		if p.Title == "" {
+			p.Title = "search"
+		}
+		if input.Query != "" {
+			p.Title += ": " + input.Query
+		} else if input.DocumentID != "" {
+			p.Title += ": " + input.DocumentID
+		}
+	case "web_capabilities":
+		p.Title = "web capabilities"
 	case "memory":
 		var input struct {
 			Action string `json:"action"`

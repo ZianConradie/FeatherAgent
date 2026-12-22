@@ -37,6 +37,14 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 - Distribution installation and setup wizard: installation and first-run configuration completed in a real shell.
 - Configuration persistence and credential permissions: saved settings survived restart, and `credentials.sh` was created with `0600` permissions.
 
+## Milestone 9 — Embedded FeatherBrowser integration
+
+- FeatherBrowser v0.1.0 components were copied and adapted into `internal/featherbrowser/` at upstream commit `9ec6349e716a1b5a1adfb219870771b936076278`; provenance and local changes are recorded in `internal/featherbrowser/UPSTREAM.md`. Users do not install FeatherBrowser separately.
+- Runtime tools now include `web_search`, `web_extract`, `web_fetch` (compatibility), `web_browse`, `web_crawl`, `web_recall` and `web_capabilities`. State lives under the FeatherAgent application data directory by default and is configurable via `web.*` settings (engine, cache dir/mode, offline, private-network trust, character budget and browser executable).
+- Permissions, cancellation, concurrency limits, offline/private-network enforcement, isolated browser sessions, screenshot output limits and bounded background crawl ownership are enforced through the existing FeatherAgent runtime.
+- Comparative evidence in FeatherBrowser `docs/milestone9-report.md` supports replacing the runtime DDGS search/extraction path with embedded FeatherBrowser; legacy DDGS bridge/provisioning code and the `ddgs` configuration label remain for compatibility.
+- Integration and security evidence, including deterministic tests and remaining limitations, is recorded in `docs/featherbrowser-integration.md` and FeatherBrowser `docs/milestone9-report.md`.
+
 ## Milestone 10C — Token efficiency and benchmarking
 
 - A deterministic, local-only benchmark suite now covers ten workloads: simple conversation, source reading, edit-and-test, multi-file investigation, large terminal output, repeated reads, a ten-round coding session, subagent delegation, context compaction and dynamic MCP loading. It runs the real runtime, tools, usage tracker and lifecycle with scripted providers; no paid API credits or network calls are used. See `TOKEN_BENCHMARK.md` and `go test -run TestTokenBenchmark -v ./internal/benchmark`.
@@ -54,7 +62,7 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 
 ## Known limitations
 
-- Intermittent DDGS network failures still occur. The bridge retries a transient failure once, but live web search can still fail because of upstream/network conditions.
+- Live web search depends on public upstream providers and can still suffer rate limits or upstream failures; embedded FeatherBrowser reports partial success and provider status instead of hiding them. The legacy DDGS bridge remains available but is no longer the runtime web backend.
 - Provider-exposed reasoning rendering and persistence are regression-tested but were not verified against a live provider.
 - Todo inactivity expiry is covered by automated tests with a simulated clock, but it was not verified manually.
 - Other platform-specific and provider-specific behaviors remain unverified, including macOS/Windows packaging and real-provider rate-limit/retry handling.

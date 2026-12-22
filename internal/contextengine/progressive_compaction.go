@@ -254,11 +254,11 @@ func (c *ProgressiveCompactionCoordinator) SuggestCompactionFor(now time.Time, c
 		return nil
 	}
 	strategy := &CompactionStrategy{
-		SessionID:  c.sessionID,
-		Reason:     reason,
-		Preserve:   rules,
-		MaxRemoved: maxRemoved,
-		Expiry:     now.Add(c.strategyTTL()),
+		SessionID:   c.sessionID,
+		Reason:      reason,
+		Preserve:    rules,
+		MaxRemoved:  maxRemoved,
+		Expiry:      now.Add(c.strategyTTL()),
 		recordCount: records,
 	}
 	hint := c.options.SuggestedSummaryBuilder(c.sessionID, c.attempts+1, rules)

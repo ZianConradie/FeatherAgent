@@ -369,6 +369,48 @@ func applyManagedFields(c *Config, fields map[string]any) error {
 				return fmt.Errorf("invalid %s", k)
 			}
 			c.Web.CacheSeconds = x
+		case "web.engine":
+			x, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Web.Engine = x
+		case "web.cache_dir":
+			x, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Web.CacheDir = x
+		case "web.cache_mode":
+			x, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Web.CacheMode = x
+		case "web.offline":
+			x, ok := v.(bool)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Web.Offline = x
+		case "web.allow_private_network":
+			x, ok := v.(bool)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Web.AllowPrivateNetwork = x
+		case "web.max_chars":
+			x, ok := numericInt(v)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Web.MaxChars = x
+		case "web.browser_executable":
+			x, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("invalid %s", k)
+			}
+			c.Web.BrowserExecutable = x
 		case "rtk.enabled":
 			x, ok := v.(bool)
 			if !ok {

@@ -52,8 +52,8 @@ func TestRuntimeCacheCapabilityAndPricingResolution(t *testing.T) {
 	}
 }
 
-func intPtr(v int) *int             { return &v }
-func floatPtr(v float64) *float64   { return &v }
+func intPtr(v int) *int           { return &v }
+func floatPtr(v float64) *float64 { return &v }
 
 func TestUsagePricingFromConfigKeepsCacheWriteUnknownWhenAbsent(t *testing.T) {
 	cfg := config.Config{Subagents: map[string]config.Subagent{"main": {Model: "m", InputPerMTok: floatPtr(1), OutputPerMTok: floatPtr(2)}}}

@@ -4,10 +4,10 @@ package cacheeconomics
 // Known flags are separate from the numeric values so an omitted price can
 // never be mistaken for a free request.
 type Price struct {
-	InputPerMillion      float64
-	OutputPerMillion     float64
+	InputPerMillion       float64
+	OutputPerMillion      float64
 	CachedInputPerMillion float64
-	CacheWritePerMillion float64
+	CacheWritePerMillion  float64
 
 	InputKnown       bool
 	OutputKnown      bool
