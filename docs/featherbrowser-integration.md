@@ -251,6 +251,26 @@ go test -race ./internal/tools ./internal/runtimebuild ./internal/integration
 Live-provider checks are opt-in and separate from ordinary deterministic tests;
 they do not gate CI.
 
+## Native CI qualification
+
+Implementation commit `eec95aad52e2dcb66564b8ee75b904866a00fc7b` passed
+FeatherAgent's native cross-platform CI run
+[51023447611](https://github.com/ZianConradie/FeatherAgent/actions/runs/51023447611)
+on 2026-12-22 on Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64.
+An earlier run on implementation commit
+`eeafaf28db7aca8c8bc4f2a1926063aa61ddc27f` failed on Windows/macOS because a
+PDF test fixture was line-ending converted on Windows and the recall
+qualification benchmark's single-output token margin was narrower than
+per-platform metadata variance. Commit `eec95aad52e2dcb66564b8ee75b904866a00fc7b`
+marked binary fixtures via `.gitattributes`, ordered screenshot retention
+chronologically, and widened the recall qualification workload to two terminal
+outputs while keeping exact tool-call assertions. The first two attempts of run
+`51023447611` had the macOS ARM64 job cancelled while queued by GitHub-hosted
+runner availability; rerunning the failed job (attempt 3) completed all four
+targets successfully. Full Go tests, targeted race tests and the other local
+checks recorded in FeatherBrowser `docs/milestone9-report.md` passed; final
+documentation-only changes are verified by the repository's native workflow.
+
 ## Remaining limitations
 
 - Search providers are keyless public services; availability, ranking, result
