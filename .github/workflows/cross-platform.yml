@@ -275,6 +275,20 @@ jobs:
             *) exit 1 ;;
           esac
           python packaging/qualification/upgrade.py "$TARGET" "$archive"
+      - name: Verify native upgrade from published v0.6.1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.goos }}-${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            linux-amd64) archive="$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz" ;;
+            windows-amd64) archive="$RUNNER_TEMP/Final Windows Artifact/FeatherAgent-windows-amd64.zip" ;;
+            darwin-*) archive="$RUNNER_TEMP/Feather Agent Distribution/featheragent-${TARGET}.zip" ;;
+            *) exit 1 ;;
+          esac
+          python packaging/qualification/upgrade.py "$TARGET" "$archive" --old-version v0.6.1
       - name: Verify formatting
         shell: bash
         run: |
@@ -293,3 +307,35 @@ jobs:
       - name: Run complete Go test suite
         if: ${{ always() }}
         run: go test -count=1 ./...
+
+      - name: Stage verified tagged distribution
+        if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.7.0') }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.goos }}-${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          case "$TARGET" in
+            linux-amd64) archive="$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz" ;;
+            windows-amd64) archive="$RUNNER_TEMP/Final Windows Artifact/FeatherAgent-windows-amd64.zip" ;;
+            darwin-*) archive="$RUNNER_TEMP/Feather Agent Distribution/featheragent-${TARGET}.zip" ;;
+            *) exit 1 ;;
+          esac
+          cp "$archive" "$RUNNER_TEMP/release-assets/"
+          cd "$RUNNER_TEMP/release-assets"
+          python - "$archive" <<'PY'
+          import hashlib, sys
+          from pathlib import Path
+          archive = Path(sys.argv[1]).name
+          digest = hashlib.sha256(Path(archive).read_bytes()).hexdigest()
+          Path(archive + ".sha256").write_text(f"{digest}  {archive}\n", encoding="ascii")
+          PY
+      - name: Upload verified tagged distribution
+        if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.7.0') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-v0.7.0-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ runner.temp }}/release-assets/*
+          if-no-files-found: error
+          retention-days: 14

@@ -1,4 +1,4 @@
-"""Exercise a native candidate archive against the pinned, published v0.6.0 payload."""
+"""Exercise a native candidate archive against pinned, published legacy payloads."""
 import argparse
 import hashlib
 import os
@@ -13,6 +13,14 @@ ASSETS = {
     "windows-amd64": ("FeatherAgent-windows-amd64.zip", "4794bceb7d92b44dc3e9da4a7daddb229fcdfc39f063a7bba732dad2de840de5"),
     "darwin-amd64": ("featheragent-darwin-amd64.zip", "3b5cf4a695ec66969338a4b6852177f48b153d9a13262b0ed4e76d410fa25b15"),
     "darwin-arm64": ("featheragent-darwin-arm64.zip", "6afcc71bd6cb335ae1ac30f0a14ae33aaeb1349ce4668fa5d80725c46ffda450"),
+}
+
+
+ASSETS_061 = {
+    "linux-amd64": ("featheragent-linux-amd64.tar.gz", "157fcc1d66fdf799f4d0da3790fffe19369e126ed4bd7eaaaece40a233d3357d"),
+    "windows-amd64": ("FeatherAgent-windows-amd64.zip", "02a624fb56ea0b7ca86f8850d0cd58a280a7401c7510a471e57352f0f5bc2bc8"),
+    "darwin-amd64": ("featheragent-darwin-amd64.zip", "192cf657732467a6f5dfd83c63a510a07702e9a25ff035312ae374c37ce5948e"),
+    "darwin-arm64": ("featheragent-darwin-arm64.zip", "c0f6b20c45ff81823833f92a4c4045c081e35566b964efb06c9b8119fce1a3a6"),
 }
 
 
@@ -40,18 +48,19 @@ def main():
     parser.add_argument("platform", choices=ASSETS)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--old-archive", type=Path, help="Use an already downloaded v0.6.0 archive")
+    parser.add_argument("--old-version", choices=("v0.6.0", "v0.6.1"), default="v0.6.0")
     args = parser.parse_args()
-    name, expected = ASSETS[args.platform]
+    name, expected = (ASSETS if args.old_version == "v0.6.0" else ASSETS_061)[args.platform]
     with tempfile.TemporaryDirectory(prefix="featheragent-upgrade-") as tmp:
         root = Path(tmp)
         old = args.old_archive
         if old is None:
-            run(["gh", "release", "download", "v0.6.0", "--repo", os.environ["GITHUB_REPOSITORY"],
+            run(["gh", "release", "download", args.old_version, "--repo", os.environ["GITHUB_REPOSITORY"],
                  "--pattern", name, "--dir", root])
             old = root / name
         digest = hashlib.sha256(old.read_bytes()).hexdigest()
         if digest != expected:
-            raise RuntimeError(f"v0.6.0 digest mismatch: {digest}")
+            raise RuntimeError(f"{args.old_version} digest mismatch: {digest}")
         candidate = args.candidate.resolve()
         checksum = hashlib.sha256(candidate.read_bytes()).hexdigest()
         print(f"Candidate SHA-256: {checksum}  {candidate.name}", flush=True)
@@ -84,7 +93,7 @@ def main():
             install = ["bash", new_pkg / "install.sh"]
             uninstall = ["bash", new_pkg / "uninstall.sh"]
         version = run([exe, "--version"], env).strip()
-        if version != "v0.6.0":
+        if version != args.old_version:
             raise RuntimeError(f"Unexpected old version: {version}")
         (data_dir / "credentials.json").write_text("credential-sentinel", encoding="utf-8")
         (data_dir / "sessions").mkdir()
@@ -119,7 +128,7 @@ def main():
         run(uninstall, env)
         if exe.exists() or (user / "sentinel").read_text(encoding="utf-8") != "user-data":
             raise RuntimeError("Uninstall failed or removed external user data")
-        print("PASS: published v0.6.0 payload upgraded to v0.7.0 and uninstalled", flush=True)
+        print(f"PASS: published {args.old_version} payload upgraded to v0.7.0 and uninstalled", flush=True)
 
 
 if __name__ == "__main__":
