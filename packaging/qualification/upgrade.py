@@ -78,18 +78,9 @@ def main():
         else:
             old_pkg = root / "old" / ("featheragent" if linux else "FeatherAgent")
             new_pkg = root / "new" / ("featheragent" if linux else "FeatherAgent")
-            if linux:
-                # The v0.6.0 installer always provisions DDGS from the network.
-                # Seed its documented installed layout from the actual release payload instead.
-                data_dir = prefix / "lib" / "featheragent"
-                data_dir.mkdir(parents=True)
-                for part in ("bin", "share"):
-                    shutil.copytree(old_pkg / part, data_dir / part)
-                exe = data_dir / "bin" / "featheragent"
-            else:
-                run(["bash", old_pkg / "install.sh"], env)
-                data_dir = prefix / "lib" / "featheragent"
-                exe = prefix / "bin" / "featheragent"
+            run(["bash", old_pkg / "install.sh"], env)
+            data_dir = prefix / "lib" / "featheragent"
+            exe = prefix / "bin" / "featheragent"
             install = ["bash", new_pkg / "install.sh"]
             uninstall = ["bash", new_pkg / "uninstall.sh"]
         version = run([exe, "--version"], env).strip()

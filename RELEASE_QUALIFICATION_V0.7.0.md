@@ -10,7 +10,7 @@ The embedded FeatherBrowser runtime is based on upstream commit `9ec6349e716a1b5
 
 ## Packaging and security
 
-The native workflow builds Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64 archives without uploading distribution artifacts. It verifies checksums and runs native installation tests. The upgrade test downloads the existing v0.6.0 release, verifies pinned SHA-256 digests, upgrades an isolated installation and checks external configuration after uninstall. Linux seeds the installed layout from the published payload because the v0.6.0 installer unconditionally provisions DDGS; Windows and macOS run the old installer. Installation preserves user-owned paths during upgrades, including on copy failure. Uninstall removes the installation directory, so data stored inside it must be backed up.
+The native workflow builds Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64 archives without uploading distribution artifacts. It verifies checksums and runs native installation tests. The upgrade test downloads the existing v0.6.0 release, verifies pinned SHA-256 digests, upgrades an isolated installation and checks external configuration after uninstall. All platforms run the published v0.6.0 installer before upgrading. The legacy Linux installer provisions the optional DDGS environment and requires network access. Installation preserves user-owned paths during upgrades, including on copy failure. Uninstall removes the installation directory, so data stored inside it must be backed up.
 
 ## Local evidence
 

@@ -206,9 +206,10 @@ exercise_terminal() {
   grep -aq 'FeatherAgent mock run' "$typescript"
 
   typescript="$root/demo-tui.log"
-  run_tui_pty "$root" "$prefix" "$typescript" 'mode demo' 'printf "/quit\r"; sleep 2' --demo
+  run_tui_pty "$root" "$prefix" "$typescript" 'mode demo' 'for _ in $(seq 1 900); do grep -aq "Demo complete" "$TUI_TYPESCRIPT" 2>/dev/null && break; sleep 0.1; done; printf "/quit\r"; sleep 2' --demo
   grep -aq 'mode demo' "$typescript"
   grep -aq 'simulated' "$typescript"
+  grep -aq 'Demo complete' "$typescript"
 
   # Mock and demo use in-process runtimes and must not start a gateway.
   test "$(run_installed "$root" "$prefix" gateway status)" = "Gateway stopped"
