@@ -1,6 +1,6 @@
 # FeatherAgent
 
-**FeatherAgent v0.6.0 — The Efficiency Update**
+**FeatherAgent v0.6.1 — Windows Qualification Release**
 
 FeatherAgent is a local AI coding agent with two interfaces over a shared gateway/runtime: a native desktop graphical interface and a fullscreen tiling terminal interface (TUI). It supports OpenAI-compatible providers, project-scoped sessions, permissions, terminal and file tools, embedded web search/extraction/browsing/crawling, memory, Agent Skills, MCP integrations, subagents, persistent todos, context compaction and usage accounting.
 
@@ -9,7 +9,7 @@ The application runs locally. Provider requests and optional web access use the 
 ## Platforms and requirements
 
 - **Linux AMD64 — supported.** The graphical client uses GTK4 and WebKitGTK 6 and requires a graphical display server for `featheragent desktop`. The TUI and headless modes run in a terminal. Because the release binary links the graphical toolkit dynamically, Linux installations need the graphical runtime libraries listed below even when using only the TUI.
-- **Windows AMD64 — beta.** Requires Windows WebView2 for the graphical client (included with current Windows releases). Guided beta instructions are in [BETA_TESTING.md](BETA_TESTING.md).
+- **Windows AMD64 — supported.** Requires Windows WebView2 for the graphical client (included with current Windows releases). Native automated qualification and maintainer-reported interactive manual qualification passed on Windows 11 Pro AMD64. The installer requires a process-scoped `RemoteSigned` execution policy (or an approved equivalent); see [packaging/windows/README.md](packaging/windows/README.md) and the installation notes below.
 - **macOS AMD64 and ARM64 — experimental.** The graphical client uses the native WKWebView. Automated native builds and package checks exist, but manual macOS qualification is unavailable.
 - Native CI verifies builds, packaging and Go tests on all four targets. Automated checks do not replace manual interactive qualification.
 - Web tools use the embedded FeatherBrowser v0.1.0 runtime (copied into this repository, with upstream provenance in `internal/featherbrowser/UPSTREAM.md`); no separate FeatherBrowser installation is required. Chromium is optional for JavaScript browsing; the HTTP tier and all other tools work without it. The legacy DDGS bridge/provisioning files and optional Python 3.10+ environment remain in the repository for compatibility and are not required by the core runtime or TUI tools.
@@ -38,6 +38,17 @@ featheragent        # launch the live fullscreen TUI
 The package contains the precompiled application (with embedded graphical assets and the embedded FeatherBrowser runtime), the optional `feather-rtk` companion, legacy DDGS bridge/provisioning files, bundled skill and license notices. The installer is idempotent and preserves configuration, credentials, sessions, memories and usage data. `FEATHERAGENT_CONFIG_HOME` overrides the user configuration root for isolated setups.
 
 Windows and macOS use native packages built on their target platforms. See [packaging/windows/README.md](packaging/windows/README.md), [packaging/macos/README.md](packaging/macos/README.md) and [BETA_TESTING.md](BETA_TESTING.md).
+
+### From the packaged Windows distribution
+
+Download `FeatherAgent-windows-amd64.zip`, verify it against its SHA-256 sidecar, and extract it. Keep the ZIP beside the extracted `FeatherAgent` folder. In Windows PowerShell, run the installer:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+.\install.ps1
+```
+
+The process-scoped `RemoteSigned` policy applies only to the current PowerShell process; it does not change the `LocalMachine` or `CurrentUser` policy. Alternatively, run `powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\install.ps1`. The installer installs for the current user, adds its install folder to the user `PATH`, and does not need administrator access. Follow your organization's approved process if local policy blocks scripts; do not weaken machine-wide security controls. The package is unsigned. After installation, run `featheragent setup`, then `featheragent desktop` for the graphical interface or `featheragent` for the TUI. Existing configuration, credentials, sessions, memories and usage data are preserved on upgrade.
 
 ### From source
 
@@ -199,7 +210,8 @@ Important live-update semantics:
 
 ## Known limitations
 
-- **Platform qualification:** Linux AMD64 is supported, and v0.6.0 passed automated Linux checks plus maintainer-reported manual Linux TUI/desktop qualification on Arch Linux GNOME/Wayland; Windows AMD64 is beta; macOS AMD64/ARM64 are experimental with no manual Windows/macOS qualification. Native CI run `50496391125` on `0062097` passed all four native targets for every applicable build, packaging, integration and complete Go test suite check, completing milestone 6.8 after earlier archive-handle, path-canonicalization, Windows-fixture, test-synchronization and goal-test-deadline failures were resolved. Automated native CI qualification does not replace interactive manual Windows/macOS qualification, which remains outstanding. Graphical desktop functionality depends on native webview/GTK runtime availability and a display session. Native service-manager integration outside the experimental Linux user unit is not implemented.
+- **Platform qualification:** Linux AMD64 and Windows AMD64 are supported. v0.6.0 passed automated Linux checks plus maintainer-reported manual Linux TUI/desktop qualification on Arch Linux GNOME/Wayland. v0.6.1 passed native Windows AMD64 automated qualification plus maintainer-reported interactive manual Windows qualification on Windows 11 Pro AMD64 on December 21, 2026, including the checksummed artifact, installation, CLI/RTK, demo/mock/live TUI, gateway survival after PowerShell closure, desktop GUI, headless mode and uninstall. macOS AMD64/ARM64 remain experimental because interactive manual macOS qualification remains outstanding. Automated native CI qualification does not replace manual qualification. Graphical desktop functionality depends on native webview/GTK runtime availability and a display session. Native service-manager integration outside the experimental Linux user unit is not implemented. See [RELEASE_QUALIFICATION_V0.6.1.md](RELEASE_QUALIFICATION_V0.6.1.md) for full evidence and limitations.
+- **Live validation:** No paid provider requests were made. Live-provider behavior, billed cost and semantic quality remain unverified. DDGS provisioning passed automated checks, but no live DDGS search was validated and optional manual DDGS provisioning was skipped.
 - **History and replay:** bounded in-memory replay and presentation snapshots are not full transcript queries. Use persisted history paging/search for older content. Gateway restart clears live replay, queue and pending interactions; interrupted execution is not restored. Very large single records beyond the 64 MiB reconstruction limit cannot be reconstructed over the network transport.
 - **Permissions/security:** Plan-mode terminal execution remains disabled until Linux sandbox hardening isolates filesystem Unix sockets outside the private runtime path; the read-only sandbox mount intentionally exposes readable host files. No general HTML sanitizer or content-attestation layer exists for fetched web content; treat it as untrusted. Credential redaction covers client-facing DTOs/events and does not rewrite tool arguments sent to execution/provider requests.
 - **Web:** embedded FeatherBrowser v0.1.0 uses keyless public providers (Wikipedia/Wikinews, GitHub, Stack Exchange, FreeSerp and Tavily keyless mode); provider availability, ranking and freshness vary with live upstream services and are not guaranteed. Extraction supports HTML/text/JSON/XML/CSV/PDF/DOCX/PPTX with bounded Unicode character budgets, determinism and provenance; PDF parsing remains bounded by in-memory parser limits. Browsing uses static HTTP by default; JavaScript rendering, interaction and screenshots require an installed sandbox-capable Chromium and native browser qualification on Windows/macOS remains outstanding. Crawls are bounded and process-local (pause/resume state is not durable across restarts). SQLite storage is subject to logical quotas rather than physical WAL limits. Private-network blocking, DNS-rebinding protection, offline enforcement, isolated sessions and bounded downloads/timeouts apply by default and can reject valid hosts. Legacy DDGS files remain for compatibility only; Python is not required for runtime web tools. Live provider behavior and comparative evidence are recorded in FeatherBrowser `docs/milestone9-report.md`.
@@ -211,12 +223,13 @@ Important live-update semantics:
 ## Documentation and history
 
 - [CHANGELOG.md](CHANGELOG.md) — release history.
-- [RELEASE_NOTES_v0.6.0.md](RELEASE_NOTES_v0.6.0.md) — current release notes.
-- [RELEASE_NOTES_v0.5.0.md](RELEASE_NOTES_v0.5.0.md) — previous release notes.
+- [RELEASE_NOTES_v0.6.1.md](RELEASE_NOTES_v0.6.1.md) — current release notes.
+- [RELEASE_NOTES_v0.6.0.md](RELEASE_NOTES_v0.6.0.md) — previous release notes.
+- [RELEASE_QUALIFICATION_V0.6.1.md](RELEASE_QUALIFICATION_V0.6.1.md) — current release qualification evidence.
 - [SERVICE.md](SERVICE.md) — gateway lifecycle and service notes.
 - [PROTOCOL.md](PROTOCOL.md) — local network protocol.
 - [CLIENT_MIGRATION.md](CLIENT_MIGRATION.md) and [internal/client/CAPABILITIES.md](internal/client/CAPABILITIES.md) — gateway client contract.
-- [BETA_TESTING.md](BETA_TESTING.md) — platform beta instructions.
+- [BETA_TESTING.md](BETA_TESTING.md) — optional platform testing instructions and bug-report template.
 - [CROSS_PLATFORM.md](CROSS_PLATFORM.md) — cross-platform qualification evidence.
 - [docs/featherbrowser-integration.md](docs/featherbrowser-integration.md) — embedded FeatherBrowser integration guide and M9 evidence.
 - [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) — historical release readiness notes.
@@ -224,7 +237,7 @@ Important live-update semantics:
 
 ## Verification and packaging
 
-`./verify.sh` runs formatting (`gofmt`), `go vet ./...`, `go build ./...`, `go test -count=1 ./...`, `go test -race ./...` and `git diff --check`. Frontend validation runs in `frontend/`: `npm test -- --run`, `npm run check` and `npm run build`. Native package builders:
+`./verify.sh` runs formatting (`gofmt`), `go vet ./...`, `go build ./...`, `go test -count=1 ./...`, `go test -race ./...` and `git diff --check`. Frontend validation runs in `frontend/`: `npm test -- --run`, `npm run check` and `npm run build`. Native package builders (packages report `v0.6.1`):
 
 - Linux: `./pack-dist.sh` / `packaging/build-linux.sh [output-dir]`, validated by `packaging/linux/smoke-test.sh`.
 - Windows: `packaging/windows/build.ps1`, validated by `packaging/windows/verify-package.ps1` on Windows.

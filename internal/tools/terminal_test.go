@@ -79,7 +79,9 @@ func TestTerminalCancellationAndBackgroundProcessActions(t *testing.T) {
 		t.Fatal("cancelled command succeeded")
 	}
 	tool.Enabled = true
-	id, err := tool.startBackground(context.Background(), "printf 'first\\n'; sleep 0.05; printf 'last\\n'", root)
+	id, err := tool.startBackground(context.Background(), commandForOS(t,
+		"[Console]::WriteLine('first'); Start-Sleep -Milliseconds 50; [Console]::WriteLine('last')",
+		"printf 'first\\n'; sleep 0.05; printf 'last\\n'"), root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,15 @@
 # Cross-platform compatibility tracker
 
-**Target release:** FeatherAgent v0.3.0 (no version change in this work)
+## Current status — v0.6.1
+
+- **Linux AMD64 — supported.** Native automated qualification passed. Maintainer-reported manual Linux TUI/desktop checks passed on Arch Linux GNOME/Wayland for v0.6.0. Native CI re-verifies the Linux target for v0.6.1.
+- **Windows AMD64 — supported (promoted from beta in v0.6.1).** Native automated qualification passed and the maintainer completed the interactive Windows TUI, gateway, desktop GUI, headless and uninstall checklist on Windows 11 Pro AMD64 on December 21, 2026 against the checksummed artifact. The Windows installer requires a process-scoped `RemoteSigned` execution policy (or an approved equivalent).
+- **macOS AMD64 and ARM64 — experimental.** Native automated builds and tests pass, but interactive manual macOS qualification remains unavailable. macOS stays experimental.
+- No live-provider or live DDGS search validation is claimed. See [RELEASE_QUALIFICATION_V0.6.1.md](RELEASE_QUALIFICATION_V0.6.1.md), [RELEASE_NOTES_v0.6.1.md](RELEASE_NOTES_v0.6.1.md) and [CHANGELOG.md](CHANGELOG.md). The sections below are historical milestone records; earlier beta/experimental wording describes the qualification state at that time.
+
+---
+
+**Target release (historical milestone record):** FeatherAgent v0.3.0 (no version change in this work)
 
 **Targets:** Linux AMD64 (regression baseline), Windows AMD64, macOS AMD64, macOS ARM64.
 

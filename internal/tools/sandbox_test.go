@@ -119,7 +119,11 @@ func TestPlanModeDeniesBackgroundService(t *testing.T) {
 	t.Cleanup(func() { _ = manager.Close() })
 	manager.Classifier = fixedServiceDetector(true)
 	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true, PlanMode: func() bool { return true }}
-	_, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"sleep 5","timeout":601}`))
+	args, err := json.Marshal(map[string]any{"command": commandForOS(t, "Start-Sleep -Seconds 5", "sleep 5"), "timeout": 601})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = tool.Execute(context.Background(), args)
 	if err == nil || !strings.Contains(err.Error(), "background service") {
 		t.Fatalf("error = %v", err)
 	}
@@ -131,7 +135,10 @@ func TestNonPlanTerminalRemainsUnsandboxed(t *testing.T) {
 	manager := NewProcessManager()
 	t.Cleanup(func() { _ = manager.Close() })
 	tool := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true, PlanMode: func() bool { return false }}
-	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"printf plain > plain.txt"}`)); err != nil {
+	args, _ := json.Marshal(map[string]any{"command": commandForOS(t,
+		`[IO.File]::WriteAllText('plain.txt','plain')`,
+		"printf plain > plain.txt")})
+	if _, err := tool.Execute(context.Background(), args); err != nil {
 		t.Fatal(err)
 	}
 	if content, err := os.ReadFile(filepath.Join(root, "plain.txt")); err != nil || string(content) != "plain" {

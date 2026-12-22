@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/featheragent/featheragent/internal/config"
@@ -73,7 +74,13 @@ const (
 	processMatchUnverified
 )
 
-var inspectProcess = checkProcess
+var (
+	inspectProcess = checkProcess
+	// servingGateway marks this process as actually serving an internal gateway.
+	// An identity file matching our PID can otherwise be a stale file left by an
+	// earlier process whose PID Windows has reused.
+	servingGateway atomic.Bool
+)
 
 func identityPath(pid int) string {
 	return filepath.Join(os.TempDir(), "featheragent-gateway-"+strconv.Itoa(pid)+".identity")
@@ -191,6 +198,7 @@ func (m *Manager) Status() (Status, error) {
 		return Status{URL: i.URL, Started: i.Started, PID: i.PID}, matchErr
 	case processMatchAbsent:
 		p, _, _ := m.paths()
+		_ = os.Remove(identityPath(i.PID))
 		_ = os.Remove(p)
 		return Status{}, nil
 	}
@@ -205,9 +213,10 @@ func (m *Manager) Start(ctx context.Context) (Info, error) {
 	if e := m.ensure(); e != nil {
 		return Info{}, e
 	}
-	if _, e := os.Stat(identityPath(os.Getpid())); e == nil {
+	if servingGateway.Load() {
 		return Info{}, errors.New("this process is already registered as a gateway")
 	}
+	_ = os.Remove(identityPath(os.Getpid()))
 	unlock, err := m.acquireLock(ctx)
 	if err != nil {
 		return Info{}, err
@@ -226,6 +235,7 @@ func (m *Manager) Start(ctx context.Context) (Info, error) {
 			return Info{}, fmt.Errorf("refusing to replace a potentially live gateway: %w", matchErr)
 		case processMatchAbsent:
 			p, _, _ := m.paths()
+			_ = os.Remove(identityPath(i.PID))
 			_ = os.Remove(p)
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
@@ -337,6 +347,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 		return fmt.Errorf("refusing to stop or remove a potentially live gateway: %w", matchErr)
 	case processMatchAbsent:
 		p, _, _ := m.paths()
+		_ = os.Remove(identityPath(i.PID))
 		return os.Remove(p)
 	}
 	_ = killProcess(i.PID)
@@ -359,6 +370,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 		}
 		return errors.New("gateway process did not stop")
 	}
+	_ = os.Remove(identityPath(i.PID))
 	p, _, _ := m.paths()
 	return os.Remove(p)
 }
@@ -383,6 +395,7 @@ func (m *Manager) Connection() (Info, error) {
 		return Info{}, fmt.Errorf("%w; it was left running because it may still have active work: %v", ErrGatewayUnavailable, matchErr)
 	case processMatchAbsent:
 		p, _, _ := m.paths()
+		_ = os.Remove(identityPath(i.PID))
 		_ = os.Remove(p)
 		return Info{}, fmt.Errorf("%w: start it with `featheragent gateway start`", ErrGatewayNotRunning)
 	}

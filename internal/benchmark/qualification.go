@@ -8,11 +8,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/featheragent/featheragent/internal/agent"
 )
+
+func qualificationTerminalCommand(windows, unix string) string {
+	if runtime.GOOS == "windows" {
+		return windows
+	}
+	return unix
+}
 
 const qualificationFileFixture = `package qualification
 
@@ -197,7 +205,10 @@ func ChangedFileDifferentialReadWorkload() Scenario {
 		Input: "Read qualification_file.go, update line 80, and report the change.",
 		Steps: []Step{
 			{Tool: "read_file", Arguments: raw(map[string]any{"path": "qualification_file.go"})},
-			{Tool: "terminal", Arguments: raw(map[string]any{"command": "sed -i 's/stable source line 080/stable source line 080 CHANGED/' qualification_file.go"})},
+			{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+				`$p = 'qualification_file.go'; $t = [IO.File]::ReadAllText($p); [IO.File]::WriteAllText($p, $t.Replace('stable source line 080', 'stable source line 080 CHANGED'))`,
+				"sed -i 's/stable source line 080/stable source line 080 CHANGED/' qualification_file.go",
+			)})},
 			{Tool: "read_file", Arguments: raw(map[string]any{"path": "qualification_file.go"})},
 			{Text: "Line 80 changed; the differential read shows only the affected hunk."},
 		},
@@ -239,8 +250,14 @@ func ModelInitiatedRecallWorkload() Scenario {
 		Name:  name,
 		Input: "Inspect the sequence and recall the archived final range.",
 		Steps: []Step{
-			{Tool: "terminal", Arguments: raw(map[string]any{"command": "seq 1 20000"})},
-			{Tool: "terminal", Arguments: raw(map[string]any{"command": "seq 20001 40000"})},
+			{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+				`[Console]::Out.Write((1..20000 -join [char]10))`,
+				"seq 1 20000",
+			)})},
+			{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+				`[Console]::Out.Write((20001..40000 -join [char]10))`,
+				"seq 20001 40000",
+			)})},
 			{Tool: "recall", Arguments: raw(map[string]any{"action": "search", "query": "39999", "limit": 5})},
 			{Tool: "recall", Arguments: raw(map[string]any{"action": "get", "record_id": ref, "content_offset": 100000, "content_limit": 2000})},
 			{Text: "Retrieved the archived final range."},
@@ -256,8 +273,14 @@ func ModelInitiatedRecallBaselineWorkload() Scenario {
 		Name:  "model_initiated_recall_baseline",
 		Input: "Inspect the sequence.",
 		Steps: []Step{
-			{Tool: "terminal", Arguments: raw(map[string]any{"command": "seq 1 20000"})},
-			{Tool: "terminal", Arguments: raw(map[string]any{"command": "seq 20001 40000"})},
+			{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+				`[Console]::Out.Write((1..20000 -join [char]10))`,
+				"seq 1 20000",
+			)})},
+			{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+				`[Console]::Out.Write((20001..40000 -join [char]10))`,
+				"seq 20001 40000",
+			)})},
 			{Text: "Inspected the complete sequence."},
 		},
 		Setup: standardSetup,
@@ -274,8 +297,14 @@ func reducedRecallOnlyWorkload() Scenario {
 	scenario := ModelInitiatedRecallWorkload()
 	scenario.Name = "model_initiated_recall_reduced_only"
 	scenario.Steps = []Step{
-		{Tool: "terminal", Arguments: raw(map[string]any{"command": "seq 1 20000"})},
-		{Tool: "terminal", Arguments: raw(map[string]any{"command": "seq 20001 40000"})},
+		{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+			`[Console]::Out.Write((1..20000 -join [char]10))`,
+			"seq 1 20000",
+		)})},
+		{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+			`[Console]::Out.Write((20001..40000 -join [char]10))`,
+			"seq 20001 40000",
+		)})},
 		{Text: "The output was reduced with an archive reference."},
 	}
 	return scenario

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -284,5 +286,15 @@ func TestFileSystemResolveRejectsEscapes(t *testing.T) {
 		if _, err := fs.resolve(filepath.Join("escape", "secret.txt")); err == nil {
 			t.Fatal("symlink escape unexpectedly allowed")
 		}
+	} else if runtime.GOOS == "windows" {
+		link := filepath.Join(root, "escape")
+		if out, linkErr := exec.Command("cmd", "/c", "mklink", "/J", link, outside).CombinedOutput(); linkErr != nil {
+			t.Fatalf("create junction: %v: %s", linkErr, strings.TrimSpace(string(out)))
+		}
+		if _, err := fs.resolve(filepath.Join("escape", "secret.txt")); err == nil {
+			t.Fatal("junction escape unexpectedly allowed")
+		}
+	} else {
+		t.Fatal(err)
 	}
 }

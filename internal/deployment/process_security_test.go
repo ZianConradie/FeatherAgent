@@ -105,40 +105,72 @@ func TestLiveGatewayWithUnverifiableIdentityIsNeverReplaced(t *testing.T) {
 	}
 }
 
+func TestStartIgnoresStaleIdentityForRecycledPID(t *testing.T) {
+	m := &Manager{
+		Dir:        filepath.Join(t.TempDir(), "gateway"),
+		Executable: filepath.Join(t.TempDir(), "missing-featheragent"),
+	}
+	info := securityTestInfo()
+	if err := m.write(info); err != nil {
+		t.Fatal(err)
+	}
+	identity := identityPath(os.Getpid())
+	t.Cleanup(func() { _ = os.Remove(identity) })
+	if err := writeIdentityFile(identity, strings.Repeat("s", 32)); err != nil {
+		t.Fatal(err)
+	}
+	withProcessStatus(t, processDead)
+
+	if _, err := m.Start(context.Background()); err == nil || strings.Contains(err.Error(), "already registered as a gateway") {
+		t.Fatalf("Start error = %v, want stale PID identity to be ignored and launch to fail", err)
+	}
+	if _, err := os.Stat(identity); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale identity for reused PID was not removed: %v", err)
+	}
+}
+
 func TestConfirmedDeadGatewayCleansStaleMetadata(t *testing.T) {
 	m := &Manager{Dir: filepath.Join(t.TempDir(), "gateway")}
 	info := securityTestInfo()
 	withProcessStatus(t, processDead)
-
-	if err := m.write(info); err != nil {
-		t.Fatal(err)
+	identity := identityPath(info.PID)
+	t.Cleanup(func() { _ = os.Remove(identity) })
+	writeStale := func() {
+		t.Helper()
+		if err := m.write(info); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeIdentityFile(identity, info.Token); err != nil {
+			t.Fatal(err)
+		}
 	}
+	assertClean := func(operation string) {
+		t.Helper()
+		p, _, _ := m.paths()
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s did not remove stale metadata: %v", operation, err)
+		}
+		if _, err := os.Stat(identity); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s did not remove stale identity: %v", operation, err)
+		}
+	}
+
+	writeStale()
 	status, err := m.Status()
 	if err != nil || status.Running {
 		t.Fatalf("Status = %+v, %v; want stopped without error", status, err)
 	}
-	p, _, _ := m.paths()
-	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stale metadata was not removed: %v", err)
-	}
+	assertClean("Status")
 
-	if err := m.write(info); err != nil {
-		t.Fatal(err)
-	}
+	writeStale()
 	if _, err := m.Connection(); !errors.Is(err, ErrGatewayNotRunning) {
 		t.Fatalf("Connection error = %v, want ErrGatewayNotRunning", err)
 	}
-	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stale metadata was not removed by Connection: %v", err)
-	}
+	assertClean("Connection")
 
-	if err := m.write(info); err != nil {
-		t.Fatal(err)
-	}
+	writeStale()
 	if err := m.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop error = %v", err)
 	}
-	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stale metadata was not removed by Stop: %v", err)
-	}
+	assertClean("Stop")
 }

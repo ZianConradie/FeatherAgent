@@ -122,7 +122,10 @@ func Workloads() []Scenario {
 			Steps: []Step{
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "sample.go"})},
 				{Tool: "edit_file", Arguments: raw(map[string]any{"path": "sample.go", "old_string": "return a + b", "new_string": "return b + a"})},
-				{Tool: "terminal", Arguments: raw(map[string]any{"command": "sh script.sh"})},
+				{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+					"$sum = (1..100 | Measure-Object -Sum).Sum; if ($sum -ne 5050) { exit 1 }; Write-Output \"sum=$sum\"",
+					"sh script.sh",
+				)})},
 				{Text: "Updated Sum and confirmed the script prints sum=5050."},
 			},
 			Setup: standardSetup,
@@ -142,7 +145,10 @@ func Workloads() []Scenario {
 			Name:  "large_terminal_output",
 			Input: "Inspect the generated sequence.",
 			Steps: []Step{
-				{Tool: "terminal", Arguments: raw(map[string]any{"command": "seq 1 20000"})},
+				{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+					"[Console]::Out.Write((1..20000 -join [char]10))",
+					"seq 1 20000",
+				)})},
 				{Text: "The command produced a long arithmetic sequence."},
 			},
 			Setup: standardSetup,
@@ -163,14 +169,23 @@ func Workloads() []Scenario {
 			Input: "Work through the sample package over several rounds.",
 			Steps: []Step{
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "long.go", "offset": 1, "limit": 20})},
-				{Tool: "terminal", Arguments: raw(map[string]any{"command": "grep -n 'func ' long.go"})},
+				{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+					"Select-String -Path long.go -Pattern 'func ' | ForEach-Object { \"$($_.LineNumber):$($_.Line)\" }",
+					"grep -n 'func ' long.go",
+				)})},
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "long.go", "offset": 21, "limit": 20})},
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "sample.go"})},
 				{Tool: "edit_file", Arguments: raw(map[string]any{"path": "sample.go", "old_string": "return a * b", "new_string": "return b * a"})},
-				{Tool: "terminal", Arguments: raw(map[string]any{"command": "sh script.sh"})},
+				{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+					"$sum = (1..100 | Measure-Object -Sum).Sum; if ($sum -ne 5050) { exit 1 }; Write-Output \"sum=$sum\"",
+					"sh script.sh",
+				)})},
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "beta.go"})},
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "gamma.go"})},
-				{Tool: "terminal", Arguments: raw(map[string]any{"command": "wc -l *.go"})},
+				{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+					"Get-ChildItem *.go | ForEach-Object { \"{0} {1}\" -f (Get-Content -LiteralPath $_.FullName).Count, $_.Name }",
+					"wc -l *.go",
+				)})},
 				{Text: "Verified the package structure, updated Multiply, and reran the script."},
 			},
 			Setup: standardSetup,
@@ -235,17 +250,29 @@ func Workloads() []Scenario {
 			Input: "Refactor the sample package with multiple rounds of inspection and edits.",
 			Steps: []Step{
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "long.go"})},
-				{Tool: "terminal", Arguments: raw(map[string]any{"command": "grep -n 'func ' long.go"})},
+				{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+					"Select-String -Path long.go -Pattern 'func ' | ForEach-Object { \"$($_.LineNumber):$($_.Line)\" }",
+					"grep -n 'func ' long.go",
+				)})},
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "long.go", "offset": 1, "limit": 30})},
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "long.go", "offset": 31, "limit": 30})},
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "sample.go"})},
 				{Tool: "edit_file", Arguments: raw(map[string]any{"path": "sample.go", "old_string": "return a + b", "new_string": "return b + a"})},
 				{Tool: "edit_file", Arguments: raw(map[string]any{"path": "sample.go", "old_string": "return a * b", "new_string": "return b * a"})},
-				{Tool: "terminal", Arguments: raw(map[string]any{"command": "sh script.sh"})},
+				{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+					"$sum = (1..100 | Measure-Object -Sum).Sum; if ($sum -ne 5050) { exit 1 }; Write-Output \"sum=$sum\"",
+					"sh script.sh",
+				)})},
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "beta.go"})},
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "gamma.go"})},
-				{Tool: "terminal", Arguments: raw(map[string]any{"command": "go vet ./... 2>&1 || true"})},
-				{Tool: "terminal", Arguments: raw(map[string]any{"command": "wc -l *.go"})},
+				{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+					"go vet ./... 2>&1 | Out-String",
+					"go vet ./... 2>&1 || true",
+				)})},
+				{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+					"Get-ChildItem *.go | ForEach-Object { \"{0} {1}\" -f (Get-Content -LiteralPath $_.FullName).Count, $_.Name }",
+					"wc -l *.go",
+				)})},
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "long.go"})},
 				{Text: "Refactored the sample package, verified script output, and checked syntax."},
 			},
@@ -310,7 +337,10 @@ func Workloads() []Scenario {
 				{Text: "I read long.go."},
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "sample.go"})},
 				{Text: "I read sample.go."},
-				{Tool: "terminal", Arguments: raw(map[string]any{"command": "wc -l *.go"})},
+				{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+					"Get-ChildItem *.go | ForEach-Object { \"{0} {1}\" -f (Get-Content -LiteralPath $_.FullName).Count, $_.Name }",
+					"wc -l *.go",
+				)})},
 				{Text: "I counted the lines."},
 				{Text: "Completed the extended session with repeated compaction."},
 			},
@@ -415,7 +445,10 @@ func Workloads() []Scenario {
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "long.go"})},
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "beta.go"})},
 				{Tool: "read_file", Arguments: raw(map[string]any{"path": "gamma.go"})},
-				{Tool: "terminal", Arguments: raw(map[string]any{"command": "wc -l *.go"})},
+				{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+					"Get-ChildItem *.go | ForEach-Object { \"{0} {1}\" -f (Get-Content -LiteralPath $_.FullName).Count, $_.Name }",
+					"wc -l *.go",
+				)})},
 				{Text: "Review complete: all files checked."},
 			},
 			Setup: standardSetup,

@@ -46,6 +46,8 @@ type Mutation struct {
 type Manager struct {
 	ProjectRoot string
 	GlobalRoot  string
+	projectBase string
+	globalBase  string
 }
 
 //go:embed bundled/featheragent/SKILL.md
@@ -63,6 +65,8 @@ func NewManager(workingDir string) (*Manager, error) {
 	return &Manager{
 		ProjectRoot: filepath.Join(abs, ".featheragent", "skills"),
 		GlobalRoot:  filepath.Join(configDir, "featheragent", "skills"),
+		projectBase: abs,
+		globalBase:  configDir,
 	}, nil
 }
 
@@ -80,6 +84,9 @@ func (m *Manager) List() ([]Skill, error) {
 		{m.ProjectRoot, ScopeProject},
 		{m.GlobalRoot, ScopeGlobal},
 	} {
+		if err := m.rejectScopeRoot(source.scope); err != nil {
+			return nil, err
+		}
 		items, err := discover(source.root, source.scope)
 		if err != nil {
 			return nil, err
@@ -111,6 +118,9 @@ func discover(root, scope string) ([]Skill, error) {
 	if root == "" {
 		return nil, nil
 	}
+	if err := rejectReparse(root, ""); err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -124,8 +134,12 @@ func discover(root, scope string) ([]Skill, error) {
 			continue
 		}
 		dir := filepath.Join(root, entry.Name())
+		info, err := os.Lstat(dir)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || isReparsePoint(dir, info) {
+			continue
+		}
 		skillPath := filepath.Join(dir, SkillFile)
-		if info, err := os.Lstat(skillPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
+		if info, err := os.Lstat(skillPath); err != nil || info.Mode()&os.ModeSymlink != 0 || isReparsePoint(skillPath, info) {
 			continue
 		}
 		data, err := os.ReadFile(skillPath)
@@ -203,7 +217,10 @@ func (m *Manager) Read(name, file string) (Skill, string, error) {
 	if err != nil {
 		return Skill{}, "", err
 	}
-	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if err := rejectReparse(skill.Dir, file); err != nil {
+		return Skill{}, "", err
+	}
+	if info, err := os.Lstat(path); err == nil && (info.Mode()&os.ModeSymlink != 0 || isReparsePoint(path, info)) {
 		return Skill{}, "", errors.New("skill reference must not be a symbolic link")
 	}
 	data, err := os.ReadFile(path)
@@ -234,7 +251,13 @@ func (m *Manager) Mutate(action, name, scope, file string, content []byte) (Muta
 	if err != nil {
 		return Mutation{}, err
 	}
+	if err := m.rejectScopeRoot(scope); err != nil {
+		return Mutation{}, err
+	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
+		return Mutation{}, err
+	}
+	if err := m.rejectScopeRoot(scope); err != nil {
 		return Mutation{}, err
 	}
 	resolvedRoot, err := filepath.EvalSymlinks(root)
@@ -250,8 +273,11 @@ func (m *Manager) Mutate(action, name, scope, file string, content []byte) (Muta
 	if err != nil {
 		return Mutation{}, err
 	}
+	if err := rejectReparse(root, filepath.Join(name, file)); err != nil {
+		return Mutation{}, err
+	}
 	if info, err := os.Lstat(dir); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
+		if info.Mode()&os.ModeSymlink != 0 || isReparsePoint(dir, info) {
 			return Mutation{}, errors.New("skill directory must not be a symbolic link")
 		}
 		resolved, err := filepath.EvalSymlinks(dir)
@@ -261,7 +287,7 @@ func (m *Manager) Mutate(action, name, scope, file string, content []byte) (Muta
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Mutation{}, err
 	}
-	if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if info, err := os.Lstat(target); err == nil && (info.Mode()&os.ModeSymlink != 0 || isReparsePoint(target, info)) {
 		return Mutation{}, errors.New("skill file must not be a symbolic link")
 	}
 	if _, ok := m.GetBuiltin(name); ok {
@@ -468,6 +494,71 @@ func safeJoin(base, relative string) (string, error) {
 		}
 	}
 	return target, nil
+}
+
+// rejectScopeRoot rejects symbolic links or reparse points between the
+// configured scope base and its skills root, including an ancestor such as a
+// linked .featheragent directory or the skills root itself.
+func (m *Manager) rejectScopeRoot(scope string) error {
+	root, err := m.scopeRoot(scope)
+	if err != nil {
+		return err
+	}
+	base := ""
+	switch scope {
+	case ScopeProject:
+		base = m.projectBase
+	case ScopeGlobal:
+		base = m.globalBase
+	}
+	if base == "" {
+		return rejectReparse(root, "")
+	}
+	rel, err := filepath.Rel(base, root)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return errors.New("skill root escapes the authorized scope")
+	}
+	return rejectReparseBelow(base, rel)
+}
+
+// rejectReparse rejects any existing path component, including base, that is
+// a symbolic link or Windows reparse point (such as a directory junction).
+func rejectReparse(base, relative string) error {
+	if info, err := os.Lstat(base); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || isReparsePoint(base, info) {
+			return errors.New("skill path must not traverse symbolic links or reparse points")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return rejectReparseBelow(base, relative)
+}
+
+// rejectReparseBelow rejects any existing component of relative below base
+// that is a symbolic link or reparse point.
+func rejectReparseBelow(base, relative string) error {
+	clean := filepath.Clean(relative)
+	if clean == "." || clean == "" {
+		return nil
+	}
+	current := base
+	for _, part := range strings.Split(clean, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || isReparsePoint(current, info) {
+			return errors.New("skill path must not traverse symbolic links or reparse points")
+		}
+	}
+	return nil
 }
 
 func within(root, target string) bool {

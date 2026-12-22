@@ -2,6 +2,30 @@
 
 All notable changes for FeatherAgent are documented here.
 
+## v0.6.1 — Windows Qualification Release
+
+See `RELEASE_NOTES_v0.6.1.md` for upgrade notes, platform support, installed-platform requirements and known limitations. No new features and no v0.7.0 work.
+
+### Changed
+- Application version is v0.6.1; frontend package metadata aligned to 0.6.1.
+- Windows AMD64 promoted from beta to **supported**. The maintainer completed the interactive manual Windows TUI, gateway, desktop GUI, headless and uninstall qualification on Windows 11 Pro AMD64 on December 21, 2026 against the checksummed Windows artifact. Linux AMD64 remains supported; macOS AMD64 and ARM64 remain experimental.
+- Windows installer documentation now records the required process-scoped `RemoteSigned` execution policy (or approved equivalent). The installer does not change machine or user execution policy.
+
+### Fixed (Windows compatibility)
+- Fixed Windows PowerShell 5.1 parameter defaults in `packaging/windows/build.ps1` and `packaging/windows/setup-ddgs.ps1`; `$PSScriptRoot` defaults are now computed in the script body, with packaged-script regression coverage.
+- Fixed Windows PowerShell 5.1 native-argument quoting for the DDGS Python verification command and added exit-status checking.
+- Fixed gateway termination when the launching Windows console closes by starting the gateway with `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`.
+- Fixed skills and filesystem junction/reparse-point escapes, including linked skills roots and linked project/global ancestors, for discovery, reads and mutations.
+- Fixed background terminal commands on Windows to attach descendants to the job object and perform full cancel/wait/cleanup on `kill` and process-manager shutdown.
+- Fixed stale gateway identity files after Windows `TerminateProcess` and reused-PID handling so a recycled PID is not mistaken for a live or nested gateway.
+- Converted platform-specific integration, benchmark, filesystem, terminal, RTK and sandbox fixtures to native Windows PowerShell equivalents without skipping Windows coverage.
+
+### Verification and limitations
+- Automated qualification passed on native Windows AMD64 and the retained Linux, Windows and macOS CI targets: Go tests, race tests, `go vet`, frontend tests/checks/build, Wails binding checks, benchmark tests, packaging smoke and package mode checks, DDGS provisioning and final-artifact install/upgrade/uninstall.
+- Maintainer-reported interactive Windows qualification passed on December 21, 2026: final-artifact SHA-256 verification, isolated installation, CLI help/version, RTK version, demo and mock TUI, live gateway TUI with localhost-only configuration, gateway survival after PowerShell closure (PID 29568), gateway shutdown and termination, desktop GUI interaction/reconnection/session persistence, headless mock execution/session persistence, and uninstallation. The installer required a process-scoped `RemoteSigned` execution policy.
+- Optional manual DDGS provisioning and live DDGS search were skipped because automated provisioning passed. No paid provider requests were made and no live-provider or live DDGS search validation is claimed.
+- Native CI is automated qualification only; interactive manual macOS qualification remains outstanding, so macOS stays experimental. See `RELEASE_QUALIFICATION_V0.6.1.md` for complete evidence.
+
 ## v0.6.0 — The Efficiency Update
 
 See `RELEASE_NOTES_v0.6.0.md` for compatibility notes, platform support and known limitations.
