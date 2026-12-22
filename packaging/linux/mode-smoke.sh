@@ -206,7 +206,20 @@ exercise_terminal() {
   grep -aq 'FeatherAgent mock run' "$typescript"
 
   typescript="$root/demo-tui.log"
-  run_tui_pty "$root" "$prefix" "$typescript" 'mode demo' 'for _ in $(seq 1 900); do grep -aq "Demo complete" "$TUI_TYPESCRIPT" 2>/dev/null && break; sleep 0.1; done; printf "/quit\r"; sleep 2' --demo
+  run_tui_pty "$root" "$prefix" "$typescript" 'mode demo' '
+    for _ in $(seq 1 900); do
+      if tail -c 65536 "$TUI_TYPESCRIPT" 2>/dev/null | grep -a "Demo complete" >/dev/null; then
+        # Let the final streamed event finish before sending the command.
+        sleep 1
+        printf "/quit\r"
+        sleep 2
+        exit 0
+      fi
+      sleep 0.1
+    done
+    echo "Demo completion was not observed" >&2
+    exit 1
+  ' --demo
   grep -aq 'mode demo' "$typescript"
   grep -aq 'simulated' "$typescript"
   grep -aq 'Demo complete' "$typescript"

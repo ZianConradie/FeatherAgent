@@ -15,7 +15,7 @@ import (
 func personalTerminalTestShellAndCommand(t *testing.T) (string, string) {
 	t.Helper()
 	if runtime.GOOS != "windows" {
-		return "/bin/sh", "printf 'pty-ready\\n'\n"
+		return "/bin/sh", "printf 'pty-%s\\n' ready\n"
 	}
 	shell, err := exec.LookPath("powershell.exe")
 	if err != nil {
@@ -24,7 +24,7 @@ func personalTerminalTestShellAndCommand(t *testing.T) (string, string) {
 			t.Fatalf("PowerShell not found: %v", err)
 		}
 	}
-	return shell, "[Console]::WriteLine('pty-ready')\r\n"
+	return shell, "[Console]::WriteLine(('pty-'+'ready'))\r\n"
 }
 
 func TestPersonalTerminalPTYLifecycle(t *testing.T) {
@@ -47,10 +47,32 @@ func TestPersonalTerminalPTYLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer b.StopPersonalTerminal(id)
+	// ConPTY can accept input before PowerShell has finished initializing.
+	// Wait for its prompt so startup cannot consume the test command.
+	if runtime.GOOS == "windows" {
+		deadline := time.Now().Add(45 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			ready := strings.Contains(output.String(), "PS ") && strings.Contains(output.String(), "> ")
+			mu.Unlock()
+			if ready {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		mu.Lock()
+		ready := strings.Contains(output.String(), "PS ") && strings.Contains(output.String(), "> ")
+		got := output.String()
+		mu.Unlock()
+		if !ready {
+			t.Fatalf("PowerShell prompt missing: %q", got)
+		}
+	}
 	if err = b.WritePersonalTerminal(id, command); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(45 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		ok := strings.Contains(output.String(), "pty-ready")
