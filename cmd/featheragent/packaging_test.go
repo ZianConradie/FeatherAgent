@@ -59,9 +59,15 @@ func packagingFixture(t *testing.T, appVersion, rtkVersion string) string {
 	for _, rel := range []string{
 		"internal/skills/bundled/featheragent/SKILL.md",
 		"LICENSE",
+		"THIRD_PARTY_NOTICES.md",
+		"internal/featherbrowser/LICENSE",
+		"internal/featherbrowser/THIRD_PARTY_NOTICES.md",
+		"internal/featherbrowser/UPSTREAM.md",
+		"internal/featherbrowser/licenses/BurntSushi-toml-COPYING.txt",
 		"README.md",
 		"SERVICE.md",
 		"PROTOCOL.md",
+		"RELEASE_NOTES_v0.7.0.md",
 		"RELEASE_NOTES_v0.6.1.md",
 		"RELEASE_NOTES_v0.6.0.md",
 		"LIVE_BENCHMARK.md",
@@ -155,11 +161,11 @@ func TestPackDistRejectsStaleBinaryVersions(t *testing.T) {
 	}
 
 	t.Run("stale application binary", func(t *testing.T) {
-		root := packagingFixture(t, "v0.6.1", "0.1.0")
+		root := packagingFixture(t, "v0.7.0", "0.1.0")
 		sentinel := filepath.Join(root, "dist", "featheragent", "sentinel")
 		writeFile(t, sentinel, "keep")
 		writeFile(t, filepath.Join(root, "cmd", "featheragent", "main.go"),
-			"package main\n\nconst version = \"v0.6.1\"\n")
+			"package main\n\nconst version = \"v0.7.0\"\n")
 		writeExecutable(t, filepath.Join(root, "bin", "featheragent"),
 			"#!/usr/bin/env bash\nprintf '%s\\n' v0.5.0\n")
 
@@ -167,7 +173,7 @@ func TestPackDistRejectsStaleBinaryVersions(t *testing.T) {
 		if err == nil {
 			t.Fatalf("pack-dist succeeded with stale featheragent binary:\n%s", out)
 		}
-		if !strings.Contains(out, "v0.5.0") || !strings.Contains(out, "v0.6.1") {
+		if !strings.Contains(out, "v0.5.0") || !strings.Contains(out, "v0.7.0") {
 			t.Fatalf("version mismatch diagnostic missing versions:\n%s", out)
 		}
 		if data, readErr := os.ReadFile(sentinel); readErr != nil || string(data) != "keep" {
@@ -176,7 +182,7 @@ func TestPackDistRejectsStaleBinaryVersions(t *testing.T) {
 	})
 
 	t.Run("stale RTK binary", func(t *testing.T) {
-		root := packagingFixture(t, "v0.6.1", "0.1.0")
+		root := packagingFixture(t, "v0.7.0", "0.1.0")
 		writeExecutable(t, filepath.Join(root, "integrations", "rtk", "target", "release", "feather-rtk"),
 			"#!/usr/bin/env bash\nprintf '%s\\n' 'feather-rtk 0.0.9'\n")
 
@@ -190,7 +196,7 @@ func TestPackDistRejectsStaleBinaryVersions(t *testing.T) {
 	})
 
 	t.Run("matching versions package and validate", func(t *testing.T) {
-		root := packagingFixture(t, "v0.6.1", "0.1.0")
+		root := packagingFixture(t, "v0.7.0", "0.1.0")
 		out, err := runPackDist(t, root)
 		if err != nil {
 			t.Fatalf("pack-dist failed for matching versions: %v\n%s", err, out)
@@ -201,9 +207,60 @@ func TestPackDistRejectsStaleBinaryVersions(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(root, "dist", "featheragent-arch-x86_64.tar.gz.sha256")); err != nil {
 			t.Fatalf("checksum missing: %v", err)
 		}
+		for _, rel := range []string{
+			"THIRD_PARTY_NOTICES.md",
+			"uninstall.sh",
+			"share/licenses/featherbrowser/LICENSE",
+			"share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md",
+			"share/licenses/featherbrowser/licenses/BurntSushi-toml-COPYING.txt",
+		} {
+			if _, err := os.Stat(filepath.Join(root, "dist", "featheragent", rel)); err != nil {
+				t.Fatalf("packaged notice %s missing: %v", rel, err)
+			}
+		}
 		version, err := exec.Command(filepath.Join(root, "dist", "featheragent", "bin", "featheragent"), "--version").CombinedOutput()
-		if err != nil || strings.TrimSpace(string(version)) != "v0.6.1" {
+		if err != nil || strings.TrimSpace(string(version)) != "v0.7.0" {
 			t.Fatalf("packaged version = %q, %v", version, err)
 		}
 	})
+}
+
+func TestMacInstallerKeepsUserDataOnCopyFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bash installer")
+	}
+	build, err := os.ReadFile(filepath.Join("..", "..", "packaging", "macos", "build.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(build), "<<'INSTALL'\n")
+	if !ok {
+		t.Fatal("missing installer template")
+	}
+	script, _, ok := strings.Cut(rest, "\nINSTALL\n")
+	if !ok {
+		t.Fatal("unterminated installer template")
+	}
+	root := t.TempDir()
+	installer := filepath.Join(root, "install.sh")
+	writeExecutable(t, installer, script)
+	fakeBin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(fakeBin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeExecutable(t, filepath.Join(fakeBin, "cp"), "#!/bin/sh\nexit 1\n")
+	prefix := filepath.Join(root, "prefix")
+	data := filepath.Join(prefix, "lib", "featheragent", "sessions", "saved")
+	if err := os.MkdirAll(filepath.Dir(data), 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, data, "keep")
+	cmd := exec.Command("bash", installer)
+	cmd.Env = append(os.Environ(), "FEATHERAGENT_PREFIX="+prefix, "PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("installer unexpectedly succeeded: %s", out)
+	}
+	if got, err := os.ReadFile(data); err != nil || string(got) != "keep" {
+		t.Fatalf("user data lost after failed upgrade: %q %v", got, err)
+	}
 }

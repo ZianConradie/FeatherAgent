@@ -69,7 +69,16 @@ func TestPlanModeAllowsReadsAndBlocksSideEffects(t *testing.T) {
 		request("process", `{"action":"list"}`),
 		request("process", `{"action":"log","process_id":"p-1"}`),
 		request("web_search", `{"query":"public docs"}`),
+		request("web_extract", `{"url":"https://example.com"}`),
 		request("web_fetch", `{"url":"https://example.com"}`),
+		request("web_crawl", `{"action":"run","url":"https://example.com"}`),
+		request("web_browse", `{"url":"https://example.com","actions":[{"type":"scroll"},{"type":"wait","value":"1s"}]}`),
+		request("web_recall", `{"action":"search","query":"cached docs"}`),
+		request("web_recall", `{"action":"recall","document_id":"d","revision":"r"}`),
+		request("web_recall", `{"action":"revisions","document_id":"d"}`),
+		request("web_recall", `{"action":"diff","document_id":"d","from":"a","to":"b"}`),
+		request("web_recall", `{"action":"stats"}`),
+		request("web_capabilities", `{}`),
 		request("memory", `{"action":"read"}`),
 		request("skill", `{"action":"read","name":"review"}`),
 		request("todo", `{}`),
@@ -89,6 +98,12 @@ func TestPlanModeAllowsReadsAndBlocksSideEffects(t *testing.T) {
 		request("write_file", `{"path":"a","content":"b"}`),
 		request("edit_file", `{"path":"a","old_string":"x","new_string":"y"}`),
 		request("process", `{"action":"kill","process_id":"p-1"}`),
+		request("web_browse", `{"session":"s","actions":[{"type":"click","ref":"e1"}]}`),
+		request("web_browse", `{"session":"s","actions":[{"type":"type","ref":"e2","value":"text"}]}`),
+		request("web_browse", `{"session":"s","actions":[{"type":"select","ref":"e3","value":"v"}]}`),
+		request("web_browse", `{"session":"s","actions":[{"type":"download"}]}`),
+		request("web_recall", `{"action":"clear"}`),
+		request("web_recall", `{"action":"unknown"}`),
 		request("memory", `{"action":"write","content":"change"}`),
 		request("memory", `{"action":"append","content":"change"}`),
 		request("todo", `{"todos":[{"content":"change","status":"pending"}]}`),
@@ -111,6 +126,31 @@ func TestPlanModeAllowsReadsAndBlocksSideEffects(t *testing.T) {
 	for _, req := range denied {
 		if decision := authorize(t, manager, req); decision.Allowed {
 			t.Fatalf("plan allowed side-effecting %s %s", req.ToolName, req.Arguments)
+		}
+	}
+}
+
+func TestWebToolClassificationUsesDeterministicSafetyRules(t *testing.T) {
+	// Malformed JSON is deterministically rejected rather than treated as
+	// read-only or deferred.
+	safe, _, known := Evaluate(request("web_browse", `{`))
+	if safe || !known {
+		t.Fatalf("malformed web_browse classification = safe=%v known=%v", safe, known)
+	}
+	safe, _, known = Evaluate(request("web_recall", `{`))
+	if safe || !known {
+		t.Fatalf("malformed web_recall classification = safe=%v known=%v", safe, known)
+	}
+	// State-changing actions stay deterministic side effects even though the
+	// tool sets FeatherBrowser's Authorized flag only after this gate approves.
+	for _, req := range []agent.PermissionRequest{
+		request("web_browse", `{"actions":[{"type":"click","ref":"e"}]}`),
+		request("web_browse", `{"actions":[{"type":"type","ref":"e","value":"x"}]}`),
+		request("web_browse", `{"actions":[{"type":"select","ref":"e","value":"x"}]}`),
+		request("web_recall", `{"action":"clear"}`),
+	} {
+		if safe, _, known := Evaluate(req); safe || !known {
+			t.Fatalf("side effect %s %s classified safe=%v known=%v", req.ToolName, req.Arguments, safe, known)
 		}
 	}
 }

@@ -112,7 +112,12 @@ func TestMilestone7PaneRoutingAndClickableURLs(t *testing.T) {
 		want bool
 	}{
 		{"web_search", `{"query":"q"}`, true},
+		{"web_extract", `{"url":"https://example.com"}`, true},
 		{"web_fetch", `{"url":"https://example.com"}`, true},
+		{"web_browse", `{"url":"https://example.com"}`, true},
+		{"web_crawl", `{"action":"run","url":"https://example.com"}`, true},
+		{"web_recall", `{"action":"search","query":"q"}`, true},
+		{"web_capabilities", `{}`, true},
 		{"memory", `{"action":"read"}`, true},
 		{"skill", `{"action":"read","name":"featheragent"}`, false},
 		{"skill", `{"action":"create","name":"x"}`, true},
@@ -146,5 +151,26 @@ func TestMilestone7PaneRoutingAndClickableURLs(t *testing.T) {
 	model.handleEvent(agent.Event{Type: agent.EventToolStarted, ToolName: "load_tool", Call: &agent.ToolCall{ID: "load", Name: "load_tool", Arguments: json.RawMessage(`{"name":"mock"}`)}})
 	if pane := model.panes.Panes["load"]; pane != nil {
 		t.Fatalf("load_tool created a pane: %+v", pane)
+	}
+}
+
+func TestMilestone9WebPanesUseToolSpecificTitlesAndKinds(t *testing.T) {
+	model := New(nil)
+	cases := []struct {
+		tool, args, wantKind, wantTitle string
+	}{
+		{"web_extract", `{"url":"https://example.com/a"}`, "markdown", "https://example.com/a"},
+		{"web_browse", `{"session":"work"}`, "markdown", "work"},
+		{"web_crawl", `{"job_id":"crawl-1","action":"status"}`, "markdown", "crawl-1"},
+		{"web_recall", `{"action":"recall","document_id":"doc-1"}`, "generic", "recall: doc-1"},
+		{"web_capabilities", `{}`, "generic", "web capabilities"},
+	}
+	for i, tc := range cases {
+		callID := fmt.Sprintf("m9-%d", i)
+		model.handleEvent(agent.Event{Type: agent.EventToolStarted, ToolName: tc.tool, Call: &agent.ToolCall{ID: callID, Name: tc.tool, Arguments: json.RawMessage(tc.args)}})
+		pane := model.panes.Panes[layout.ID(callID)]
+		if pane == nil || pane.Kind != tc.wantKind || pane.Title != tc.wantTitle {
+			t.Errorf("%s pane = %+v, want kind %q title %q", tc.tool, pane, tc.wantKind, tc.wantTitle)
+		}
 	}
 }

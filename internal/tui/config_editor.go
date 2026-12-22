@@ -479,6 +479,17 @@ func (m *Model) openSettingsOverlay() {
 		}})
 	}
 	fields = append(fields, formField{Label: "Goal judge model (empty = main model)", Value: cfg.Goal.JudgeModel, Editable: true, Note: noteRestart}, formField{Label: "Goal maximum judging rounds (0 = unlimited)", Value: strconv.Itoa(cfg.Goal.MaxRounds), Editable: true, Note: noteRestart})
+	// Web runtime settings are appended after the stable leading fields so
+	// existing navigation indices remain valid.
+	fields = append(fields,
+		formField{Label: "Web engine (auto/http/chromium)", Value: cfg.Web.Engine, Editable: true, Note: noteRestart},
+		formField{Label: "Web cache directory", Value: cfg.Web.CacheDir, Editable: true, Note: noteRestart},
+		formField{Label: "Web cache mode (persistent/private/stateless)", Value: cfg.Web.CacheMode, Editable: true, Note: noteRestart},
+		formField{Label: "Web offline (true/false)", Value: strconv.FormatBool(cfg.Web.Offline), Editable: true, Note: noteRestart},
+		formField{Label: "Web allow private network (true/false)", Value: strconv.FormatBool(cfg.Web.AllowPrivateNetwork), Editable: true, Note: noteRestart},
+		formField{Label: "Web default max chars", Value: strconv.Itoa(cfg.Web.MaxChars), Editable: true, Note: noteRestart},
+		formField{Label: "Web browser executable", Value: cfg.Web.BrowserExecutable, Editable: true, Note: noteRestart},
+	)
 	form := &overlayForm{
 		Scope:     scope,
 		Title:     "Settings",
@@ -564,6 +575,29 @@ func (m *Model) openSettingsOverlay() {
 			return "", err
 		}
 		updated.Goal = config.Goal{JudgeModel: strings.TrimSpace(form.Fields[goalModelIndex].Value), MaxRounds: goalRounds}
+		webIndices := settingsWebFieldIndices(form)
+		if len(webIndices) != 7 {
+			return "", errors.New("web settings fields are missing")
+		}
+		updated.Web.Engine = strings.TrimSpace(form.Fields[webIndices["engine"]].Value)
+		updated.Web.CacheDir = strings.TrimSpace(form.Fields[webIndices["cache_dir"]].Value)
+		updated.Web.CacheMode = strings.TrimSpace(form.Fields[webIndices["cache_mode"]].Value)
+		webOffline, err := strconv.ParseBool(strings.TrimSpace(form.Fields[webIndices["offline"]].Value))
+		if err != nil {
+			return "", errors.New("web offline must be true or false")
+		}
+		updated.Web.Offline = webOffline
+		webPrivate, err := strconv.ParseBool(strings.TrimSpace(form.Fields[webIndices["allow_private_network"]].Value))
+		if err != nil {
+			return "", errors.New("web allow private network must be true or false")
+		}
+		updated.Web.AllowPrivateNetwork = webPrivate
+		webMaxChars, err := formInt(form, webIndices["max_chars"], "web default max chars")
+		if err != nil {
+			return "", err
+		}
+		updated.Web.MaxChars = webMaxChars
+		updated.Web.BrowserExecutable = strings.TrimSpace(form.Fields[webIndices["browser_executable"]].Value)
 		if err := updated.Validate(); err != nil {
 			return "", err
 		}
@@ -607,14 +641,43 @@ func settingsLayerConfig(l gateway.ConfigLayerView) config.Config {
 }
 func settingsFieldValues(f *overlayForm) []string {
 	modelIndex, roundsIndex := goalSettingsFieldIndices(f)
-	v := make([]string, 15)
+	v := make([]string, 22)
 	for i := 0; i < 13; i++ {
 		v[i] = f.Fields[i].Value
 	}
 	if modelIndex >= 0 {
 		v[13], v[14] = f.Fields[modelIndex].Value, f.Fields[roundsIndex].Value
 	}
+	webIndices := settingsWebFieldIndices(f)
+	for i, key := range settingsWebKeys {
+		if index, ok := webIndices[key]; ok {
+			v[15+i] = f.Fields[index].Value
+		}
+	}
 	return v
+}
+
+var settingsWebKeys = []string{"engine", "cache_dir", "cache_mode", "offline", "allow_private_network", "max_chars", "browser_executable"}
+
+func settingsWebFieldIndices(f *overlayForm) map[string]int {
+	labels := map[string]string{
+		"engine":                "Web engine (auto/http/chromium)",
+		"cache_dir":             "Web cache directory",
+		"cache_mode":            "Web cache mode (persistent/private/stateless)",
+		"offline":               "Web offline (true/false)",
+		"allow_private_network": "Web allow private network (true/false)",
+		"max_chars":             "Web default max chars",
+		"browser_executable":    "Web browser executable",
+	}
+	out := map[string]int{}
+	for i, field := range f.Fields {
+		for key, label := range labels {
+			if field.Label == label {
+				out[key] = i
+			}
+		}
+	}
+	return out
 }
 func settingsLayerFields(f *overlayForm, l gateway.ConfigLayerView) {
 	c := settingsLayerConfig(l)
@@ -628,9 +691,17 @@ func settingsLayerFields(f *overlayForm, l gateway.ConfigLayerView) {
 	}
 	modelIndex, _ := goalSettingsFieldIndices(f)
 	values = append(values, c.Goal.JudgeModel, strconv.Itoa(c.Goal.MaxRounds))
+	values = append(values, c.Web.Engine, c.Web.CacheDir, c.Web.CacheMode, strconv.FormatBool(c.Web.Offline), strconv.FormatBool(c.Web.AllowPrivateNetwork), strconv.Itoa(c.Web.MaxChars), c.Web.BrowserExecutable)
+	webIndices := settingsWebFieldIndices(f)
 	for i, v := range values {
 		fieldIndex := i
-		if i >= 13 {
+		if i >= 15 {
+			index, ok := webIndices[settingsWebKeys[i-15]]
+			if !ok {
+				continue
+			}
+			fieldIndex = index
+		} else if i >= 13 {
 			fieldIndex = modelIndex + i - 13
 		}
 		if fieldIndex < 0 || fieldIndex >= len(f.Fields) {
@@ -646,6 +717,8 @@ func settingsLayerFields(f *overlayForm, l gateway.ConfigLayerView) {
 }
 func settingsGroup(i int) string {
 	switch i {
+	case 15, 16, 17, 18, 19, 20, 21:
+		return "web"
 	case 13, 14:
 		return "goal"
 	case 0:
@@ -676,7 +749,7 @@ func goalSettingsFieldIndices(f *overlayForm) (int, int) {
 func settingsPatch(f *overlayForm, c config.Config) config.ManagedPatch {
 	p := config.ManagedPatch{Fields: map[string]any{}}
 	b := f.Baseline
-	if len(b) != 15 || len(f.Fields) < 15 {
+	if len(b) != 22 || len(f.Fields) < 15 {
 		return p
 	}
 	if f.Fields[0].Value != b[0] {
@@ -726,6 +799,38 @@ func settingsPatch(f *overlayForm, c config.Config) config.ManagedPatch {
 	}
 	if roundsIndex >= 0 && f.Fields[roundsIndex].Value != b[14] {
 		p.Fields["goal.max_rounds"] = c.Goal.MaxRounds
+	}
+	webKeys := map[string]string{
+		"engine":                "web.engine",
+		"cache_dir":             "web.cache_dir",
+		"cache_mode":            "web.cache_mode",
+		"offline":               "web.offline",
+		"allow_private_network": "web.allow_private_network",
+		"max_chars":             "web.max_chars",
+		"browser_executable":    "web.browser_executable",
+	}
+	webIndices := settingsWebFieldIndices(f)
+	for i, key := range settingsWebKeys {
+		index, ok := webIndices[key]
+		if !ok || f.Fields[index].Value == b[15+i] {
+			continue
+		}
+		switch key {
+		case "engine":
+			p.Fields[webKeys[key]] = c.Web.Engine
+		case "cache_dir":
+			p.Fields[webKeys[key]] = c.Web.CacheDir
+		case "cache_mode":
+			p.Fields[webKeys[key]] = c.Web.CacheMode
+		case "offline":
+			p.Fields[webKeys[key]] = c.Web.Offline
+		case "allow_private_network":
+			p.Fields[webKeys[key]] = c.Web.AllowPrivateNetwork
+		case "max_chars":
+			p.Fields[webKeys[key]] = c.Web.MaxChars
+		case "browser_executable":
+			p.Fields[webKeys[key]] = c.Web.BrowserExecutable
+		}
 	}
 	if len(p.Fields) == 0 {
 		p.Fields = nil

@@ -1,6 +1,6 @@
 # Windows AMD64 ZIP distribution
 
-Windows AMD64 is a **supported** platform as of v0.6.1. Native automated qualification and maintainer-reported interactive manual qualification passed on Windows 11 Pro AMD64 (including the interactive TUI/GUI checklist on December 21, 2026). See [RELEASE_NOTES_v0.6.1.md](../../RELEASE_NOTES_v0.6.1.md) and [RELEASE_QUALIFICATION_V0.6.1.md](../../RELEASE_QUALIFICATION_V0.6.1.md). The package is unsigned and is not a published release.
+Windows AMD64 is a **supported** platform as of v0.6.1. Native automated qualification and maintainer-reported interactive manual qualification passed on Windows 11 Pro AMD64 (including the interactive TUI/GUI checklist on December 21, 2026); v0.7.0 retains those fixes and adds the embedded FeatherBrowser web runtime. See [RELEASE_NOTES_v0.7.0.md](../../RELEASE_NOTES_v0.7.0.md), [RELEASE_QUALIFICATION_V0.7.0.md](../../RELEASE_QUALIFICATION_V0.7.0.md), [RELEASE_NOTES_v0.6.1.md](../../RELEASE_NOTES_v0.6.1.md) and [RELEASE_QUALIFICATION_V0.6.1.md](../../RELEASE_QUALIFICATION_V0.6.1.md). The package is unsigned and is not a published release.
 
 ## Build (maintainers)
 
@@ -21,7 +21,7 @@ On a Windows build host with Go and Rust toolchains, run `pwsh -NoProfile -File 
 
 The installer locates `FeatherAgent-windows-amd64.zip` in the parent directory when run from the extracted `FeatherAgent` folder. It uses the current-user Programs directory and appends that directory to the user PATH without replacing unrelated entries. `-InstallDir 'C:\some path\FeatherAgent'` selects an isolated/custom location; `-NoPath` suppresses PATH configuration. Existing local application data is kept on upgrades. After installation, run `featheragent setup`, then `featheragent desktop` for the graphical interface or `featheragent` for the TUI.
 
-DDGS is optional; use `-ProvisionDDGS` or run `integrations\ddgs\setup.ps1` after installing (requires Python 3.10+ and network access only for package installation). Core functionality does not require Python. Optional manual DDGS provisioning was skipped during v0.6.1 manual qualification because automated provisioning passed; no live DDGS search validation is claimed.
+Web tools use the embedded FeatherBrowser runtime and require neither Python nor a separate FeatherBrowser installation. The legacy DDGS integration remains optional; use `-ProvisionDDGS` or run `integrations\ddgs\setup.ps1` after installing (requires Python 3.10+ and network access only for package installation). Core functionality does not require Python. Optional manual DDGS provisioning was skipped during v0.6.1 manual qualification because automated provisioning passed; no live DDGS search validation is claimed. Runtime web tools no longer require DDGS or Python.
 
 Uninstall with `uninstall.ps1`; it removes the install directory and only its matching user PATH entry. Copy any data located inside the install directory first; normal user configuration and data outside it are not removed.
 

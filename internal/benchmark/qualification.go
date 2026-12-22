@@ -238,9 +238,10 @@ func deterministicRecallArchiveID(sessionID string, seq int, callID, toolName st
 	return "arc-" + hex.EncodeToString(sum[:])[:16]
 }
 
-// ModelInitiatedRecallWorkload produces a large terminal output, then invokes
-// recall search and get to retrieve the archived tail. All recall requests and
-// retrieved results are part of the measured token cost.
+// ModelInitiatedRecallWorkload produces two large terminal outputs, then invokes
+// recall search and get to retrieve the archived tail. Using two outputs keeps
+// the net-savings signal well above per-platform metadata variance. All recall
+// requests and retrieved results are part of the measured token cost.
 func ModelInitiatedRecallWorkload() Scenario {
 	const name = "model_initiated_recall"
 	const sessionID = "benchmark-" + name
@@ -253,7 +254,11 @@ func ModelInitiatedRecallWorkload() Scenario {
 				`[Console]::Out.Write((1..20000 -join [char]10))`,
 				"seq 1 20000",
 			)})},
-			{Tool: "recall", Arguments: raw(map[string]any{"action": "search", "query": "19999", "limit": 5})},
+			{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+				`[Console]::Out.Write((20001..40000 -join [char]10))`,
+				"seq 20001 40000",
+			)})},
+			{Tool: "recall", Arguments: raw(map[string]any{"action": "search", "query": "39999", "limit": 5})},
 			{Tool: "recall", Arguments: raw(map[string]any{"action": "get", "record_id": ref, "content_offset": 100000, "content_limit": 2000})},
 			{Text: "Retrieved the archived final range."},
 		},
@@ -262,7 +267,7 @@ func ModelInitiatedRecallWorkload() Scenario {
 }
 
 // ModelInitiatedRecallBaselineWorkload measures the old behavior: the complete
-// terminal output is sent directly, so no recall retrieval is needed.
+// terminal outputs are sent directly, so no recall retrieval is needed.
 func ModelInitiatedRecallBaselineWorkload() Scenario {
 	return Scenario{
 		Name:  "model_initiated_recall_baseline",
@@ -271,6 +276,10 @@ func ModelInitiatedRecallBaselineWorkload() Scenario {
 			{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
 				`[Console]::Out.Write((1..20000 -join [char]10))`,
 				"seq 1 20000",
+			)})},
+			{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+				`[Console]::Out.Write((20001..40000 -join [char]10))`,
+				"seq 20001 40000",
 			)})},
 			{Text: "Inspected the complete sequence."},
 		},
@@ -291,6 +300,10 @@ func reducedRecallOnlyWorkload() Scenario {
 		{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
 			`[Console]::Out.Write((1..20000 -join [char]10))`,
 			"seq 1 20000",
+		)})},
+		{Tool: "terminal", Arguments: raw(map[string]any{"command": qualificationTerminalCommand(
+			`[Console]::Out.Write((20001..40000 -join [char]10))`,
+			"seq 20001 40000",
 		)})},
 		{Text: "The output was reduced with an archive reference."},
 	}

@@ -67,8 +67,8 @@ func TestQualificationMemoryMetricsAreIncremental(t *testing.T) {
 func TestQualificationRecallUsesArchiveRetrieval(t *testing.T) {
 	scenario := ModelInitiatedRecallWorkload()
 	result := RunScenario(t, scenario)
-	if result.ToolCalls != 3 {
-		t.Fatalf("model_initiated_recall tool calls = %d, want terminal + search + get", result.ToolCalls)
+	if result.ToolCalls != 4 {
+		t.Fatalf("model_initiated_recall tool calls = %d, want two terminal + search + get", result.ToolCalls)
 	}
 	if result.ArchiveRecords < 2 {
 		t.Fatalf("model_initiated_recall archive records = %d, want archived terminal output", result.ArchiveRecords)

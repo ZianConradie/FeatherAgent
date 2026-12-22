@@ -17,6 +17,47 @@ func Evaluate(request agent.PermissionRequest) (safe bool, reason string, known 
 		return true, "session_search only reads local session history", true
 	case "web_search", "web_fetch":
 		return true, request.ToolName + " only reads public web content", true
+	case "web_extract":
+		return true, "web_extract only reads public web content", true
+	case "web_capabilities":
+		return true, "web_capabilities only reports local configuration and availability", true
+	case "web_crawl":
+		return true, "web_crawl only performs bounded public HTTP(S) retrieval", true
+	case "web_browse":
+		var input struct {
+			Actions []struct {
+				Type string `json:"type"`
+			} `json:"actions"`
+		}
+		if err := json.Unmarshal(request.Arguments, &input); err != nil {
+			return false, "web_browse arguments could not be parsed", true
+		}
+		for _, action := range input.Actions {
+			switch action.Type {
+			case "back", "forward", "wait", "scroll":
+			case "click", "type", "select":
+				return false, "web_browse " + action.Type + " can change remote page state", true
+			default:
+				return false, "web_browse action is not deterministically read-only", false
+			}
+		}
+		return true, "web_browse only navigates and reads public pages", true
+	case "web_recall":
+		var input struct {
+			Action string `json:"action"`
+		}
+		if err := json.Unmarshal(request.Arguments, &input); err != nil {
+			return false, "web_recall arguments could not be parsed", true
+		}
+		if input.Action == "clear" {
+			return false, "web_recall clear removes locally cached documents", true
+		}
+		switch input.Action {
+		case "", "search", "recall", "revisions", "diff", "stats":
+			return true, "web_recall only reads locally stored documents and cache metadata", true
+		default:
+			return false, "unknown web_recall action", false
+		}
 	case "ask_user":
 		return true, "ask_user only requests clarification from the user", true
 	case "memory":

@@ -2,8 +2,13 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/featheragent/featheragent/internal/client"
 	"github.com/featheragent/featheragent/internal/sessions"
@@ -13,8 +18,18 @@ import (
 // transcript exists without going through the gateway turn machinery.
 func seedClientHistory(t *testing.T, store *sessions.Store, id string, n int) {
 	t.Helper()
+	// This fixture is written before attachment. Avoid Append's full recovery
+	// scan and fsync for each record when the test only exercises history reads.
+	f, err := os.OpenFile(filepath.Join(store.Root, id, "events.jsonl"), os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	enc := json.NewEncoder(f)
 	for i := 0; i < n; i++ {
-		if err := store.Append(id, sessions.Record{Type: "user_message", Content: "message-" + itoa(i)}); err != nil {
+		record := sessions.Record{ID: fmt.Sprintf("r-fixture-%d", i), Type: "user_message",
+			At: time.Unix(int64(i+1), 0).UTC(), Content: "message-" + itoa(i)}
+		if err := enc.Encode(record); err != nil {
 			t.Fatal(err)
 		}
 	}

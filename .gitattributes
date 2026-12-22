@@ -1,0 +1,9 @@
+*.pdf binary
+*.docx binary
+*.pptx binary
+*.zip binary
+*.png binary
+
+# Go formatting and shell scripts require LF on all checkout platforms.
+*.go text eol=lf
+*.sh text eol=lf

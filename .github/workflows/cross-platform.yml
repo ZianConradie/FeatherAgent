@@ -48,6 +48,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev libsecret-1-dev libgraphene-1.0-dev libvulkan-dev libvulkan1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Frontend checks, tests and production build
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run check
+          npm test -- --run
+          npm run build
+          npm audit --audit-level=high
       - name: Targeted Milestone 3 shell tests
         if: ${{ always() }}
         run: go test -count=1 ./internal/tools -run 'Test(Shell|PowerShell|Foreground(Cancellation|Timeout)StopsChildProcess|Terminal(HarmlessCommand|FailureIncludesOutput|CancellationAndBackgroundProcessActions|BackgroundStdinEOF|ProcessManagerRejectsUnknownActions|ForegroundProcessOutputLimit)|ProcessDocumentedActionsAndHandoff|TerminalKeepsCompleteOutputBeyondModelLimit)$' -v
@@ -161,6 +174,8 @@ jobs:
           if (-not (Test-Path (Join-Path $install 'featheragent.exe'))) { throw 'Installer did not install launcher' }
           if (-not (Test-Path (Join-Path $install 'feather-rtk.exe'))) { throw 'RTK companion missing' }
           if (-not (Test-Path (Join-Path $install 'integrations/ddgs/ddgs_bridge.py'))) { throw 'DDGS files missing' }
+          if (-not (Test-Path (Join-Path $install 'THIRD_PARTY_NOTICES.md'))) { throw 'Third-party notices missing' }
+          if (-not (Test-Path (Join-Path $install 'share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md'))) { throw 'Embedded FeatherBrowser notices missing' }
           # Bundled skills are compiled into the Windows launcher through Go embed.
           Set-Content -LiteralPath (Join-Path $install 'credentials.json') -Value 'preserve-me'
           Set-Content -LiteralPath (Join-Path $install '.featheragent') -Value 'preserve-session'
@@ -192,6 +207,7 @@ jobs:
           pkg="$out/extracted/FeatherAgent"
           test -x "$pkg/bin/featheragent" && test -x "$pkg/bin/feather-rtk"
           test -f "$pkg/share/ddgs/setup.sh" && test -f "$pkg/FeatherAgent-SKILL.md"
+          test -f "$pkg/THIRD_PARTY_NOTICES.md" && test -f "$pkg/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md"
           file "$pkg/bin/featheragent" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
           file "$pkg/bin/feather-rtk" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
           ! find "$pkg" \( -name credentials.json -o -name .venv -o -name .git \) -print | grep .
@@ -240,18 +256,86 @@ jobs:
           file "$pkg/bin/featheragent" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
           file "$pkg/bin/feather-rtk" | grep -q "${{ matrix.goarch == 'amd64' && 'x86_64' || 'arm64' }}"
           test -f "$pkg/share/ddgs/setup.sh" && test -f "$pkg/LICENSE-rtk" && test -f "$pkg/FeatherAgent-SKILL.md"
+          test -f "$pkg/THIRD_PARTY_NOTICES.md" && test -f "$pkg/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md"
           ! find "$pkg" \( -name credentials.json -o -name .venv -o -name .git \) -print | grep .
-      - name: Upload verified distribution artifact
-        if: ${{ always() && (matrix.goos == 'linux' || matrix.goos == 'windows' || matrix.goos == 'darwin') }}
-        uses: actions/upload-artifact@v4
+      - uses: actions/setup-python@v5
         with:
-          name: featheragent-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: |
-            ${{ runner.temp }}/package-out/featheragent-linux-amd64.tar.gz*
-            ${{ runner.temp }}/Final Windows Artifact/FeatherAgent-windows-amd64.zip*
-            ${{ runner.temp }}/Feather Agent Distribution/featheragent-darwin-*.zip*
-          if-no-files-found: ignore
-          retention-days: 30
+          python-version: '3.12'
+      - name: Verify native upgrade from published v0.6.0
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.goos }}-${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            linux-amd64) archive="$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz" ;;
+            windows-amd64) archive="$RUNNER_TEMP/Final Windows Artifact/FeatherAgent-windows-amd64.zip" ;;
+            darwin-*) archive="$RUNNER_TEMP/Feather Agent Distribution/featheragent-${TARGET}.zip" ;;
+            *) exit 1 ;;
+          esac
+          python packaging/qualification/upgrade.py "$TARGET" "$archive"
+      - name: Verify native upgrade from published v0.6.1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.goos }}-${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            linux-amd64) archive="$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz" ;;
+            windows-amd64) archive="$RUNNER_TEMP/Final Windows Artifact/FeatherAgent-windows-amd64.zip" ;;
+            darwin-*) archive="$RUNNER_TEMP/Feather Agent Distribution/featheragent-${TARGET}.zip" ;;
+            *) exit 1 ;;
+          esac
+          python packaging/qualification/upgrade.py "$TARGET" "$archive" --old-version v0.6.1
+      - name: Verify formatting
+        shell: bash
+        run: |
+          files="$(gofmt -l cmd internal)"
+          if [ -n "$files" ]; then echo "$files"; exit 1; fi
+      - name: Verify Go modules
+        run: go mod verify
+      - name: Vet Go packages
+        run: go vet ./...
+      - name: Build Go packages
+        run: go build ./...
+      - name: Race tests
+        run: go test -race -count=1 ./...
+      - name: Vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Run complete Go test suite
         if: ${{ always() }}
         run: go test -count=1 ./...
+
+      - name: Stage verified tagged distribution
+        if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.7.0') }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.goos }}-${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          case "$TARGET" in
+            linux-amd64) archive="$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz" ;;
+            windows-amd64) archive="$RUNNER_TEMP/Final Windows Artifact/FeatherAgent-windows-amd64.zip" ;;
+            darwin-*) archive="$RUNNER_TEMP/Feather Agent Distribution/featheragent-${TARGET}.zip" ;;
+            *) exit 1 ;;
+          esac
+          cp "$archive" "$RUNNER_TEMP/release-assets/"
+          cd "$RUNNER_TEMP/release-assets"
+          python - "$archive" <<'PY'
+          import hashlib, sys
+          from pathlib import Path
+          archive = Path(sys.argv[1]).name
+          digest = hashlib.sha256(Path(archive).read_bytes()).hexdigest()
+          Path(archive + ".sha256").write_text(f"{digest}  {archive}\n", encoding="ascii")
+          PY
+      - name: Upload verified tagged distribution
+        if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.7.0') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-v0.7.0-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: ${{ runner.temp }}/release-assets/*
+          if-no-files-found: error
+          retention-days: 14

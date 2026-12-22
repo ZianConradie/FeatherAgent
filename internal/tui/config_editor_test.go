@@ -635,3 +635,71 @@ func TestClientProvidersOverlayUsesClientAPIAndHealthPassively(t *testing.T) {
 		t.Fatalf("restart notice %q", m.status)
 	}
 }
+
+func TestWebFeatherBrowserSettingsLoadValidateAndSave(t *testing.T) {
+	model, project := configEditorModel(t, `web:
+  provider: featherbrowser
+  timeout_seconds: 15
+  cache_seconds: 30
+`)
+	model.openSettingsOverlay()
+	if model.form == nil {
+		t.Fatal("settings menu did not open")
+	}
+	if got := len(model.form.Fields); got != 22 {
+		t.Fatalf("settings field count = %d, want 22", got)
+	}
+	for i, label := range []string{
+		"Web engine (auto/http/chromium)",
+		"Web cache directory",
+		"Web cache mode (persistent/private/stateless)",
+		"Web offline (true/false)",
+		"Web allow private network (true/false)",
+		"Web default max chars",
+		"Web browser executable",
+	} {
+		if model.form.Fields[15+i].Label != label {
+			t.Fatalf("field %d label = %q, want %q", 15+i, model.form.Fields[15+i].Label, label)
+		}
+	}
+	// Invalid engine and boolean values are rejected atomically.
+	setFormValue(model, 15, "gecko")
+	selectFormRow(model, len(model.form.Fields))
+	pressForm(model, formEnterKey)
+	if model.form == nil || !strings.Contains(model.form.Status, "web.engine") {
+		t.Fatalf("invalid engine status = %+v", model.form)
+	}
+	setFormValue(model, 15, "chromium")
+	setFormValue(model, 16, filepath.Join(project, "cache"))
+	setFormValue(model, 17, "private")
+	setFormValue(model, 18, "maybe")
+	selectFormRow(model, len(model.form.Fields))
+	pressForm(model, formEnterKey)
+	if model.form == nil || !strings.Contains(model.form.Status, "web offline must be true or false") {
+		t.Fatalf("invalid boolean status = %+v", model.form)
+	}
+	if loaded, err := config.Load(project); err != nil || loaded.Web.Engine == "chromium" || loaded.Web.Offline {
+		t.Fatalf("invalid save changed config: %+v, err=%v", loaded.Web, err)
+	}
+	setFormValue(model, 18, "true")
+	setFormValue(model, 19, "true")
+	setFormValue(model, 20, "9000")
+	setFormValue(model, 21, "/opt/chromium")
+	selectFormRow(model, len(model.form.Fields))
+	pressForm(model, formEnterKey)
+	if model.form != nil {
+		t.Fatalf("save failed: %s", model.form.Status)
+	}
+	reloaded, err := config.Load(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Web.Engine != "chromium" || reloaded.Web.CacheDir != filepath.Join(project, "cache") ||
+		reloaded.Web.CacheMode != "private" || !reloaded.Web.Offline || !reloaded.Web.AllowPrivateNetwork ||
+		reloaded.Web.MaxChars != 9000 || reloaded.Web.BrowserExecutable != "/opt/chromium" {
+		t.Fatalf("saved web settings = %+v", reloaded.Web)
+	}
+	if reloaded.Web.Provider != "featherbrowser" || reloaded.Web.TimeoutSeconds != 15 || reloaded.Web.CacheSeconds != 30 {
+		t.Fatalf("unrelated web settings overwritten: %+v", reloaded.Web)
+	}
+}

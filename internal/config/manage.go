@@ -260,6 +260,13 @@ func SaveSettings(workDir string, cfg Config) error {
 	setConfigValue(layer, cfg.Web.Python, "web", "python")
 	setConfigValue(layer, cfg.Web.TimeoutSeconds, "web", "timeout_seconds")
 	setConfigValue(layer, cfg.Web.CacheSeconds, "web", "cache_seconds")
+	setConfigValue(layer, cfg.Web.Engine, "web", "engine")
+	setConfigValue(layer, cfg.Web.CacheDir, "web", "cache_dir")
+	setConfigValue(layer, cfg.Web.CacheMode, "web", "cache_mode")
+	setConfigValue(layer, cfg.Web.Offline, "web", "offline")
+	setConfigValue(layer, cfg.Web.AllowPrivateNetwork, "web", "allow_private_network")
+	setConfigValue(layer, cfg.Web.MaxChars, "web", "max_chars")
+	setConfigValue(layer, cfg.Web.BrowserExecutable, "web", "browser_executable")
 	if cfg.RTK.Enabled == nil {
 		deleteConfigValue(layer, "rtk", "enabled")
 	} else {

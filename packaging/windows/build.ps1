@@ -26,6 +26,13 @@ Copy-Item (Join-Path $root 'integrations/ddgs/ddgs_bridge.py') (Join-Path $paylo
 Copy-Item (Join-Path $root 'integrations/ddgs/requirements.lock') (Join-Path $payload 'integrations/ddgs/')
 Copy-Item (Join-Path $PSScriptRoot 'setup-ddgs.ps1') (Join-Path $payload 'integrations/ddgs/setup.ps1')
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $payload 'LICENSE')
+Copy-Item (Join-Path $root 'THIRD_PARTY_NOTICES.md') (Join-Path $payload 'THIRD_PARTY_NOTICES.md')
+$fbLicenses = Join-Path $payload 'share/licenses/featherbrowser'
+New-Item -ItemType Directory -Path $fbLicenses -Force | Out-Null
+Copy-Item (Join-Path $root 'internal/featherbrowser/LICENSE') (Join-Path $fbLicenses 'LICENSE')
+Copy-Item (Join-Path $root 'internal/featherbrowser/THIRD_PARTY_NOTICES.md') (Join-Path $fbLicenses 'THIRD_PARTY_NOTICES.md')
+Copy-Item (Join-Path $root 'internal/featherbrowser/UPSTREAM.md') (Join-Path $fbLicenses 'UPSTREAM.md')
+Copy-Item (Join-Path $root 'internal/featherbrowser/licenses') (Join-Path $fbLicenses 'licenses') -Recurse
 Copy-Item (Join-Path $root 'README.md') (Join-Path $payload 'README.md')
 Copy-Item (Join-Path $root 'SERVICE.md') (Join-Path $payload 'SERVICE.md')
 Copy-Item (Join-Path $root 'PROTOCOL.md') (Join-Path $payload 'PROTOCOL.md')

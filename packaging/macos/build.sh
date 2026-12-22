@@ -22,6 +22,10 @@ mkdir -p "$stage/bin" "$stage/share/ddgs"
 cp "$root/integrations/rtk/target/release/feather-rtk" "$stage/bin/feather-rtk"
 cp "$root/integrations/ddgs/ddgs_bridge.py" "$root/integrations/ddgs/requirements.txt" "$root/integrations/ddgs/requirements.lock" "$root/integrations/ddgs/setup.sh" "$stage/share/ddgs/"
 cp "$root/LICENSE" "$stage/LICENSE"
+cp "$root/THIRD_PARTY_NOTICES.md" "$stage/THIRD_PARTY_NOTICES.md"
+mkdir -p "$stage/share/licenses/featherbrowser"
+cp "$root/internal/featherbrowser/LICENSE" "$root/internal/featherbrowser/THIRD_PARTY_NOTICES.md" "$root/internal/featherbrowser/UPSTREAM.md" "$stage/share/licenses/featherbrowser/"
+cp -R "$root/internal/featherbrowser/licenses" "$stage/share/licenses/featherbrowser/"
 cp "$root/README.md" "$stage/README.md"
 cp "$root/SERVICE.md" "$stage/SERVICE.md"
 cp "$root/PROTOCOL.md" "$stage/PROTOCOL.md"
@@ -38,21 +42,12 @@ prefix="${FEATHERAGENT_PREFIX:-$HOME/.local}"
 bin="$prefix/bin"
 lib="$prefix/lib/featheragent"
 mkdir -p "$bin" "$lib"
-stage="$(mktemp -d "${TMPDIR:-/tmp}/featheragent-install.XXXXXX")"
-trap 'rm -rf "$stage"' EXIT
-# Preserve user data before replacing application-owned payload.
-for name in config credentials.json memory sessions usage .featheragent; do
-  if [ -e "$lib/$name" ]; then mkdir -p "$stage/$name.parent"; mv "$lib/$name" "$stage/$name.parent/$name"; fi
-done
+# User-owned files live alongside the payload. Leave them in place, including on failure.
 cp -R "$here/bin" "$here/share" "$lib/"
-cp "$here/LICENSE" "$here/README.md" "$here/SERVICE.md" "$here/PROTOCOL.md" "$here/CHANGELOG.md" "$lib/"
+cp "$here/LICENSE" "$here/THIRD_PARTY_NOTICES.md" "$here/README.md" "$here/SERVICE.md" "$here/PROTOCOL.md" "$here/CHANGELOG.md" "$lib/"
 cp "$here"/RELEASE_NOTES_v*.md "$lib/"
 [ ! -f "$here/LICENSE-rtk" ] || cp "$here/LICENSE-rtk" "$lib/"
 [ ! -f "$here/rtk-ATTRIBUTION.md" ] || cp "$here/rtk-ATTRIBUTION.md" "$lib/"
-for name in config credentials.json memory sessions usage .featheragent; do
-  saved="$stage/$name.parent/$name"
-  if [ -e "$saved" ]; then rm -rf "$lib/$name"; mv "$saved" "$lib/$name"; fi
-done
 cat > "$bin/featheragent" <<'WRAPPER'
 #!/usr/bin/env bash
 set -euo pipefail

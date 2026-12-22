@@ -27,10 +27,34 @@ implemented behavior.
   full page remains available in the pane.
 - `session_search` — keyword search of local JSONL sessions with current,
   project and global scopes.
-- `web_search` — DDGS search returning titles, URLs and snippets. It never
-  fetches result pages automatically.
-- `web_fetch` — fetch one public HTTP(S) page and extract bounded Markdown.
-  Private and internal addresses are rejected. Fetched content is untrusted.
+- `web_search` — keyless multi-provider public web search with attribution,
+  adaptive selection, ranked/deduplicated results, partial-success reporting
+  and caching. The query is sent unchanged and result pages are never fetched
+  automatically.
+- `web_extract` — fetch and convert a public URL (HTML, text, JSON, XML, CSV,
+  PDF, DOCX, PPTX) to bounded Markdown/plain/JSON/HTML with provenance,
+  section selection, pagination and deterministic focused mode.
+- `web_fetch` — compatibility paginated Markdown fetch for one public HTTP(S)
+  page.
+- `web_browse` — isolated browsing session using static HTTP or optional
+  Chromium for JavaScript pages, element references, actions, screenshots and
+  compact semantic snapshots. Click/type/select require explicit permission
+  approval; stale references are rejected.
+- `web_crawl` — bounded scoped crawl (`run` or background `start`/`status`/
+  `cancel`) with local attributed index and recall.
+- `web_recall` — search/recall locally stored documents and cache offline,
+  inspect revisions/diffs and report storage statistics. `clear` requires
+  permission approval.
+- `web_capabilities` — report embedded FeatherBrowser version, providers,
+  cache and optional Chromium availability.
+
+Web tools use the embedded FeatherBrowser v0.1.0 runtime copied into this
+repository (`internal/featherbrowser/UPSTREAM.md` records provenance and local
+changes); no separate FeatherBrowser installation or Python environment is
+required. Private/internal destinations and browser-originated private
+requests are blocked by default; offline mode blocks all external requests;
+fetched content is always untrusted data. The legacy DDGS files remain for
+compatibility only.
 - `memory` — read, write or append `.featheragent/MEMORY.md` in the project.
 - `skill` — read, create, update or delete standard Agent Skills. Persistent
   mutations always require explicit approval.
@@ -43,11 +67,6 @@ implemented behavior.
   its unique agent ID. Workers get fresh contexts and a disposable runtime.
 - `message_agent` — send a message to the parent (from a subagent) or to an
   active child (from the parent). Delivery waits for the next model round.
-
-Web tools use the isolated integration in `integrations/ddgs/`. In a source
-checkout run `integrations/ddgs/setup.sh` (or `./setup.sh`); the packaged Arch
-Linux distribution already bundles the provisioned environment. Without it the
-tools fail with an actionable error rather than silently changing backend.
 
 ## Installation and startup
 
@@ -134,12 +153,25 @@ subagents:
     effort: low
     description: Reviews changes and reports concrete risks.
 web:
-  provider: ddgs
+  provider: featherbrowser
+  engine: auto              # auto (HTTP), http or chromium
   timeout_seconds: 30
-  cache_seconds: 900
+  cache_seconds: 0          # 0 uses the 24h default
+  cache_dir: ""             # defaults to <user-config>/featheragent/featherbrowser/cache
+  cache_mode: persistent    # persistent, private or stateless
+  offline: false            # blocks all external requests including browser traffic
+  allow_private_network: false
+  max_chars: 0              # default extraction character budget; 0 uses FeatherBrowser default
+  browser_executable: ""    # optional Chromium path for engine: chromium
 permissions:
   mode: manual
 ```
+
+`web.provider: featherbrowser` is the documented default. The legacy `ddgs`
+provider label is still accepted for configuration compatibility, but runtime
+web tools use the embedded FeatherBrowser backend. Chromium is optional; when
+it is unavailable, `engine: chromium` and Chromium-dependent browse requests
+fail with an actionable error rather than starting a partial browser.
 
 Prices are optional per subagent profile using `input_per_mtok`,
 `output_per_mtok` and `cached_per_mtok`. Credentials come only from the
@@ -209,11 +241,15 @@ and preserves the original records. Usage is stored separately under
 compacted or older conversation content.
 
 Plan mode permits deterministic read-only tools: file/process inspection,
-session search, web search/fetch, memory reads, skill reads, todo reads and
-clarification questions. Plan mode denies memory writes, todo mutations and
-skill mutations. Every persistent skill mutation also requires its separate
-explicit approval, including in Bypass mode. Terminal commands remain denied
-in Plan mode pending sandbox hardening.
+session search, `web_search`, `web_extract`, `web_fetch`, `web_crawl`,
+read-only `web_browse` navigation (url/back/forward/scroll/wait) and
+screenshots, read-only `web_recall` actions (search/recall/revisions/diff/
+stats), `web_capabilities`, memory reads, skill reads, todo reads and
+clarification questions. `web_browse` click/type/select and `web_recall clear`
+are side effects and require approval outside Plan mode. Plan mode denies
+memory writes, todo mutations and skill mutations. Every persistent skill
+mutation also requires its separate explicit approval, including in Bypass
+mode. Terminal commands remain denied in Plan mode pending sandbox hardening.
 
 Subagents inherit the project directory and the parent's live permission mode
 and budget. They cannot elevate permissions, delegate further, or message

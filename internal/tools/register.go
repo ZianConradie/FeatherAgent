@@ -1,14 +1,11 @@
 package tools
 
 import (
-	"time"
-
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/archive"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/rtk"
 	"github.com/featheragent/featheragent/internal/skills"
-	"github.com/featheragent/featheragent/internal/web"
 )
 
 // NewSystemRegistry creates one shared process manager and filesystem baseline store.
@@ -66,11 +63,10 @@ type Milestone7Tools struct {
 	WorkDir        string
 	Skills         *skills.Manager
 	Clarifications *interaction.Broker
-	Searcher       web.Searcher
-	Fetcher        web.PageFetcher
-	Extractor      web.Extractor
-	ApproveSkill   SkillApprove
-	CacheTTL       time.Duration
+	// Browser is the embedded FeatherBrowser integration backing the web
+	// tools. When nil those tools report an actionable unavailable error.
+	Browser      *FeatherBrowserTools
+	ApproveSkill SkillApprove
 	// Todo overrides the default legacy project checklist with an
 	// independently owned session/agent checklist.
 	Todo *TodoTool
@@ -94,10 +90,14 @@ func RegisterMilestone7(registry *agent.Registry, options Milestone7Tools) error
 			return err
 		}
 	}
-	cache := NewWebCache(options.CacheTTL)
 	for _, tool := range []agent.Tool{
-		&WebSearchTool{Searcher: options.Searcher, Cache: cache},
-		&WebFetchTool{Fetcher: options.Fetcher, Extractor: options.Extractor, Cache: cache},
+		&WebSearchTool{Browser: options.Browser},
+		&WebExtractTool{Browser: options.Browser},
+		&WebFetchTool{Browser: options.Browser},
+		&WebBrowseTool{Browser: options.Browser},
+		&WebCrawlTool{Browser: options.Browser},
+		&WebRecallTool{Browser: options.Browser},
+		&WebCapabilitiesTool{Browser: options.Browser},
 		&MemoryTool{FS: options.FS},
 		&SkillTool{Manager: options.Skills, Approve: options.ApproveSkill},
 		todo,

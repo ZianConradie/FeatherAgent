@@ -55,8 +55,11 @@ install_mode() {
   test -f "$pkg/README.md"
   test -f "$pkg/SERVICE.md"
   test -f "$pkg/PROTOCOL.md"
-  test -f "$pkg/RELEASE_NOTES_v0.6.1.md"
+  test -f "$pkg/RELEASE_NOTES_v0.7.0.md"
   test -f "$pkg/INSTALL.md"
+  test -f "$pkg/THIRD_PARTY_NOTICES.md"
+  test -f "$pkg/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md"
+  test -f "$pkg/share/licenses/featherbrowser/licenses/BurntSushi-toml-COPYING.txt"
 
   if ! env HOME="$root/home" FEATHERAGENT_CONFIG_HOME="$root/user data" \
     FEATHERAGENT_PREFIX="$prefix" bash "$pkg/install.sh" >"$root/install.log" 2>&1; then
@@ -75,10 +78,14 @@ install_mode() {
   test -f "$prefix/lib/featheragent/README.md"
   test -f "$prefix/lib/featheragent/SERVICE.md"
   test -f "$prefix/lib/featheragent/PROTOCOL.md"
-  test -f "$prefix/lib/featheragent/RELEASE_NOTES_v0.6.1.md"
+  test -f "$prefix/lib/featheragent/RELEASE_NOTES_v0.7.0.md"
+  test -x "$prefix/lib/featheragent/uninstall.sh"
+  test -f "$prefix/lib/featheragent/THIRD_PARTY_NOTICES.md"
+  test -f "$prefix/lib/featheragent/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md"
+  test -f "$prefix/lib/featheragent/share/licenses/featherbrowser/licenses/BurntSushi-toml-COPYING.txt"
 
   test "$(env HOME="$root/home" FEATHERAGENT_CONFIG_HOME="$root/user data" \
-    "$prefix/bin/featheragent" --version)" = "v0.6.1"
+    "$prefix/bin/featheragent" --version)" = "v0.7.0"
   env HOME="$root/home" FEATHERAGENT_CONFIG_HOME="$root/user data" \
     "$prefix/bin/featheragent" --help >/dev/null 2>&1
   ! ldd "$prefix/lib/featheragent/bin/featheragent" | grep -q 'not found'
@@ -113,11 +120,28 @@ EOF
 }
 
 run_tui_pty() {
-  local root="$1" prefix="$2" typescript="$3" schedule="$4"
-  shift 4
+  local root="$1" prefix="$2" typescript="$3" ready="$4" schedule="$5"
+  shift 5
   # The shell command receives literal paths; all paths are under mktemp dirs.
-  local cmd="stty rows 30 cols 100; cd '$root/project' && env HOME='$root/home' FEATHERAGENT_CONFIG_HOME='$root/user data' FEATHERAGENT_PREFIX='$prefix' FEATHER_LOCAL_TEST_KEY=dummy '$prefix/bin/featheragent' $*"
-  bash -c "$schedule" | timeout 35 script -qefc "$cmd" "$typescript" >/dev/null
+  local cmd="export TERM=xterm-256color; stty rows 30 cols 100; cd '$root/project' && env HOME='$root/home' FEATHERAGENT_CONFIG_HOME='$root/user data' FEATHERAGENT_PREFIX='$prefix' FEATHER_LOCAL_TEST_KEY=dummy '$prefix/bin/featheragent' $*"
+  # Wait for the TUI to render its ready screen before sending keystrokes.
+  # Under script(1) with no terminal emulator, terminal capability queries
+  # can delay first render by several seconds; fixed input sleeps are flaky.
+  (
+    for _ in $(seq 1 600); do
+      if grep -aq "$ready" "$typescript" 2>/dev/null; then
+        break
+      fi
+      sleep 0.1
+    done
+    sleep 0.3
+    TUI_TYPESCRIPT="$typescript" bash -c "$schedule"
+  ) | timeout 120 script -qefc "$cmd" "$typescript" >/dev/null || {
+    local status=$?
+    echo "TUI smoke timed out or failed (status $status, expected $ready). Transcript tail:" >&2
+    tail -c 8192 "$typescript" >&2 || true
+    return "$status"
+  }
 }
 
 # Full: complete installed payload, full runtime mock turn, RTK helper, gateway
@@ -159,7 +183,7 @@ exercise_full() {
   # /quit detaches only the client; no model request is issued.
   write_local_config "$root"
   typescript="$root/live-tui.log"
-  run_tui_pty "$root" "$prefix" "$typescript" 'sleep 4; printf "/quit\r"; sleep 2'
+  run_tui_pty "$root" "$prefix" "$typescript" 'mode gateway' 'printf "/quit\r"; sleep 2'
   grep -aq 'mode gateway' "$typescript"
   grep -aq 'local-test-model' "$typescript"
   run_installed "$root" "$prefix" gateway status | grep -q '^Gateway running at '
@@ -176,15 +200,16 @@ exercise_terminal() {
   prefix="$root/install path"
 
   typescript="$root/mock-tui.log"
-  run_tui_pty "$root" "$prefix" "$typescript" \
-    'sleep 3; printf "hello\r"; sleep 2; printf "/quit\r"; sleep 1' --mock --tui
+  run_tui_pty "$root" "$prefix" "$typescript" 'mode mock' \
+    'printf "hello\r"; for _ in $(seq 1 600); do grep -aq "FeatherAgent mock run" "$TUI_TYPESCRIPT" 2>/dev/null && break; sleep 0.1; done; printf "/quit\r"; sleep 2' --mock --tui
   grep -aq 'mode mock' "$typescript"
   grep -aq 'FeatherAgent mock run' "$typescript"
 
   typescript="$root/demo-tui.log"
-  run_tui_pty "$root" "$prefix" "$typescript" 'sleep 6; printf "/quit\r"; sleep 2' --demo
+  run_tui_pty "$root" "$prefix" "$typescript" 'mode demo' 'for _ in $(seq 1 900); do grep -aq "Demo complete" "$TUI_TYPESCRIPT" 2>/dev/null && break; sleep 0.1; done; printf "/quit\r"; sleep 2' --demo
   grep -aq 'mode demo' "$typescript"
   grep -aq 'simulated' "$typescript"
+  grep -aq 'Demo complete' "$typescript"
 
   # Mock and demo use in-process runtimes and must not start a gateway.
   test "$(run_installed "$root" "$prefix" gateway status)" = "Gateway stopped"
