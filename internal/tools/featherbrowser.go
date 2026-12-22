@@ -511,7 +511,7 @@ func writeFBScreenshot(dir string, data []byte) (string, error) {
 	if _, err := rand.Read(token[:]); err != nil {
 		return "", err
 	}
-	name := "shot-" + time.Now().UTC().Format("20060102T150405") + "-" + hex.EncodeToString(token[:]) + ".png"
+	name := "shot-" + time.Now().UTC().Format("20060102T150405.000000000") + "-" + hex.EncodeToString(token[:]) + ".png"
 	path := filepath.Join(dir, name)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
