@@ -358,6 +358,153 @@ describe('batch 5.6-5.8 regressions',()=>{
  });
 });
 
+describe('tool pane lifecycle regressions',()=>{
+ const paneByTitle=(title:string)=>[...document.querySelectorAll('.pane')].find(p=>p.querySelector('.pane-head strong')?.textContent===title);
+ it('settles completed, failed and cancelled panes and keeps terminal states against late events',async()=>{
+  const alpha=session('alpha');api.Sessions.mockResolvedValue([alpha]);render(App);await screen.findByText('alpha');
+  let seq=1;const event=(Type:string,extra:any={})=>emit('desktop:event',{SessionID:'alpha',Sequence:seq++,Event:{Type,...extra}});
+  const call=(id:string,name:string)=>({Call:{id,name},ToolName:name});
+  event('tool.started',call('ok','ok_tool'));
+  event('tool.started',call('bad','bad_tool'));
+  event('tool.started',call('stop','stop_tool'));
+  event('tool.completed',{...call('ok','ok_tool'),Output:'ok output'});
+  event('tool.failed',{...call('bad','bad_tool'),Err:{message:'boom'}});
+  event('agent.cancelled');
+  await tick();
+  expect(paneByTitle('ok_tool')?.querySelector('.pane-status.complete')?.textContent).toBe('Completed');
+  expect(paneByTitle('bad_tool')?.querySelector('.pane-status.failed')?.textContent).toBe('Failed');
+  expect(paneByTitle('bad_tool')?.querySelector('pre')?.textContent).toBe('boom');
+  expect(paneByTitle('stop_tool')?.querySelector('.pane-status.cancelled')?.textContent).toBe('Cancelled');
+  expect(paneByTitle('stop_tool')?.querySelector('pre')?.textContent).toBe('Cancelled');
+  expect(document.querySelectorAll('.tool-status.cancelled')).toHaveLength(1);
+  event('tool.completed',{...call('bad','bad_tool'),Output:'late success'});
+  event('tool.failed',{...call('ok','ok_tool'),Err:{message:'late failure'}});
+  event('tool.started',call('stop','stop_tool'));
+  event('tool.completed',{...call('stop','stop_tool'),Output:'late stop completion'});
+  await tick();
+  expect(paneByTitle('ok_tool')?.querySelector('.pane-status.complete')?.textContent).toBe('Completed');
+  expect(paneByTitle('ok_tool')?.querySelector('pre')?.textContent).toBe('ok output');
+  expect(paneByTitle('bad_tool')?.querySelector('.pane-status.failed')?.textContent).toBe('Failed');
+  expect(paneByTitle('bad_tool')?.querySelector('pre')?.textContent).toBe('boom');
+  expect(paneByTitle('stop_tool')?.querySelector('.pane-status.cancelled')?.textContent).toBe('Cancelled');
+  expect(paneByTitle('stop_tool')?.querySelector('pre')?.textContent).toBe('Cancelled');
+ });
+ it('settles running panes as cancelled or failed from desktop:turn_done outcome',async()=>{
+  const alpha=session('alpha');api.Sessions.mockResolvedValue([alpha]);render(App);await screen.findByText('alpha');
+  let seq=1;const start=(id:string,name:string)=>emit('desktop:event',{SessionID:'alpha',Sequence:seq++,Event:{Type:'tool.started',Call:{id,name},ToolName:name}});
+  start('c','cancel_tool');
+  emit('desktop:turn_done',{SessionID:'alpha',Cancelled:true,Failed:false,Outcome:'cancelled'});
+  await tick();
+  expect(paneByTitle('cancel_tool')?.querySelector('.pane-status.cancelled')?.textContent).toBe('Cancelled');
+  expect(screen.getByText('Cancelled',{selector:'.tool-summary'})).toBeTruthy();
+ });
+ it('settles running panes as failed when desktop:turn_done reports failure',async()=>{
+  const alpha=session('alpha');api.Sessions.mockResolvedValue([alpha]);render(App);await screen.findByText('alpha');
+  emit('desktop:event',{SessionID:'alpha',Sequence:1,Event:{Type:'tool.started',Call:{id:'f',name:'fail_tool'},ToolName:'fail_tool'}});
+  emit('desktop:turn_done',{SessionID:'alpha',Cancelled:false,Failed:true,Outcome:'failed'});
+  await tick();
+  expect(paneByTitle('fail_tool')?.querySelector('.pane-status.failed')?.textContent).toBe('Failed');
+  expect(screen.getByText('Failed',{selector:'.tool-summary'})).toBeTruthy();
+ });
+ it('restores failed results, settles historical cancelled/failed calls and preserves genuinely running work',async()=>{
+  const alpha=session('alpha');api.Sessions.mockResolvedValue([alpha]);
+  api.OpenSession.mockResolvedValue({...state(alpha),snapshot:{Messages:[],ActiveTurnID:'active-turn',Todo:{}},history:[
+   {Type:'assistant',ToolResults:[{ToolCallID:'fail-res',TurnID:'t1',ToolName:'fail_result_tool',Error:'exit 1',At:new Date(1000).toISOString()}]},
+   {Type:'tool_calls',TurnID:'t2',Calls:[{ID:'cancel-call',Name:'cancel_call_tool'}]},
+   {Type:'turn_cancelled',TurnID:'t2'},
+   {Type:'assistant',ToolResults:[{ToolCallID:'cancel-call',TurnID:'t2',ToolName:'cancel_call_tool',Output:'late result'}]},
+   {Type:'tool_calls',TurnID:'t3',Calls:[{ID:'fail-call',Name:'fail_call_tool'}]},
+   {Type:'turn_failed',TurnID:'t3'},
+   {Type:'tool_calls',TurnID:'active-turn',Calls:[{ID:'long-call',Name:'long_running_tool'}]}
+  ]});
+  render(App);
+  await waitFor(()=>expect(paneByTitle('fail_result_tool')).toBeTruthy());
+  expect(paneByTitle('fail_result_tool')?.querySelector('.pane-status.failed')?.textContent).toBe('Failed');
+  expect(paneByTitle('fail_result_tool')?.querySelector('pre')?.textContent).toContain('exit 1');
+  expect(paneByTitle('cancel_call_tool')?.querySelector('.pane-status.cancelled')?.textContent).toBe('Cancelled');
+  expect(paneByTitle('cancel_call_tool')?.querySelector('pre')?.textContent).toContain('tool interrupted: turn cancelled');
+  expect(paneByTitle('fail_call_tool')?.querySelector('.pane-status.failed')?.textContent).toBe('Failed');
+  const running=paneByTitle('long_running_tool');
+  expect(running).toBeTruthy();
+  expect(running?.querySelector('.pane-status')).toBeNull();
+  expect(running?.querySelector('pre')?.textContent).toBe('Running…');
+ });
+ it('settles unfinished panes as failed on agent.completed and keeps delayed events from changing them',async()=>{
+  const alpha=session('alpha');api.Sessions.mockResolvedValue([alpha]);render(App);await screen.findByText('alpha');
+  let seq=1;const emitEvent=(Type:string,extra:any={})=>emit('desktop:event',{SessionID:'alpha',Sequence:seq++,Event:{Type,...extra}});
+  const call={Call:{id:'orphan',name:'orphan_tool'},ToolName:'orphan_tool'};
+  emitEvent('tool.started',call);
+  emitEvent('agent.completed');
+  await tick();
+  expect(paneByTitle('orphan_tool')?.querySelector('.pane-status.failed')?.textContent).toBe('Failed');
+  emitEvent('tool.started',call);
+  emitEvent('tool.completed',{...call,Output:'late success'});
+  await tick();
+  expect(paneByTitle('orphan_tool')?.querySelector('.pane-status.failed')?.textContent).toBe('Failed');
+  expect(paneByTitle('orphan_tool')?.querySelector('pre')?.textContent).toBe('Failed');
+ });
+ it('finalizes out-of-order terminal events and does not recreate cleared panes',async()=>{
+  const alpha=session('alpha');api.Sessions.mockResolvedValue([alpha]);render(App);await screen.findByText('alpha');
+  let seq=1;const emitEvent=(Type:string,extra:any={})=>emit('desktop:event',{SessionID:'alpha',Sequence:seq++,Event:{Type,...extra}});
+  const early={Call:{id:'early',name:'early_tool'},ToolName:'early_tool'};
+  emitEvent('tool.completed',{...early,Output:'early output'});
+  await tick();
+  expect(paneByTitle('early_tool')?.querySelector('.pane-status.complete')?.textContent).toBe('Completed');
+  expect(paneByTitle('early_tool')?.querySelector('pre')?.textContent).toContain('early output');
+  emitEvent('tool.started',early);
+  await tick();
+  expect(paneByTitle('early_tool')?.querySelector('.pane-status.complete')?.textContent).toBe('Completed');
+  expect(paneByTitle('early_tool')?.querySelector('pre')?.textContent).not.toBe('Running…');
+  const cleared={Call:{id:'gone',name:'gone_tool'},ToolName:'gone_tool'};
+  emitEvent('tool.started',cleared);
+  emitEvent('tool.completed',{...cleared,Output:'done'});
+  await tick();
+  emit('desktop:command',{command:'clear'});
+  await tick();
+  expect(paneByTitle('gone_tool')).toBeUndefined();
+  emitEvent('tool.started',cleared);
+  emitEvent('tool.completed',{...cleared,Output:'late'});
+  await tick();
+  expect(paneByTitle('gone_tool')).toBeUndefined();
+ });
+ it('restores unresolved calls after turn end as failed while keeping active-turn work running',async()=>{
+  const alpha=session('alpha');api.Sessions.mockResolvedValue([alpha]);
+  api.OpenSession.mockResolvedValue({...state(alpha),snapshot:{Messages:[],ActiveTurnID:'active-turn',Todo:{}},history:[
+   {Type:'tool_calls',TurnID:'old-turn',Calls:[{ID:'old',Name:'old_tool'}]},
+   {Type:'user_message',TurnID:'active-turn',Content:'next'},
+   {Type:'tool_calls',TurnID:'active-turn',Calls:[{ID:'live',Name:'live_tool'}]},
+   {Type:'tool_calls',TurnID:'finished-turn',Calls:[{ID:'pending',Name:'pending_tool'}]},
+   {Type:'turn_completed',TurnID:'finished-turn'}
+  ]});
+  render(App);
+  await waitFor(()=>expect(paneByTitle('old_tool')).toBeTruthy());
+  expect(paneByTitle('old_tool')?.querySelector('.pane-status.failed')?.textContent).toBe('Failed');
+  expect(paneByTitle('old_tool')?.querySelector('pre')?.textContent).toContain('previous turn ended');
+  expect(paneByTitle('pending_tool')?.querySelector('.pane-status.failed')?.textContent).toBe('Failed');
+  expect(paneByTitle('pending_tool')?.querySelector('pre')?.textContent).toContain('turn completed without result');
+  const running=paneByTitle('live_tool');
+  expect(running?.querySelector('.pane-status')).toBeNull();
+  expect(running?.querySelector('pre')?.textContent).toBe('Running…');
+ });
+ it('settles only the affected subagent panes on nested subagent terminal events',async()=>{
+  const alpha=session('alpha');api.Sessions.mockResolvedValue([alpha]);render(App);await screen.findByText('alpha');
+  let seq=1;
+  const sub=(agent:string,Type:string,extra:any={})=>emit('desktop:event',{SessionID:'alpha',Sequence:seq++,Event:{Type:'subagent.event',Data:JSON.stringify({agent_id:agent,event:{Type,...extra}})}});
+  sub('one','tool.started',{Call:{id:'call-1',name:'work_one'},ToolName:'work_one'});
+  sub('two','tool.started',{Call:{id:'call-2',name:'work_two'},ToolName:'work_two'});
+  await tick();
+  expect(paneByTitle('work_one')).toBeTruthy();
+  expect(paneByTitle('work_two')).toBeTruthy();
+  sub('one','agent.cancelled');
+  await tick();
+  expect(paneByTitle('work_one')?.querySelector('.pane-status.cancelled')?.textContent).toBe('Cancelled');
+  expect(paneByTitle('work_two')?.querySelector('.pane-status')).toBeNull();
+  sub('two','agent.completed');
+  await tick();
+  expect(paneByTitle('work_two')?.querySelector('.pane-status.failed')?.textContent).toBe('Failed');
+ });
+});
+
 describe('goal mode integration',()=>{
  const goal=(over:any={})=>({id:'goal-1',objective:'Ship the feature',effective_objective:'Ship the feature with tests',amendments:[],status:'active',judge_model:'judge-a',rounds:0,max_rounds:4,started_at:new Date(0).toISOString(),updated_at:new Date(0).toISOString(),completed_at:null,elapsed_seconds:75,last_report:'',feedback:'',judging:[],judging_cost_usd:0,judging_cost_known:false,judging_tokens:0,judging_calls:0,notice:'',...over});
  const withGoal=(g:any,messages:any[]=[],history:any[]=[])=>({...state(session('alpha'),messages),snapshot:{Messages:messages,Goal:g},history});

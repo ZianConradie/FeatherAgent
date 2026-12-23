@@ -419,6 +419,7 @@ func (m *Model) attachClientSession() error {
 		return err
 	}
 	m.applyExecutionSnapshot(sub.Snapshot)
+	m.finalizePanesForSnapshot(sub.Snapshot)
 	if sub.Snapshot.Todo != nil {
 		m.renderTodo(*sub.Snapshot.Todo)
 	}
@@ -465,49 +466,97 @@ func (m *Model) restoreToolPanesFromHistory(messages []client.Message) {
 	if m.panes == nil {
 		return
 	}
-	// Build a map of tool calls from authoritative execution records via the
-	// client history API. Only tool calls that have explicit completion records
-	// are treated as completed; all others remain as the gateway reports them
-	// via the execution snapshot.
-	toolResults := make(map[string]struct {
-		Output   string
-		ExitCode *int
-		Failed   bool
-		At       time.Time
-	})
+	type outcome struct {
+		Output string
+		Err    string
+		Failed bool
+		Status PaneStatus
+		At     time.Time
+	}
+	toolResults := make(map[string]outcome)
 
-	// Query the execution API for tool result records. This uses the bounded
-	// history pagination and does not load the entire session history.
+	// Replay authoritative lifecycle records chronologically so completed,
+	// failed and cancelled calls all settle, including calls that were never
+	// started or whose terminal event was interrupted.
 	if m.executionAPI != nil && m.executionSession != "" {
 		history, err := m.executionAPI.History(context.Background(), m.executionSession)
 		if err == nil {
-			for _, rec := range history {
-				// Check the record itself for tool result information
-				if rec.ToolCallID != "" && (rec.Type == "tool_result" || rec.Type == "tool_completed" || rec.Type == "tool_failed") {
-					key := rec.ToolCallID
-					tr := toolResults[key]
-					tr.Output = rec.Output
-					tr.At = rec.At
-					if rec.Error != "" {
-						tr.Failed = true
+			pending := map[string]bool{}
+			settlePending := func(status PaneStatus, reason string, at time.Time) {
+				for key := range pending {
+					if _, ok := toolResults[key]; !ok {
+						failed := status == PaneFailed
+						toolResults[key] = outcome{Failed: failed, Err: reason, Status: status, At: at}
 					}
-					toolResults[key] = tr
+					delete(pending, key)
 				}
-				// Check nested ToolResults for structured tool result data
-				for _, tr := range rec.ToolResults {
-					if tr.ToolCallID != "" {
-						key := tr.ToolCallID
-						existing := toolResults[key]
-						// Prefer ToolResult data over record data
-						if tr.Output != "" {
-							existing.Output = tr.Output
-						}
-						if tr.Error != "" {
-							existing.Failed = true
-						}
-						existing.At = tr.At
-						toolResults[key] = existing
+			}
+			applyResult := func(key, output, errText string, at time.Time, failed bool) {
+				if key == "" {
+					return
+				}
+				tr := toolResults[key]
+				// The first terminal outcome recorded chronologically wins.
+				// Late completion or failure records must not rewrite a pane
+				// already marked cancelled, failed or completed.
+				if tr.Status == PaneCancelled || tr.Status == PaneFailed || tr.Status == PaneCompleted {
+					delete(pending, key)
+					return
+				}
+				if output != "" {
+					tr.Output = output
+				}
+				if errText != "" {
+					tr.Failed = true
+					tr.Err = errText
+					tr.Status = PaneFailed
+				} else if failed {
+					tr.Failed = true
+					if tr.Err == "" {
+						tr.Err = "tool failed"
 					}
+					tr.Status = PaneFailed
+				} else if tr.Status != PaneFailed {
+					tr.Status = PaneCompleted
+				}
+				if !at.IsZero() {
+					tr.At = at
+				}
+				toolResults[key] = tr
+				delete(pending, key)
+			}
+			for _, rec := range history {
+				switch rec.Type {
+				case "tool_calls", "tool_started":
+					for _, c := range rec.Calls {
+						if c.ID != "" {
+							pending[c.ID] = true
+						}
+					}
+					if rec.ToolCallID != "" {
+						pending[rec.ToolCallID] = true
+					}
+				case "user_message":
+					// Calls left unresolved by an earlier turn cannot still be
+					// running once the next user turn starts.
+					settlePending(PaneFailed, "tool interrupted: previous turn ended", rec.At)
+				case "turn_cancelled":
+					settlePending(PaneCancelled, "tool interrupted: turn cancelled", rec.At)
+				case "turn_failed":
+					settlePending(PaneFailed, "tool interrupted: turn failed", rec.At)
+				case "turn_completed":
+					settlePending(PaneFailed, "tool interrupted: turn completed without tool result", rec.At)
+				}
+				key := rec.ToolCallID
+				if key == "" && len(rec.Calls) > 0 {
+					key = rec.Calls[0].ID
+				}
+				if key != "" && (rec.Type == "tool_result" || rec.Type == "tool_completed" || rec.Type == "tool_failed") {
+					applyResult(key, rec.Output, rec.Error, rec.At, rec.Type == "tool_failed")
+				}
+				// Nested ToolResults may be attached to the owning call record.
+				for _, tr := range rec.ToolResults {
+					applyResult(tr.ToolCallID, tr.Output, tr.Error, tr.At, false)
 				}
 			}
 		}
@@ -518,51 +567,73 @@ func (m *Model) restoreToolPanesFromHistory(messages []client.Message) {
 	// (e.g., during tests with synthetic snapshots).
 	if len(toolResults) == 0 {
 		for _, msg := range messages {
-			if msg.Role == "tool" && msg.ToolCallID != "" {
-				key := msg.ToolCallID
-				tr := toolResults[key]
-				tr.Output = msg.Content
-				tr.At = time.Now() // No authoritative timestamp available from messages
-				toolResults[key] = tr
+			if msg.Role != "tool" || msg.ToolCallID == "" {
+				continue
 			}
+			tr := outcome{Output: msg.Content, Status: PaneCompleted, At: time.Now()}
+			if strings.HasPrefix(msg.Content, "not executed:") || strings.Contains(msg.Content, "previous turn interrupted") || strings.Contains(msg.Content, "tool interrupted") {
+				tr.Status, tr.Failed = PaneFailed, true
+				if strings.TrimSpace(tr.Output) == "" {
+					tr.Output = "tool interrupted"
+				}
+			}
+			toolResults[msg.ToolCallID] = tr
 		}
 	}
 
-	// Now update panes based on what the gateway execution state tells us.
-	// Tools that are still running according to the gateway should stay running.
-	// Tools with results are completed/failed.
+	now := m.panes.now()
 	for callID, result := range toolResults {
-		layoutID := layout.ID(callID)
-		pane := m.panes.Panes[layoutID]
-		if pane == nil {
-			// Check queued panes
-			for i := range m.panes.Queue {
-				if m.panes.Queue[i].Pane.ID == layoutID {
-					pane = &m.panes.Queue[i].Pane
-					break
-				}
-			}
-		}
-		if pane == nil {
+		pane := m.panes.pane(layout.ID(callID))
+		if pane == nil || pane.Status != PaneRunning {
+			// Only advance panes that are still running; terminal panes keep
+			// their state and retention start time.
 			continue
 		}
-		// Only update if the pane is still marked as running - don't regress
-		// a pane that's already in a terminal state
-		if pane.Status == PaneRunning {
-			pane.UpdatedAt = result.At
-			pane.VisibleAt = result.At
-			if result.Output != "" {
-				pane.Content = result.Output
-			}
-			if result.ExitCode != nil {
-				pane.ExitCode = result.ExitCode
-			}
-			if result.Failed {
-				pane.Status = PaneFailed
-			} else {
-				pane.Status = PaneCompleted
+		at := result.At
+		if at.IsZero() {
+			at = now
+		}
+		if result.Status == PaneCancelled {
+			m.panes.finalizePane(pane, PaneCancelled, "tool interrupted: turn cancelled", at)
+			continue
+		}
+		if result.Status == 0 {
+			result.Status = PaneCompleted
+		}
+		if result.Output != "" {
+			pane.Content = result.Output
+			if pane.Kind == "websearch" {
+				pane.URLs = paneURLs(result.Output)
 			}
 		}
+		if result.Failed {
+			detail := pane.Content
+			if result.Err != "" && !strings.Contains(detail, result.Err) {
+				detail = failedToolContent(detail, errors.New(result.Err))
+			}
+			if detail != "" {
+				pane.Content = detail
+			}
+		}
+		pane.Status = result.Status
+		pane.UpdatedAt = at
+		pane.VisibleAt = at
+	}
+	m.panes.drainQueue()
+}
+
+// finalizePanesForSnapshot settles ordinary tool panes that can no longer be
+// running because the gateway reports an idle session. Active turns keep their
+// genuinely running panes untouched.
+func (m *Model) finalizePanesForSnapshot(snapshot client.Snapshot) {
+	if snapshot.ExecutionState == gateway.ExecutionRunning || snapshot.ExecutionState == gateway.ExecutionCancelling {
+		return
+	}
+	for _, p := range append([]*Pane(nil), m.panes.Sorted()...) {
+		m.panes.finalizePane(p, PaneFailed, "tool interrupted: previous turn ended", m.panes.now())
+	}
+	for i := range m.panes.Queue {
+		m.panes.finalizePane(&m.panes.Queue[i].Pane, PaneFailed, "tool interrupted: previous turn ended", m.panes.now())
 	}
 }
 
@@ -724,8 +795,10 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 		reason := "turn cancelled"
 		if ev.Type == agent.EventFailed {
 			reason = "tool interrupted: turn failed"
+			m.panes.FailRunning(reason)
+		} else {
+			m.panes.CancelRunning("tool interrupted: turn cancelled")
 		}
-		m.panes.FailRunning(reason)
 		m.turnActive, m.clientTurnStarted, m.clientTurnID = false, false, ""
 		if ev.Type == agent.EventFailed {
 			m.agentState = "FAILED"
@@ -739,6 +812,7 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 	} else if ev.Type == agent.EventCompleted {
 		m.turnActive, m.clientTurnStarted, m.clientTurnID = false, false, ""
 		m.agentState, m.status = "COMPLETED", "ready"
+		m.panes.FailRunning("tool interrupted: turn completed without tool result")
 	}
 	if ev.Type == agent.EventConfigChanged && m.executionAPI != nil {
 		m.refreshClientConfiguration()
@@ -936,6 +1010,7 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 	if m.executionAPI != nil && restoreHistory {
 		m.restoreToolPanesFromHistory(snapshot.Messages)
 	}
+	m.finalizePanesForSnapshot(snapshot)
 
 	m.clientQueue = append([]gateway.QueuedMessage(nil), snapshot.Queue.Messages...)
 	m.rememberQueueMessages(m.clientQueue)
@@ -1075,15 +1150,18 @@ func (m *Model) finishClientTurn(result agent.Result) {
 		if errors.Is(result.Err, context.Canceled) || errors.Is(result.Err, context.DeadlineExceeded) {
 			m.status = "turn cancelled"
 			m.agentState = "CANCELLED"
+			m.panes.CancelRunning("tool interrupted: turn cancelled")
 		} else {
 			m.status = result.Err.Error()
 			m.agentState = "FAILED"
+			m.panes.FailRunning("tool interrupted: turn failed")
 		}
 	} else {
 		m.status = "ready"
 		if m.agentState != "CANCELLED" {
 			m.agentState = "COMPLETED"
 		}
+		m.panes.FailRunning("tool interrupted: turn completed without tool result")
 	}
 }
 func (m *Model) clientStreamEnded() {
@@ -1585,12 +1663,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// The terminal event can be dropped while the turn is being torn
 			// down. The result is the last word, so finalize any tool pane that
 			// never received its own completion event.
-			m.panes.FailRunning("tool interrupted: turn cancelled")
+			m.panes.CancelRunning("tool interrupted: turn cancelled")
+		} else if msg.result.Err != nil {
+			m.panes.FailRunning("tool interrupted: turn failed")
+		} else {
+			m.panes.FailRunning("tool interrupted: turn completed without tool result")
 		}
 		if msg.result.Err != nil {
-			m.status = msg.result.Err.Error()
-			if m.agentState != "CANCELLED" {
-				m.agentState = "FAILED"
+			if errors.Is(msg.result.Err, context.Canceled) || errors.Is(msg.result.Err, context.DeadlineExceeded) {
+				if m.agentState != "CANCELLED" {
+					m.agentState = "CANCELLED"
+				}
+				m.status = "turn cancelled"
+			} else {
+				m.status = msg.result.Err.Error()
+				if m.agentState != "CANCELLED" {
+					m.agentState = "FAILED"
+				}
 			}
 		} else {
 			m.status = "ready"
@@ -2678,6 +2767,15 @@ func (m *Model) restoreClientHistoryRecordsMode(p *Pane, records []client.Histor
 					m.applyRestoredToolResult(call, r.Output, r.Error)
 				}
 			}
+		case "turn_cancelled":
+			m.panes.CancelRunning("tool interrupted: turn cancelled")
+		case "turn_failed":
+			m.panes.FailRunning("tool interrupted: turn failed")
+		case "turn_completed":
+			m.panes.FailRunning("tool interrupted: turn completed without tool result")
+		case "user_message":
+			// Any call left running before a new user turn was interrupted.
+			m.panes.FailRunning("tool interrupted: previous turn ended")
 		}
 	}
 	p.renderCache = nil
@@ -2954,6 +3052,43 @@ func (m *Model) chatMaxScroll() int {
 	return max(0, lines-height)
 }
 
+// ensureTerminalEventPane resolves the pane for a tool terminal event. A
+// terminal event may arrive before the matching start event (out-of-order
+// delivery): in that case the pane is materialized so it can be finalized
+// immediately. A pane that was deliberately removed is never recreated.
+func (m *Model) ensureTerminalEventPane(call *agent.ToolCall, toolName string) layout.ID {
+	if call == nil || call.ID == "" || m.panes == nil {
+		return ""
+	}
+	if id := m.callPanes[call.ID]; id != "" {
+		if m.panes.pane(id) != nil {
+			return id
+		}
+		return ""
+	}
+	if id := layout.ID(call.ID); m.panes.pane(id) != nil {
+		m.callPanes[call.ID] = id
+		return id
+	}
+	if toolName == "" {
+		toolName = call.Name
+	}
+	if !paneCreatesNormalPane(toolName, call.Arguments) {
+		return ""
+	}
+	pane := paneForTool(layout.ID(call.ID), toolName, call.Arguments, time.Now())
+	visibleID, queued := m.panes.Add(pane)
+	if queued {
+		m.callPanes[call.ID] = layout.ID(call.ID)
+		return layout.ID(call.ID)
+	}
+	if visibleID != "" {
+		m.callPanes[call.ID] = visibleID
+		return visibleID
+	}
+	return ""
+}
+
 func (m *Model) handleEvent(event agent.Event) {
 	switch event.Type {
 	case agent.EventStarted:
@@ -3016,7 +3151,12 @@ func (m *Model) handleEvent(event agent.Event) {
 		m.finishReasoning()
 		m.chatAssistantClosed = true
 		m.agentState = "WORKING"
-		if event.Call == nil || !paneCreatesNormalPane(event.ToolName, event.Call.Arguments) {
+		if event.Call == nil || event.Call.ID == "" || !paneCreatesNormalPane(event.ToolName, event.Call.Arguments) {
+			return
+		}
+		if m.callPanes[event.Call.ID] != "" {
+			// Duplicate start, already completed out of order, or a stale
+			// start for a removed pane: never reset or recreate the pane.
 			return
 		}
 		id := layout.ID(event.Call.ID)
@@ -3054,7 +3194,7 @@ func (m *Model) handleEvent(event agent.Event) {
 				}
 			}
 		}
-		if pane == nil {
+		if pane == nil || pane.Status != PaneRunning {
 			return
 		}
 		var artifact struct {
@@ -3078,12 +3218,16 @@ func (m *Model) handleEvent(event agent.Event) {
 		}
 	case agent.EventProcessExitOutput:
 		if event.Call != nil {
-			if pane := m.panes.Panes[m.callPanes[event.Call.ID]]; pane != nil && event.Output != "" {
+			if pane := m.panes.pane(m.callPanes[event.Call.ID]); pane != nil && pane.Status == PaneRunning && event.Output != "" {
 				pane.Content = event.Output
 			}
 		}
 	case agent.EventProcessComplete, agent.EventProcessFailed:
 		if event.Call != nil {
+			id := m.ensureTerminalEventPane(event.Call, event.ToolName)
+			if id == "" {
+				return
+			}
 			var metadata struct {
 				ExitCode int `json:"exit_code"`
 			}
@@ -3092,15 +3236,19 @@ func (m *Model) handleEvent(event agent.Event) {
 			if event.Type == agent.EventProcessFailed {
 				detail = failedToolContent(detail, fmt.Errorf("command failed with exit code %d", metadata.ExitCode))
 			}
-			m.panes.Complete(m.callPanes[event.Call.ID], detail, event.Type == agent.EventProcessFailed, &metadata.ExitCode)
+			m.panes.Complete(id, detail, event.Type == agent.EventProcessFailed, &metadata.ExitCode)
 		}
 	case agent.EventToolCompleted, agent.EventToolFailed:
 		if event.Call != nil {
+			id := m.ensureTerminalEventPane(event.Call, event.ToolName)
+			if id == "" {
+				return
+			}
 			detail := event.Output
 			if event.Type == agent.EventToolFailed {
 				detail = failedToolContent(detail, event.Err)
 			}
-			m.panes.Complete(m.callPanes[event.Call.ID], detail, event.Type == agent.EventToolFailed, nil)
+			m.panes.Complete(id, detail, event.Type == agent.EventToolFailed, nil)
 		}
 	case agent.EventCompleted:
 		m.chatAssistantClosed = true
@@ -3113,6 +3261,7 @@ func (m *Model) handleEvent(event agent.Event) {
 		m.finishReasoning()
 		m.agentState = "COMPLETED"
 		m.status = "turn complete"
+		m.panes.FailRunning("tool interrupted: turn completed without tool result")
 		m.clearClarification()
 	case agent.EventCancelled:
 		m.chatAssistantClosed = true
@@ -3124,7 +3273,7 @@ func (m *Model) handleEvent(event agent.Event) {
 		m.finishReasoning()
 		m.agentState = "CANCELLED"
 		m.status = "turn cancelled"
-		m.panes.FailRunning("tool interrupted: turn cancelled")
+		m.panes.CancelRunning("tool interrupted: turn cancelled")
 		m.clearClarification()
 	case agent.EventFailed:
 		m.chatAssistantClosed = true

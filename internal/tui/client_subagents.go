@@ -55,7 +55,9 @@ func (m *Model) renderClientSubagents(items []client.Subagent) {
 		status := PaneRunning
 		if strings.Contains(string(x.Status), "completed") {
 			status = PaneCompleted
-		} else if strings.Contains(string(x.Status), "failed") || strings.Contains(string(x.Status), "cancelled") {
+		} else if strings.Contains(string(x.Status), "cancelled") {
+			status = PaneCancelled
+		} else if strings.Contains(string(x.Status), "failed") {
 			status = PaneFailed
 		}
 		m.panes.Add(Pane{ID: pid, Tool: "subagent", Kind: "subagent", Title: x.Profile + " · " + x.ID, Content: body.String(), Status: status})
@@ -77,16 +79,9 @@ func (m *Model) handleClientSubagentEvent(ev client.Event) {
 	if ev.Event.Type != agent.EventSubagent {
 		return
 	}
-	var x client.Subagent
 	if items, err := m.executionAPI.ListSubagents(context.Background(), m.executionSession); err == nil {
-		for _, it := range items {
-			if "subagent-"+it.ID == ev.TurnID {
-				x = it
-				break
-			}
-		}
-	}
-	if x.ID != "" {
-		m.renderClientSubagents([]client.Subagent{x})
+		// Reconcile against the full authoritative subagent list; rendering only
+		// the event's subagent would remove every unrelated subagent pane.
+		m.renderClientSubagents(items)
 	}
 }

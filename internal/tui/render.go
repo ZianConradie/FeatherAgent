@@ -245,6 +245,8 @@ func statusDot(status PaneStatus) string {
 	switch status {
 	case PaneFailed:
 		return failedStyle.Render("●")
+	case PaneCancelled:
+		return statusCancelledStyle.Render("●")
 	case PaneCompleted:
 		return completedStyle.Render("●")
 	default:
@@ -256,6 +258,8 @@ func statusIndicator(status PaneStatus) string {
 	switch status {
 	case PaneFailed:
 		return failedStyle.Render("● FAILED")
+	case PaneCancelled:
+		return statusCancelledStyle.Render("● CANCELLED")
 	case PaneCompleted:
 		return completedStyle.Render("● COMPLETED")
 	default:

@@ -495,8 +495,8 @@ func TestSyncSubagentsAttachesMissedSpawnAndFinalizesDroppedCompletion(t *testin
 		t.Fatal("worker did not stop")
 	}
 	model.syncSubagents()
-	if pane := model.panes.Panes[model.nestedPane[worker.ID]]; pane == nil || pane.Status != PaneCompleted {
-		t.Fatalf("dropped completion did not finalize the pane: %+v", pane)
+	if pane := model.panes.Panes[model.nestedPane[worker.ID]]; pane == nil || pane.Status != PaneCancelled {
+		t.Fatalf("dropped cancellation did not finalize the pane: %+v", pane)
 	}
 	if child := model.nested[worker.ID]; child == nil || child.status != "subagent cancelled" {
 		t.Fatalf("nested client status = %+v", child)

@@ -114,6 +114,11 @@ html, body, #app {
 
 .tool-status.running { color: var(--accent); }
 .tool-status.failed { color: var(--red); }
+.tool-status.cancelled { color: var(--amber); }
+.pane-status { margin-right: 4px; font: 8px var(--mono); text-transform: uppercase; color: var(--muted); }
+.pane-status.complete { color: var(--green); }
+.pane-status.failed { color: var(--red); }
+.pane-status.cancelled { color: var(--amber); }
 .tool-label { color: var(--text); }
 .tool-summary { font-size: 11px; }
 

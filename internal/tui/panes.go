@@ -22,6 +22,7 @@ const (
 	PaneRunning PaneStatus = iota + 1
 	PaneCompleted
 	PaneFailed
+	PaneCancelled
 )
 
 type ChatMessage struct {
@@ -81,10 +82,14 @@ type PaneManager struct {
 	Width             int
 	Height            int
 	Now               func() time.Time
+	// seen remembers pane identities that have already been created so delayed
+	// or duplicate lifecycle events cannot recreate a pane after it was removed
+	// or expired. Subagent panes are exempt because snapshots can re-list them.
+	seen map[layout.ID]bool
 }
 
 func NewPaneManager(width, height int) *PaneManager {
-	return &PaneManager{Tree: layout.New(ChatPaneID), Panes: map[layout.ID]*Pane{ChatPaneID: {ID: ChatPaneID, Tool: "chat", Title: "Chat", Kind: "chat"}}, Max: DefaultMaxPanes, Timeout: DefaultTimeout, Width: width, Height: height, Now: time.Now}
+	return &PaneManager{Tree: layout.New(ChatPaneID), Panes: map[layout.ID]*Pane{ChatPaneID: {ID: ChatPaneID, Tool: "chat", Title: "Chat", Kind: "chat"}}, Max: DefaultMaxPanes, Timeout: DefaultTimeout, Width: width, Height: height, Now: time.Now, seen: map[layout.ID]bool{}}
 }
 
 func (m *PaneManager) SetMax(limit int) {
@@ -103,6 +108,18 @@ func (m *PaneManager) now() time.Time {
 	return time.Now()
 }
 
+func (m *PaneManager) pane(id layout.ID) *Pane {
+	if p := m.Panes[id]; p != nil {
+		return p
+	}
+	for i := range m.Queue {
+		if m.Queue[i].Pane.ID == id {
+			return &m.Queue[i].Pane
+		}
+	}
+	return nil
+}
+
 func (m *PaneManager) Add(p Pane) (layout.ID, bool) {
 	if !isPaneTool(p.Tool) {
 		return "", false
@@ -116,6 +133,44 @@ func (m *PaneManager) Add(p Pane) (layout.ID, bool) {
 	if p.Status == 0 {
 		p.Status = PaneRunning
 	}
+	if existing := m.pane(p.ID); existing != nil {
+		// Duplicate lifecycle events must not reset a pane or regress a
+		// terminal state back to Running. Subagent refreshes use Add to
+		// update their visible detail, so accept forward transitions and
+		// metadata updates only.
+		if existing.Status != PaneRunning {
+			if p.Status == PaneRunning || p.Status != existing.Status {
+				return existing.ID, false
+			}
+			// Completed ordinary tool panes are immutable so duplicate or late
+			// lifecycle events cannot rewrite their output or retention clock.
+			if existing.Kind != "subagent" {
+				return existing.ID, false
+			}
+		}
+		if p.Title != "" {
+			existing.Title = p.Title
+		}
+		if p.Target != "" {
+			existing.Target = p.Target
+		}
+		if p.Content != "" {
+			existing.Content = p.Content
+		}
+		if existing.Status == PaneRunning && p.Status != PaneRunning {
+			existing.Status = p.Status
+			existing.VisibleAt = m.now()
+			existing.UpdatedAt = m.now()
+		}
+		return existing.ID, false
+	}
+	if m.seen == nil {
+		m.seen = map[layout.ID]bool{}
+	}
+	if m.seen[p.ID] && p.Kind != "subagent" {
+		return "", false
+	}
+	m.seen[p.ID] = true
 	if p.Scroll == 0 {
 		p.Scroll = -1
 	}
@@ -172,26 +227,43 @@ func (m *PaneManager) AddPersistent(p Pane) layout.ID {
 	return p.ID
 }
 
-// Remove deletes an app-managed or ordinary pane.
+// Remove deletes an app-managed or ordinary pane, including queued work, so
+// delayed events or capacity changes cannot revive it.
 func (m *PaneManager) Remove(id layout.ID) {
 	if id == ChatPaneID {
 		return
 	}
 	m.remove(id)
+	kept := m.Queue[:0]
+	for _, request := range m.Queue {
+		if request.Pane.ID != id {
+			kept = append(kept, request)
+		}
+	}
+	m.Queue = kept
+	persistent := m.PendingPersistent[:0]
+	for _, pane := range m.PendingPersistent {
+		if pane.ID != id {
+			persistent = append(persistent, pane)
+		}
+	}
+	m.PendingPersistent = persistent
 	m.drainQueue()
 }
 
 func (m *PaneManager) Complete(id layout.ID, content string, failed bool, exitCode *int) {
-	p := m.Panes[id]
-	if p == nil {
-		for i := range m.Queue {
-			if m.Queue[i].Pane.ID == id {
-				p = &m.Queue[i].Pane
-				break
-			}
-		}
+	status := PaneCompleted
+	if failed {
+		status = PaneFailed
 	}
-	if p == nil {
+	m.Finish(id, content, status, exitCode)
+}
+
+// Finish moves a running pane to an explicit terminal status. A pane that
+// already reached a terminal state ignores duplicate or late lifecycle events.
+func (m *PaneManager) Finish(id layout.ID, content string, status PaneStatus, exitCode *int) {
+	p := m.pane(id)
+	if p == nil || p.Status != PaneRunning || status == PaneRunning || status == 0 {
 		return
 	}
 	if content != "" {
@@ -203,26 +275,37 @@ func (m *PaneManager) Complete(id layout.ID, content string, failed bool, exitCo
 	p.ExitCode = exitCode
 	p.UpdatedAt = m.now()
 	p.VisibleAt = m.now()
-	p.Status = PaneCompleted
-	if failed {
-		p.Status = PaneFailed
-	}
+	p.Status = status
 	m.drainQueue()
 }
 
 func (m *PaneManager) Append(id layout.ID, content string) {
-	if p := m.Panes[id]; p != nil {
-		p.Content += content
-		p.UpdatedAt = m.now()
+	p := m.pane(id)
+	if p == nil || p.Status != PaneRunning {
 		return
 	}
-	for i := range m.Queue {
-		if m.Queue[i].Pane.ID == id {
-			m.Queue[i].Pane.Content += content
-			m.Queue[i].Pane.UpdatedAt = m.now()
-			return
+	p.Content += content
+	p.UpdatedAt = m.now()
+}
+
+// finalizePane moves one runnable pane into a caller-selected terminal state.
+// Terminal panes are never touched again, so late or duplicate lifecycle events
+// cannot overwrite them.
+func (m *PaneManager) finalizePane(p *Pane, status PaneStatus, reason string, now time.Time) bool {
+	if p == nil || p.Status != PaneRunning || p.Persistent || p.Kind == "subagent" {
+		return false
+	}
+	p.Status = status
+	p.UpdatedAt = now
+	p.VisibleAt = now
+	if strings.TrimSpace(reason) != "" {
+		if strings.TrimSpace(p.Content) == "" {
+			p.Content = reason
+		} else {
+			p.Content = strings.TrimRight(p.Content, "\n") + "\n\n" + reason
 		}
 	}
+	return true
 }
 
 // FailRunning finalizes ordinary tool panes whose owning turn was cancelled
@@ -230,35 +313,26 @@ func (m *PaneManager) Append(id layout.ID, content string) {
 // subagent clients keep their own lifecycle; background processes are managed
 // by the process tool and never represented by these panes.
 func (m *PaneManager) FailRunning(reason string) []layout.ID {
+	return m.finalizeRunning(PaneFailed, reason)
+}
+
+// CancelRunning finalizes ordinary tool panes whose owning operation was
+// cancelled. Persistent panes and subagent clients keep their own lifecycle.
+func (m *PaneManager) CancelRunning(reason string) []layout.ID {
+	return m.finalizeRunning(PaneCancelled, reason)
+}
+
+func (m *PaneManager) finalizeRunning(status PaneStatus, reason string) []layout.ID {
 	var changed []layout.ID
 	now := m.now()
 	for id, pane := range m.Panes {
-		if id == ChatPaneID || pane == nil || pane.Persistent || pane.Kind == "subagent" || pane.Status != PaneRunning {
+		if id == ChatPaneID || !m.finalizePane(pane, status, reason, now) {
 			continue
-		}
-		pane.Status = PaneFailed
-		pane.UpdatedAt = now
-		pane.VisibleAt = now
-		if strings.TrimSpace(pane.Content) == "" {
-			pane.Content = reason
-		} else {
-			pane.Content = strings.TrimRight(pane.Content, "\n") + "\n\n" + reason
 		}
 		changed = append(changed, id)
 	}
 	for i := range m.Queue {
-		pane := &m.Queue[i].Pane
-		if pane.Persistent || pane.Kind == "subagent" || pane.Status != PaneRunning {
-			continue
-		}
-		pane.Status = PaneFailed
-		pane.UpdatedAt = now
-		pane.VisibleAt = now
-		if strings.TrimSpace(pane.Content) == "" {
-			pane.Content = reason
-		} else {
-			pane.Content = strings.TrimRight(pane.Content, "\n") + "\n\n" + reason
-		}
+		m.finalizePane(&m.Queue[i].Pane, status, reason, now)
 	}
 	return changed
 }
@@ -351,14 +425,31 @@ func (m *PaneManager) shrinkCandidate() *Pane {
 
 func (m *PaneManager) Expire(now time.Time) []layout.ID {
 	var expired []layout.ID
+	seen := map[layout.ID]bool{}
 	for id, pane := range m.Panes {
 		if id == ChatPaneID || pane.Persistent || pane.Status == PaneRunning || pane.VisibleAt.IsZero() || now.Sub(pane.VisibleAt) < m.Timeout {
 			continue
 		}
 		expired = append(expired, id)
+		seen[id] = true
 	}
 	for _, id := range expired {
 		m.remove(id)
+	}
+	if len(m.Queue) > 0 {
+		kept := m.Queue[:0]
+		for _, request := range m.Queue {
+			p := request.Pane
+			if p.Persistent || p.Kind == "subagent" || p.Status == PaneRunning || p.VisibleAt.IsZero() || now.Sub(p.VisibleAt) < m.Timeout {
+				kept = append(kept, request)
+				continue
+			}
+			if !seen[p.ID] {
+				expired = append(expired, p.ID)
+				seen[p.ID] = true
+			}
+		}
+		m.Queue = kept
 	}
 	m.drainQueue()
 	return expired
@@ -432,7 +523,11 @@ func (m *PaneManager) drainQueue() {
 		}
 		request := m.Queue[0]
 		m.Queue = m.Queue[1:]
-		request.Pane.VisibleAt = m.now()
+		// Completed queued work keeps the retention timestamp from completion;
+		// a running pane visible timer starts when it is admitted.
+		if request.Pane.Status == PaneRunning || request.Pane.VisibleAt.IsZero() {
+			request.Pane.VisibleAt = m.now()
+		}
 		if err := m.Tree.AddWithPriority(request.Pane.ID, ChatPaneID, m.Width, m.Height, panePriority(request.Pane)); err != nil {
 			continue
 		}
@@ -626,6 +721,8 @@ func (p Pane) StateText() string {
 			return fmt.Sprintf("failed · exit %d", *p.ExitCode)
 		}
 		return "failed"
+	case PaneCancelled:
+		return "cancelled"
 	default:
 		if p.ExitCode != nil && *p.ExitCode != 0 {
 			return fmt.Sprintf("completed · exit %d", *p.ExitCode)

@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {Workspace,leaves,layoutRects,splitLargest,splitBounds,layoutHandles,splitHandleBounds,RETENTION_MS} from './workspace';
-const pane=(id:string,status:'running'|'complete'='complete')=>({id,kind:'tool' as const,title:id,content:'',status});
+const pane=(id:string,status:'running'|'complete'|'failed'|'cancelled'='complete')=>({id,kind:'tool' as const,title:id,content:'',status});
 describe('workspace lifecycle',()=>{
  it('keeps personal terminals protected, counts them toward limit, and preserves them on clear',()=>{const w=new Workspace();w.max=3;w.add({...pane('shell','running'),kind:'personal-terminal',protected:true,pinned:true});w.add(pane('tool'));w.add(pane('later'));expect(w.panes).toHaveLength(3);expect(w.findPane('shell')).toBeTruthy();w.clearTools();expect(w.panes.map(p=>p.id)).toContain('shell');expect(w.findPane('shell')?.kind).toBe('personal-terminal');});
  it('starts with fullscreen chat and no empty todo pane',()=>{
@@ -97,5 +97,91 @@ describe('workspace lifecycle',()=>{
  it('clears completed ordinary queued panes on a new prompt without clearing protected or subagent work',()=>{const w=new Workspace();w.max=4;w.setTodo('tasks',true);w.add(pane('run','running'));w.add({...pane('worker'),subagent:true,status:'running'});w.add(pane('olddone'));w.add(pane('oldqueued'));expect(w.queue.map(p=>p.id)).toEqual(['olddone','oldqueued']);w.clearTools();expect(w.queue).toHaveLength(0);w.finish('run');expect(w.panes.some(p=>p.id==='oldqueued')).toBe(false);expect(w.findPane('worker')).toBeTruthy();expect(w.findPane('run')).toBeTruthy()});
  it('queues a personal terminal instead of dropping it when every visible pane is running',()=>{const w=new Workspace();w.max=2;w.add({...pane('busy','running')});w.add({id:'shell',kind:'personal-terminal',title:'Terminal',content:'p',status:'running',protected:true,pinned:true});expect(w.queue.map(p=>p.id)).toContain('shell');w.finish('busy');expect(w.findPane('shell')?.kind).toBe('personal-terminal')});
  it('drains queued panes immediately when a completed pane is unpinned',()=>{const w=new Workspace();w.max=4;w.setTodo('tasks',true);w.add(pane('busy','running'));w.add({...pane('pinned'),pinned:true});w.add(pane('queued'));expect(w.queue.map(p=>p.id)).toEqual(['queued']);w.pin('pinned',false);expect(w.queue).toHaveLength(0);expect(w.findPane('queued')).toBeTruthy();expect(w.findPane('busy')?.status).toBe('running')});
+ it('keeps terminal states authoritative against late, duplicate and conflicting lifecycle events',()=>{
+  const at=Date.now();const w=new Workspace();w.add(pane('run','running'));w.finish('run',false,at);
+  expect(w.findPane('run')?.finishedAt).toBe(at);
+  expect(w.findPane('run')?.expiresAt).toBe(at+RETENTION_MS);
+  w.add({...pane('run','running'),content:'late running'});
+  w.add({...pane('run','complete'),content:'late complete'});
+  w.add({...pane('run','failed'),content:'conflicting failure'});
+  w.update('run',{content:'late output',status:'failed'});
+  w.finish('run',true,2000);
+  expect(w.findPane('run')?.status).toBe('complete');
+  expect(w.findPane('run')?.content).toBe('');
+  expect(w.findPane('run')?.finishedAt).toBe(at);
+  expect(w.findPane('run')?.expiresAt).toBe(at+RETENTION_MS);
+  expect(w.findPane('run')?.status).not.toBe('running');
+ });
+ it('records failed and cancelled finishes with retention only after completion',()=>{
+  const w=new Workspace();w.add(pane('failed','running'));w.add(pane('cancelled','running'));w.add(pane('long','running'));
+  expect(w.findPane('long')?.expiresAt).toBeUndefined();
+  w.finish('failed',true,1000);
+  w.cancel('cancelled',2000);
+  expect(w.findPane('failed')?.status).toBe('failed');
+  expect(w.findPane('cancelled')?.status).toBe('cancelled');
+  expect(w.findPane('failed')?.expiresAt).toBe(1000+RETENTION_MS);
+  expect(w.findPane('cancelled')?.expiresAt).toBe(2000+RETENTION_MS);
+  expect(w.findPane('long')?.status).toBe('running');
+  expect(w.findPane('long')?.expiresAt).toBeUndefined();
+  w.expire(2000+RETENTION_MS-1);
+  expect(w.findPane('failed')).toBeUndefined();
+  expect(w.findPane('cancelled')).toBeTruthy();
+  expect(w.findPane('long')).toBeTruthy();
+  w.expire(2000+RETENTION_MS);
+  expect(w.findPane('cancelled')).toBeUndefined();
+  expect(w.findPane('long')?.status).toBe('running');
+ });
+ it('settles running visible and queued work for turn terminal events while preserving protected and subagent panes',()=>{
+  const w=new Workspace();w.max=5;w.setTodo('tasks',true);
+  w.add(pane('visible','running'));w.add({...pane('worker','running'),subagent:true});w.add(pane('queued','running'));
+  w.settleRunning('cancelled',5000);
+  expect(w.findPane('visible')?.status).toBe('cancelled');
+  expect(w.findPane('queued')?.status).toBe('cancelled');
+  expect(w.findPane('queued')?.expiresAt).toBe(5000+RETENTION_MS);
+  expect(w.findPane('worker')?.status).toBe('running');
+  expect(w.findPane('todo')?.status).toBe('complete');
+ });
+ it('expires queued terminal panes without disturbing genuinely running queued work',()=>{
+  const w=new Workspace();w.max=2;w.setTodo('tasks',true);w.add(pane('done','running'));
+  w.finish('done',false,1000);
+  w.add({...pane('queued-finished'),expiresAt:2000});
+  w.add({...pane('queued-running','running')});
+  w.expire(3000);
+  expect(w.findPane('queued-finished')).toBeUndefined();
+  expect(w.findPane('queued-running')?.status).toBe('running');
+ });
+ it('tombstones removed, cleared and expired panes so delayed events cannot recreate them',()=>{
+  const w=new Workspace();w.max=4;
+  w.add(pane('removed','running'));w.remove('removed');
+  expect(w.isRetired('removed')).toBe(true);
+  w.add(pane('removed','running'));
+  expect(w.findPane('removed')).toBeUndefined();
+  w.add(pane('cleared','running'));w.finish('cleared',false,1000);w.clearTools();
+  expect(w.isRetired('cleared')).toBe(true);
+  w.add({...pane('cleared'),status:'complete'});
+  expect(w.findPane('cleared')).toBeUndefined();
+  w.add(pane('expired','running'));w.finish('expired',false,1000);w.expire(1000+RETENTION_MS);
+  expect(w.isRetired('expired')).toBe(true);
+  w.add({...pane('expired'),status:'complete'});
+  expect(w.findPane('expired')).toBeUndefined();
+ });
+ it('expires queued panes and prevents delayed resurrection',()=>{
+  const w=new Workspace();w.max=2;w.add(pane('busy','running'));w.add(pane('queued','running'));
+  expect(w.queue.map(p=>p.id)).toEqual(['queued']);
+  w.finish('queued',false,1000);w.expire(1000+RETENTION_MS);
+  expect(w.findPane('queued')).toBeUndefined();
+  w.add(pane('queued','running'));
+  expect(w.findPane('queued')).toBeUndefined();
+ });
+ it('removes a queued pane without promoting it or allowing resurrection',()=>{
+  const w=new Workspace();w.max=2;w.add(pane('busy','running'));w.add(pane('queued','running'));
+  expect(w.queue.map(p=>p.id)).toEqual(['queued']);
+  w.remove('queued');
+  expect(w.findPane('queued')).toBeUndefined();
+  w.add(pane('queued','running'));
+  expect(w.findPane('queued')).toBeUndefined();
+  w.finish('busy',false,1000);w.expire(1000+RETENTION_MS);
+  expect(w.findPane('queued')).toBeUndefined();
+ });
 
 });

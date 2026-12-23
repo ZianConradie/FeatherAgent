@@ -26,7 +26,7 @@
 
  import { Events } from '@wailsio/runtime';
  import './app.css';
- import {Workspace,toolKind,layoutRects,layoutHandles,splitHandleBounds,type Pane,type Axis,type LayoutNode} from './lib/workspace';
+ import {Workspace,toolKind,layoutRects,layoutHandles,splitHandleBounds,RETENTION_MS,type Pane,type Axis,type LayoutNode} from './lib/workspace';
  import * as Desktop from '../bindings/github.com/featheragent/featheragent/internal/desktop/backend'; type Session={ID:string;WorkingDir:string;Title?:string;CreatedAt:string};
 
  type Msg={role:string;content?:string;tool_calls?:{id:string;name:string;arguments:string}[];tool_call_id?:string;name?:string;
@@ -47,8 +47,13 @@
  function relayout(){if(host){if(host.clientWidth>0&&host.clientHeight>0){workspace.setViewport(host.clientWidth,host.clientHeight);layoutWidth=host.clientWidth;layoutHeight=host.clientHeight;}rects=layoutRects(workspace.root,layoutWidth,layoutHeight);if(maximized&&!workspace.panes.some(p=>p.id===maximized))maximized=''}}
  function publishPanes(){visiblePanes=[...workspace.panes]}
  function publishSession(){sessions=[...sessions]}
- function syncPane(id:string,patch:Partial<Pane>){const p=workspace.findPane(id);if(p)Object.assign(p,patch);publishPanes();rects=layoutRects(workspace.root,layoutWidth,layoutHeight)}
- function addTool(id:string,name:string,content='',status:'running'|'complete'|'failed'='running',extra:Partial<Pane>={}){workspace.add({id,kind:toolKind(name),title:name||'Tool',content,status,...extra});paneOrder=[...paneOrder,id];publishPanes();relayout();rects=layoutRects(workspace.root,layoutWidth,layoutHeight)}
+ function syncPane(id:string,patch:Partial<Pane>){const p=workspace.findPane(id);if(!p)return;if(p.status!=='running'){if(patch.status!==undefined&&patch.status!==p.status)return;if('content' in patch||'title' in patch)return}Object.assign(p,patch);publishPanes();rects=layoutRects(workspace.root,layoutWidth,layoutHeight)}
+ function addTool(id:string,name:string,content='',status:Pane['status']='running',extra:Partial<Pane>={}){workspace.add({id,kind:toolKind(name),title:name||'Tool',content,status,...extra});paneOrder=[...paneOrder,id];publishPanes();relayout();rects=layoutRects(workspace.root,layoutWidth,layoutHeight)}
+ function statusLabel(status:Pane['status']){return status==='complete'?'Completed':status==='failed'?'Failed':status==='cancelled'?'Cancelled':'Running'}
+ function toolPaneAllowed(name:string){return !!name&&!['process','session_search','todo','ask_user','load_tool'].includes(name)}
+ function settleRunningPanes(status:Exclude<Pane['status'],'running'>){const now=Date.now();for(const p of [...workspace.panes,...workspace.queue])if(p.status==='running'&&!p.protected&&!p.subagent&&p.id!=='chat'&&p.id!=='todo'&&p.kind!=='personal-terminal'&&(!p.content||p.content==='Running…'))p.content=statusLabel(status);workspace.settleRunning(status,now);workspace.panes=[...workspace.panes];publishPanes();relayout()}
+ function settleSubagentPanes(agentID:string,status:Exclude<Pane['status'],'running'>){if(!agentID)return;const prefix=JSON.stringify([agentID]).slice(0,-1)+',';const now=Date.now();let panesChanged=false,chatChanged=false;for(const p of [...workspace.panes,...workspace.queue]){if(!p.subagent||p.status!=='running'||!p.id.startsWith(prefix))continue;if(!p.content||p.content==='Running…')workspace.update(p.id,{content:statusLabel(status)});if(status==='cancelled')workspace.cancel(p.id,now);else workspace.finish(p.id,status==='failed',now);panesChanged=true}messages=messages.map(m=>{if(m.role==='tool'&&m.content==='Running…'&&String(m.tool_call_id||'').startsWith(prefix)){chatChanged=true;return {...m,content:statusLabel(status)}}return m});if(panesChanged){workspace.panes=[...workspace.panes];publishPanes();relayout()}if(chatChanged)scroll()}
+ function settleToolMessages(status:Exclude<Pane['status'],'running'>){const label=statusLabel(status);let changed=false;messages=messages.map(m=>{if(m.role==='tool'&&m.content==='Running…'){changed=true;return {...m,content:label}}return m});if(changed)scroll()}
 
  async function openPersonalTerminal(){const id=`personal-${crypto.randomUUID()}`;try{if(workspace.panes.length>=workspace.max&&!workspace.panes.some(p=>p.id!=='chat'&&p.id!=='todo'&&!p.protected&&!p.pinned&&p.status!=='running')){error='No pane capacity for another personal terminal';return}const processID=await Desktop.StartPersonalTerminal(100,30);await ensureTerminal();workspace.add({id,kind:'personal-terminal',title:'Terminal',content:processID,status:'running',protected:true,pinned:true});paneOrder=[...paneOrder,id];publishPanes();relayout()}catch(e){error=String(e)}}
  function mountPersonalTerminal(el:HTMLElement,id:string){if(terminals.has(id))return;const p=workspace.findPane(id);if(!p)return;const processID=p.content;const mount=()=>{if(!workspace.findPane(id)||terminals.has(id)||!TerminalClass||!FitClass)return;const term=new TerminalClass({convertEol:true,cursorBlink:true,scrollback:5000,theme:{background:'#10171d',foreground:'#dce6ed',cursor:'#48d9e8',selectionBackground:'#28535a'}});const fit=new FitClass();term.loadAddon(fit);term.open(el);try{fit.fit()}catch{};const onData=term.onData(data=>Desktop.WritePersonalTerminal(processID,data).catch(e=>error=String(e)));const observer=typeof ResizeObserver!=='undefined'?new ResizeObserver(()=>{requestAnimationFrame(()=>{try{fit.fit();Desktop.ResizePersonalTerminal(processID,term.cols,term.rows).catch(()=>{})}catch{}})}):null;observer?.observe(el);terminals.set(id,{term,fit,offData:()=>{onData.dispose();observer?.disconnect()}});term.focus();Desktop.ResizePersonalTerminal(processID,term.cols,term.rows).catch(()=>{})};if(TerminalClass&&FitClass)mount();else ensureTerminal().then(mount).catch(e=>error=String(e))}
@@ -155,7 +160,7 @@
  async function refresh(){try{sessions=await Desktop.Sessions();publishSession();connected=true;if(!current&&sessions.length)await open(sessions[0].ID)}catch(e){error=String(e);connected=false}}
  async function loadConfig(expected?:string){const id=expected||current?.ID;if(!id)return;try{const value=await Desktop.Config();if(current?.ID!==id)return;config=value}catch(e){if(current?.ID===id)error=String(e)}}
  async function changeConfig(kind:'model'|'effort'|'permission',value:string){if(configBusy||!current)return;const sid=current.ID;configBusy=true;try{await Desktop.UpdateSessionConfig(kind==='model'?value:null,kind==='effort'?value:null,kind==='permission'?value:null);if(current?.ID===sid)await loadConfig(sid)}catch(e){if(current?.ID===sid)error=String(e)}finally{configBusy=false}}
- async function runSlash(command:string){paletteOpen=false;input='';const sid=current?.ID;try{await Desktop.RunCommand(command);if(command.trim()==='/clear'){workspace.clearTools();paneOrder=workspace.panes.map(p=>p.id);relayout()}else if(command.trim()==='/new'){await refresh()}}catch(e){if(!sid||current?.ID===sid)error=String(e)}}
+ async function runSlash(command:string){paletteOpen=false;input='';const sid=current?.ID;try{await Desktop.RunCommand(command);if(command.trim()==='/clear'){workspace.clearTools();paneOrder=workspace.panes.map(p=>p.id);publishPanes();relayout()}else if(command.trim()==='/new'){await refresh()}}catch(e){if(!sid||current?.ID===sid)error=String(e)}}
  async function open(id:string,opts?:{keepRequest?:boolean}){const request=opts?.keepRequest?historyRequest:++historyRequest;config=null;try{const s=await Desktop.OpenSession(id);if(request!==historyRequest)return;workspaceSession=id;current=s.session;historySession=id;loadingOlder=false;usageStats=null;usageError='';usageSession=s.session.ID;contextUsage=s.snapshot?.ContextUsage||null;sessions=s.sessions?.length?s.sessions:sessions;publishSession();lastSequence=s.snapshot.Sequence||0;restoreWorkspace(s);contextUsage=s.snapshot?.ContextUsage||null;relayout();goal=null;goalDetailsOpen=false;messages=restoredMessages(s.history||[],s.snapshot.Messages||[]);olderOffset=s.history_page?.Offset||0;hasOlder=olderOffset>0;interactions=s.interactions||[];connected=true;activeTurn=s.snapshot.ActiveTurnID||'';busy=!!activeTurn;cancelling=false;completionHandled=false;error='';config=s.snapshot?.Configuration||null;goal=normalizeGoal((s.snapshot as any)?.Goal??(s.snapshot as any)?.goal);if(goal)applyGoalSnapshot(goal);await loadConfig(id);if(request!==historyRequest)return;usageSession=id;usageStats=null;usageError='';loadUsageIfOpen();scroll()}catch(e){if(request===historyRequest){error=String(e);connected=false}}}
  async function create(){newDir=current?.WorkingDir||'';directoryError='';newSessionOpen=true}
  async function chooseDirectory(){try{const path=await Desktop.PickDirectory();if(path)newDir=path}catch(e){directoryError=String(e)}}
@@ -177,7 +182,7 @@
  function stripPrivate(value:any):any{if(Array.isArray(value))return value.map(stripPrivate);if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([key])=>key!=='_name'&&key!=='_id').map(([key,item])=>[key,stripPrivate(item)]));return value}
  function settingsChanged(){return !!settingsDraft&&JSON.stringify(stripPrivate(settingsDraft))!==JSON.stringify(stripPrivate(settingsSaved))}
  async function saveSettings(){if(!settingsDraft)return;try{const patch:any={};for(const key of ['providers','models','subagents','mcp'])if(JSON.stringify(stripPrivate(settingsDraft[key]))!==JSON.stringify(stripPrivate(settingsSaved[key])))patch[key==='mcp'?'MCP':key[0].toUpperCase()+key.slice(1)]=settingsDraft[key];for(const key of ['permissions','rtk','context','budget','web','cache'])if(JSON.stringify(settingsDraft[key])!==JSON.stringify(settingsSaved[key]))patch[key[0].toUpperCase()+key.slice(1)]=settingsDraft[key];if(Number(settingsDraft.max_panes)!==Number(settingsSaved.max_panes))patch.MaxPanes=Number(settingsDraft.max_panes)||0;if(Number(settingsDraft.subagent_concurrency)!==Number(settingsSaved.subagent_concurrency))patch.SubagentConcurrency=Number(settingsDraft.subagent_concurrency)||0;const goalDraft=settingsDraft.goal||{};const goalSaved=settingsSaved.goal||{judge_model:'',max_rounds:0};const goalFields:Record<string,any>={};const goalJudge=String(goalDraft.judge_model??'').trim();const savedGoalJudge=String(goalSaved.judge_model??'').trim();if(goalJudge!==savedGoalJudge)goalFields['goal.judge_model']=goalJudge;const goalRounds=Number(goalDraft.max_rounds??0);const savedGoalRounds=Number(goalSaved.max_rounds??0);if(goalRounds!==savedGoalRounds)goalFields['goal.max_rounds']=goalRounds;if(Object.keys(goalFields).length)patch.Fields={...(patch.Fields||{}),...goalFields};for(const key of ['providers','subagents','mcp'])if(patch[key==='mcp'?'MCP':key[0].toUpperCase()+key.slice(1)]){const collection=patch[key==='mcp'?'MCP':key[0].toUpperCase()+key.slice(1)];for(const [oldName,value] of Object.entries(collection) as [string,any][]){const newName=(value as any)._name||oldName;delete (value as any)._name;if(newName!==oldName){delete collection[oldName];collection[newName]=value}}}await Desktop.UpdateManagedConfig(settingsScope,patch);await loadSettings()}catch(e){settingsError=String(e)}}
- async function send(){const text=input.trim();if(text.startsWith('/')){await runSlash(text);return}completionHandled=false;if(!text||!current)return;const sid=current.ID;cancelling=false;workspace.clearTools();paneOrder=workspace.panes.map(p=>p.id);relayout();input='';messages=[...messages,{role:'user',content:text},{role:'assistant',content:''}];busy=true;try{await Desktop.Send(text);if(current?.ID===sid)scroll()}catch(e){if(current?.ID!==sid)return;const message=String(e);error=message;if(/active turn|already/i.test(message))busy=true;else if(!activeTurn)busy=false}}
+ async function send(){const text=input.trim();if(text.startsWith('/')){await runSlash(text);return}completionHandled=false;if(!text||!current)return;const sid=current.ID;cancelling=false;workspace.clearTools();paneOrder=workspace.panes.map(p=>p.id);publishPanes();relayout();input='';messages=[...messages,{role:'user',content:text},{role:'assistant',content:''}];busy=true;try{await Desktop.Send(text);if(current?.ID===sid)scroll()}catch(e){if(current?.ID!==sid)return;const message=String(e);error=message;if(/active turn|already/i.test(message))busy=true;else if(!activeTurn)busy=false}}
  async function cancel(){
   if(cancelling)return;
   const sid=current?.ID;
@@ -201,16 +206,82 @@
   paneOrder=workspace.panes.map(p=>p.id);
   relayout();
  }
- function restoreWorkspace(s:any){const old=workspace;workspace=new Workspace();publishPanes();if(host)workspace.setViewport(host.clientWidth,host.clientHeight);paneOrder=[];
- const todo=JSON.stringify(s.snapshot?.Todo||{});
- workspace.setTodo(todo,todoItems(todo).length>0);
- const now=Date.now();for(const record of s.history||[]){const raw=record.ToolResults||[];const rs=raw.length?raw:(record.Type==='tool_result'?[record]:[]);for(const result of rs){const id=JSON.stringify([result.AgentID?`subagent-${result.AgentID}`:(result.TurnID||record.TurnID||''),result.ToolCallID||'']);if(!result.ToolCallID||workspace.findPane(id))continue;
- if(result.ToolName==='todo'&&!result.AgentID)continue;const prior=old.findPane(id);const time=Number(new Date(result.At||record.At||now).getTime());const at=prior?.finishedAt||(Number.isFinite(time)?time:now);workspace.add({id,kind:toolKind(result.ToolName||''),title:result.ToolName||'Tool',content:result.Output||result.Error||'',status:'complete',subagent:!!result.AgentID,finishedAt:at,expiresAt:prior?.expiresAt||at+300000});paneOrder.push(id)}}
- const snap=s.snapshot||{};const knownCalls=new Set<string>();const finishedCalls=new Set<string>();for(const record of s.history||[]){for(const c of record.Calls||[])knownCalls.add(c.ID||c.Id);for(const r of record.ToolResults||[])finishedCalls.add(r.ToolCallID);
-if(record.Type==='tool_result'&&record.ToolCallID)finishedCalls.add(record.ToolCallID)}for(const m of snap.Messages||[])for(const c of m.ToolCalls||[]){const call=c.ID||c.id;
- if((c.Name||c.name)==='todo')continue;
- if(!call||finishedCalls.has(call)||workspace.findPane(JSON.stringify([snap.ActiveTurnID||'',call])))continue;const name=c.Name||c.name||'';if(!snap.ActiveTurnID||!knownCalls.has(call))continue;const id=JSON.stringify([snap.ActiveTurnID,call]);workspace.add({id,kind:toolKind(name),title:name||'Tool',content:'Running…',status:'running'});paneOrder.push(id)}
- workspace.panes=[...workspace.panes];publishPanes();}
+ function restoreWorkspace(s:any){
+  const old=workspace;workspace=new Workspace();publishPanes();if(host)workspace.setViewport(host.clientWidth,host.clientHeight);paneOrder=[];
+  const todo=JSON.stringify(s.snapshot?.Todo||{});
+  workspace.setTodo(todo,todoItems(todo).length>0);
+  const now=Date.now();const snap=s.snapshot||{};
+  type Restored={id:string;callID:string;name:string;output:string;status:Pane['status'];at:number;subagent:boolean};
+  const restored=new Map<string,Restored>();const restoredCalls=new Set<string>();const pending=new Map<string,string>();
+  const knownCalls=new Set<string>();
+  const keyFor=(turn:string,callID:string)=>JSON.stringify([turn,callID]);
+  const atOf=(value:any,fallback:number)=>{const parsed=Number(new Date(value??fallback).getTime());return Number.isFinite(parsed)?parsed:fallback};
+  const ensure=(turn:string,callID:string,name:string,subagent:boolean)=>{
+   if(!callID)return null;
+   if(!subagent&&!toolPaneAllowed(name))return null;
+   const id=keyFor(turn,callID);let item=restored.get(id);
+   if(!item){item={id,callID,name:name||'Tool',output:'',status:'running',at:now,subagent};restored.set(id,item);restoredCalls.add(callID)}
+   else if(name&&(!item.name||item.name==='Tool'))item.name=name;
+   return item;
+  };
+  const settle=(key:string,status:Exclude<Pane['status'],'running'>,output?:string,at?:number)=>{
+   const item=restored.get(key);if(!item||item.status!=='running')return;
+   item.status=status;if(output)item.output=output;if(at!==undefined&&Number.isFinite(at))item.at=at;
+   restoredCalls.add(item.callID);pending.delete(key);
+  };
+  for(const record of s.history||[]){
+   const turn=record.AgentID?`subagent-${record.AgentID}`:(record.TurnID||'');
+   const agent=!!record.AgentID||turn.startsWith('subagent-');
+   for(const c of record.Calls||[]){
+    const callID=c.ID||c.Id;if(!callID)continue;knownCalls.add(callID);
+    const key=keyFor(turn,callID);const item=ensure(turn,callID,c.Name||c.name||'Tool',agent);
+    if(item&&item.status==='running')pending.set(key,turn);
+   }
+   const raw=record.ToolResults||[];const rs=raw.length?raw:(record.Type==='tool_result'?[record]:[]);
+   for(const result of rs){
+    if(!result.ToolCallID)continue;
+    if(result.ToolName==='todo'&&!result.AgentID)continue;
+    const rturn=result.AgentID?`subagent-${result.AgentID}`:(result.TurnID||record.TurnID||turn);
+    const rAgent=!!result.AgentID||rturn.startsWith('subagent-');
+    const key=keyFor(rturn,result.ToolCallID);knownCalls.add(result.ToolCallID);
+    ensure(rturn,result.ToolCallID,result.ToolName||restored.get(key)?.name||'Tool',rAgent);
+    settle(key,result.Error?'failed':'complete',result.Output||result.Error||'',atOf(result.At||record.At,now));
+   }
+   if(record.Type==='turn_cancelled'||record.Type==='turn_failed'||record.Type==='turn_completed'){
+    const at=atOf(record.At,now);
+    const status:Exclude<Pane['status'],'running'>=record.Type==='turn_cancelled'?'cancelled':'failed';
+    const output=record.Type==='turn_cancelled'?'tool interrupted: turn cancelled':record.Type==='turn_failed'?'tool interrupted: turn failed':'tool interrupted: turn completed without result';
+    for(const [key,pturn] of [...pending]){
+     if(record.TurnID&&pturn&&pturn!==record.TurnID)continue;
+     settle(key,status,output,at);
+    }
+   }
+   if(record.Type==='user_message'){
+    const at=atOf(record.At,now);
+    for(const [key] of [...pending])settle(key,'failed','tool interrupted: previous turn ended',at);
+   }
+  }
+  const activeTurn=snap.ActiveTurnID||'';
+  for(const [key,pturn] of [...pending])if(!activeTurn||pturn!==activeTurn)settle(key,'failed','tool interrupted: previous turn ended',now);
+  if(activeTurn){
+   for(const m of snap.Messages||[])for(const c of m.ToolCalls||[]){
+    const call=c.ID||c.id;const name=c.Name||c.name||'';
+    if(!call||name==='todo'||!knownCalls.has(call)||restoredCalls.has(call)||restored.has(keyFor(activeTurn,call)))continue;
+    const key=keyFor(activeTurn,call);const item=ensure(activeTurn,call,name,activeTurn.startsWith('subagent-'));
+    if(item&&item.status==='running')pending.set(key,activeTurn);
+   }
+  }
+  for(const item of restored.values()){
+   const prior=old.findPane(item.id);
+   const at=prior?.finishedAt||item.at;
+   const finished=item.status!=='running';
+   const content=item.output||(item.status==='cancelled'?'tool interrupted: turn cancelled':item.status==='failed'?'Failed':finished?'Completed':'Running…');
+   const pane:Pane={id:item.id,kind:toolKind(item.name),title:item.name||'Tool',content,status:item.status,subagent:item.subagent};
+   if(finished){pane.finishedAt=at;pane.expiresAt=prior?.expiresAt??now+RETENTION_MS}
+   workspace.add(pane);paneOrder.push(item.id);
+  }
+  workspace.panes=[...workspace.panes];publishPanes();
+ }
  onMount(()=>{ensureHighlight().catch(e=>error=String(e));const terminalData=Events.On('desktop:terminal:data',(e:any)=>{for(const [id,x] of terminals){const p=workspace.findPane(id);if(p?.content===e.data?.id)x.term.write(e.data.data||'')}});const terminalExit=Events.On('desktop:terminal:exit',(e:any)=>{for(const [id,x] of terminals){const p=workspace.findPane(id);if(p?.content===e.data?.id){x.term.write('\r\n[process exited]\r\n');}}});terminalEvents=[terminalData,terminalExit];refresh();Desktop.SlashCommands().then(x=>slashCommands=x).catch(e=>error=String(e));const resizeObserver=typeof ResizeObserver!=="undefined"?new ResizeObserver(()=>{relayout();for(const [id,t] of terminals){try{t.fit.fit();const p=workspace.findPane(id);if(p)Desktop.ResizePersonalTerminal(p.content,t.term.cols,t.term.rows).catch(()=>{})}catch{}}}):null;resizeObs=resizeObserver;if(host)resizeObserver?.observe(host);timer=setInterval(()=>{const before=workspace.panes.map(p=>p.id).join('|');workspace.expire();workspace.panes=[...workspace.panes];publishPanes();if(before!==workspace.panes.map(p=>p.id).join('|'))relayout()},1000);const offState=Events.On('desktop:state',(e:any)=>{const s=e.data;if(s.session?.ID&&workspaceSession&&workspaceSession!==s.session.ID)return;if(s.session?.ID&&current?.ID!==s.session.ID){usageStats=null;usageError='';usageSession=s.session.ID;}if(s.session?.ID)workspaceSession=s.session.ID;current=s.session;sessions=s.sessions||sessions;publishSession();config=s.snapshot?.Configuration||null;lastSequence=s.snapshot.Sequence||0;restoreWorkspace(s);contextUsage=s.snapshot?.ContextUsage||null;relayout();messages=restoredMessages(s.history||[],s.snapshot.Messages||[]);olderOffset=s.history_page?.Offset||0;hasOlder=olderOffset>0;interactions=s.interactions||[];connected=true;activeTurn=s.snapshot.ActiveTurnID||'';busy=!!activeTurn;cancelling=false;completionHandled=false;error='';goal=normalizeGoal((s.snapshot as any)?.Goal??(s.snapshot as any)?.goal);if(goal)applyGoalSnapshot(goal);else goalDetailsOpen=false;if(!config)loadConfig();scroll()});const offEvent=Events.On('desktop:event',(e:any)=>{const v=e.data;if(v.SessionID&&current?.ID!==v.SessionID)return;if(v.Sequence&&v.Sequence<=lastSequence)return;if(v.Sequence)lastSequence=v.Sequence;if(v.Goal)applyGoalUpdate(v.Goal);const a=v.Event||{};
  if(['agent.message.delta','agent.tool_calls','tool.started',
      'agent.completed','agent.cancelled','agent.failed'].includes(a.Type)){
@@ -233,9 +304,13 @@ if(a.ContextUsage)contextUsage=a.ContextUsage;if(a.Type==='config.changed'){cons
  ].includes(a.Type)||a.Type==='subagent.event'){
   let callID=a.Call?.id||a.Call?.ID;let name=a.Call?.name||a.Call?.Name||a.ToolName||'Tool';let turn=v.TurnID||'';let event=a;let nestedAgent='';
   if(turn.startsWith('subagent-'))turn=turn.slice('subagent-'.length);
-  if(a.Type==='subagent.event'){try{const nested=typeof a.Data==='string'?JSON.parse(a.Data):a.Data||{};event=nested.Event||nested;callID=event.Call?.id;name=event.Call?.name||event.ToolName||name;nestedAgent=nested.agent_id||nested.AgentID||nested.AgentId||'';turn=nestedAgent||turn}catch{}}
+  if(a.Type==='subagent.event'){try{const nested=typeof a.Data==='string'?JSON.parse(a.Data):a.Data||{};event=nested.event||nested.Event||nested;callID=event.Call?.id||event.Call?.ID;name=event.Call?.name||event.Call?.Name||event.ToolName||name;nestedAgent=nested.agent_id||nested.AgentID||nested.AgentId||'';turn=nestedAgent||turn}catch{}}
+  if(a.Type==='subagent.event'&&['agent.completed','agent.cancelled','agent.failed'].includes(event.Type)){
+   settleSubagentPanes(nestedAgent,event.Type==='agent.cancelled'?'cancelled':'failed');
+   return;
+  }
   if(!callID)return;
-  const id=JSON.stringify([turn,callID]);toolMeta[id]={...(toolMeta[id]||{}),name,args:event.Call?.arguments??toolMeta[id]?.args??'',duration:event.Duration??toolMeta[id]?.duration,cwd:event.WorkingDir||event.Cwd||toolMeta[id]?.cwd||current?.WorkingDir,agent:nestedAgent||toolMeta[id]?.agent,exitStatus:event.ExitCode??event.ExitStatus??toolMeta[id]?.exitStatus};
+  const id=JSON.stringify([turn,callID]);if(workspace.isRetired(id))return;toolMeta[id]={...(toolMeta[id]||{}),name,args:event.Call?.arguments??toolMeta[id]?.args??'',duration:event.Duration??toolMeta[id]?.duration,cwd:event.WorkingDir||event.Cwd||toolMeta[id]?.cwd||current?.WorkingDir,agent:nestedAgent||toolMeta[id]?.agent,exitStatus:event.ExitCode??event.ExitStatus??toolMeta[id]?.exitStatus};
   if(name==='todo'&&!nestedAgent&&!String(v.TurnID||'').startsWith('subagent-')){
    const ix=messages.findIndex(m=>m.tool_call_id===id);
 
@@ -244,20 +319,22 @@ if(a.ContextUsage)contextUsage=a.ContextUsage;if(a.Type==='config.changed'){cons
      role:'tool',name,content:'Running…',tool_call_id:id
     }];
    }else if(event.Type==='tool.completed'||event.Type==='tool.failed'){
-    const activity={
-     role:'tool',name,
-     content:event.Type==='tool.failed'?'Failed':'Completed',
-     tool_call_id:id
-    };
+    if(ix<0||messages[ix].content==='Running…'){
+     const activity={
+      role:'tool',name,
+      content:event.Type==='tool.failed'?'Failed':'Completed',
+      tool_call_id:id
+     };
 
-    if(ix>=0)messages[ix]=activity;
-    else messages=[...messages,activity];
+     if(ix>=0)messages[ix]=activity;
+     else messages=[...messages,activity];
+    }
    }
 
    scroll();
    return;
   }
-
+  if(!toolPaneAllowed(name))return;
 
   if(event.Type==='tool.started'){
    if(!workspace.findPane(id)){
@@ -266,7 +343,7 @@ if(a.ContextUsage)contextUsage=a.ContextUsage;if(a.Type==='config.changed'){cons
    }
   }else if(event.Type==='tool.artifact'){
    const pane=workspace.findPane(id);
-   if(pane){
+   if(pane&&pane.status==='running'){
     let artifact:any={};
     try{
      artifact=typeof event.Data==='string'?JSON.parse(event.Data):event.Data||{};
@@ -275,7 +352,7 @@ if(a.ContextUsage)contextUsage=a.ContextUsage;if(a.Type==='config.changed'){cons
    }
   }else if(event.Type==='tool.output.delta'||event.Type==='process.exit_output'){
    const pane=workspace.findPane(id);
-   if(pane){
+   if(pane&&pane.status==='running'){
     const output=event.Output||event.Text||'';
     const previous=pane.content==='Running…'?'':pane.content;
     syncPane(id,{
@@ -283,14 +360,14 @@ if(a.ContextUsage)contextUsage=a.ContextUsage;if(a.Type==='config.changed'){cons
     });workspace.panes=[...workspace.panes];publishPanes();rects=layoutRects(workspace.root,layoutWidth,layoutHeight);
    }
   }else if(event.Type==='tool.completed'||event.Type==='tool.failed'||event.Type==='process.completed'||event.Type==='process.failed'){
-   if(!workspace.findPane(id))addTool(id,name,'','complete',{subagent:!!nestedAgent});
+   if(!workspace.findPane(id))addTool(id,name,'','running',{subagent:!!nestedAgent});
 
    const pane=workspace.findPane(id);
    const failed=event.Type==='tool.failed'||event.Type==='process.failed';toolMeta[id]={...(toolMeta[id]||{}),duration:event.Duration,cwd:current?.WorkingDir,exitStatus:event.ExitCode??event.ExitStatus};
    const output=event.Output||(failed?
     (typeof event.Err==='string'?event.Err:event.Err?.message||'Tool failed'):'');
 
-   if(pane){
+   if(pane&&pane.status==='running'){
     const hasTerminalOutput=pane.kind==='terminal'&&
      !!pane.content&&pane.content!=='Running…';
 
@@ -304,18 +381,19 @@ if(a.ContextUsage)contextUsage=a.ContextUsage;if(a.Type==='config.changed'){cons
     relayout();
    }
 
+   const label=failed?'Failed':'Completed';
    const ix=messages.findIndex(m=>m.tool_call_id===id);
    if(ix>=0){
-    messages[ix]={...messages[ix],content:failed?'Failed':'Completed'};
+    if(messages[ix].content==='Running…')messages[ix]={...messages[ix],content:label};
    }else{
     messages=[...messages,{
-     role:'tool',name,content:failed?'Failed':'Completed',tool_call_id:id
+     role:'tool',name,content:label,tool_call_id:id
     }];
    }
   }
 
   scroll();
- }else if(a.Type==='todo.updated'){updateTodo(a.Data||a.Text||{})}else if(a.Type==='interaction.requested'||a.Type==='clarification.requested'||a.Type==='permission.requested'){const sid=current?.ID;Desktop.PendingInteractions().then((x:any)=>{if(current?.ID===sid)interactions=x}).catch(()=>{})}else if(['agent.completed','agent.cancelled','agent.failed'].includes(a.Type)){for(const p of [...workspace.panes])if(p.status==='running'&&p.id!=='chat'&&p.id!=='todo'&&p.kind!=='personal-terminal')workspace.finish(p.id,a.Type==='agent.failed');workspace.panes=[...workspace.panes];publishPanes();relayout();busy=false;activeTurn='';cancelling=false;loadUsageIfOpen();reloadHistory()}});const offTurnDone=Events.On('desktop:turn_done',(e:any)=>{const sid=e.data?.SessionID;if(sid&&current?.ID!==sid)return;if(completionHandled)return;completionHandled=true;for(const p of [...workspace.panes])if(p.status==='running'&&p.id!=='chat'&&p.id!=='todo'&&p.kind!=='personal-terminal')workspace.finish(p.id);workspace.panes=[...workspace.panes];publishPanes();relayout();busy=false;activeTurn='';cancelling=false;loadUsageIfOpen();reloadHistory()});const offConn=Events.On('desktop:connection',(e:any)=>connected=!!e.data?.connected);const offCommand=Events.On('desktop:command',(e:any)=>{const c=e.data?.command;if(c==='clear'){workspace.clearTools();paneOrder=workspace.panes.map(p=>p.id);relayout()}else if(c==='copy'){copyLatestAssistant()}else if(c==='usage'){loadUsage()}else if(c==='settings'){settingsOpen=true;loadSettings()}else if(c==='model'){(document.querySelector('select[aria-label="Model"]') as HTMLSelectElement|null)?.focus()}else if(c==='new'&&e.data?.session){open(e.data.session)}});const offGoal=Events.On('desktop:goal',(e:any)=>{const d=e.data;let sid='';let raw=d;if(d&&typeof d==='object'&&'goal' in d&&'session' in d){sid=String(d.session||'');raw=d.goal;}else if(d&&typeof d==='object'&&'Goal' in d&&'Session' in d){sid=String(d.Session||'');raw=d.Goal;}if(sid&&current?.ID!==sid)return;if(!raw){goal=null;goalDetailsOpen=false;messages=[...messages];return;}applyGoalSnapshot(raw)});const offErr=Events.On('desktop:error',(e:any)=>error=String(e.data));const offInteractions=Events.On('desktop:interactions',(e:any)=>interactions=e.data||[]);return()=>{for(const off of terminalEvents)off();for(const [id,x] of terminals){x.offData();x.term.dispose();const p=workspace.findPane(id);if(p)Desktop.StopPersonalTerminal(p.content).catch(()=>{})}terminals.clear();offState();offEvent();offGoal();offCommand();offTurnDone();offConn();offErr();offInteractions();resizeObserver?.disconnect();resizeObs=null;clearInterval(timer);Desktop.Close()}});
+ }else if(a.Type==='todo.updated'){updateTodo(a.Data||a.Text||{})}else if(a.Type==='interaction.requested'||a.Type==='clarification.requested'||a.Type==='permission.requested'){const sid=current?.ID;Desktop.PendingInteractions().then((x:any)=>{if(current?.ID===sid)interactions=x}).catch(()=>{})}else if(['agent.completed','agent.cancelled','agent.failed'].includes(a.Type)){const status:Exclude<Pane['status'],'running'>=a.Type==='agent.cancelled'?'cancelled':'failed';settleRunningPanes(status);settleToolMessages(status);busy=false;activeTurn='';cancelling=false;loadUsageIfOpen();reloadHistory()}});const offTurnDone=Events.On('desktop:turn_done',(e:any)=>{const sid=e.data?.SessionID;if(sid&&current?.ID!==sid)return;if(completionHandled)return;completionHandled=true;const outcome=String(e.data?.Outcome||'').toLowerCase();const status:Exclude<Pane['status'],'running'>=e.data?.Cancelled===true||outcome==='cancelled'?'cancelled':'failed';settleRunningPanes(status);settleToolMessages(status);busy=false;activeTurn='';cancelling=false;loadUsageIfOpen();reloadHistory()});const offConn=Events.On('desktop:connection',(e:any)=>connected=!!e.data?.connected);const offCommand=Events.On('desktop:command',(e:any)=>{const c=e.data?.command;if(c==='clear'){workspace.clearTools();paneOrder=workspace.panes.map(p=>p.id);publishPanes();relayout()}else if(c==='copy'){copyLatestAssistant()}else if(c==='usage'){loadUsage()}else if(c==='settings'){settingsOpen=true;loadSettings()}else if(c==='model'){(document.querySelector('select[aria-label="Model"]') as HTMLSelectElement|null)?.focus()}else if(c==='new'&&e.data?.session){open(e.data.session)}});const offGoal=Events.On('desktop:goal',(e:any)=>{const d=e.data;let sid='';let raw=d;if(d&&typeof d==='object'&&'goal' in d&&'session' in d){sid=String(d.session||'');raw=d.goal;}else if(d&&typeof d==='object'&&'Goal' in d&&'Session' in d){sid=String(d.Session||'');raw=d.Goal;}if(sid&&current?.ID!==sid)return;if(!raw){goal=null;goalDetailsOpen=false;messages=[...messages];return;}applyGoalSnapshot(raw)});const offErr=Events.On('desktop:error',(e:any)=>error=String(e.data));const offInteractions=Events.On('desktop:interactions',(e:any)=>interactions=e.data||[]);return()=>{for(const off of terminalEvents)off();for(const [id,x] of terminals){x.offData();x.term.dispose();const p=workspace.findPane(id);if(p)Desktop.StopPersonalTerminal(p.content).catch(()=>{})}terminals.clear();offState();offEvent();offGoal();offCommand();offTurnDone();offConn();offErr();offInteractions();resizeObserver?.disconnect();resizeObs=null;clearInterval(timer);Desktop.Close()}});
 
 
  function pickGoalField(obj:any,...keys:string[]){if(!obj)return undefined;for(const key of keys){if(obj[key]!==undefined&&obj[key]!==null)return obj[key]}return undefined}
@@ -624,12 +702,13 @@ if(a.ContextUsage)contextUsage=a.ContextUsage;if(a.Type==='config.changed'){cons
  {/snippet}
  {#each visiblePanes as p,idx (p.id)}
  <article class:chat-pane={p.id==='chat'} class:focused={maximized===p.id} class="pane" style={maximized===p.id?'inset:5px;width:auto;height:auto;z-index:10':`left:${(rects[p.id]?.x||0)+6}px;top:${(rects[p.id]?.y||0)+6}px;width:max(0px,${rects[p.id]?.width||300}px - 12px);height:max(0px,${rects[p.id]?.height||200}px - 12px);z-index:1`}>
- <header class="pane-head"><span class="pane-dot"></span><strong>{p.title}</strong>{#if p.kind==='chat'}<button class="terminal-icon-button" aria-label="Open personal terminal" title="Open personal terminal" onclick={openPersonalTerminal}><svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="m6 8 2.3 2-2.3 2M10.5 12h3.5"/></svg></button>{/if}{#if p.kind==='personal-terminal'}<button aria-label="Close personal terminal" title="Close terminal" onclick={()=>closePersonalTerminal(p.id)}>×</button>{/if}<span class="pane-kind">{p.kind}</span><button title="Move left" onclick={()=>movePane(p.id,-1)}>←</button><button title="Move right" onclick={()=>movePane(p.id,1)}>→</button><button aria-label={p.pinned?'Unpin '+p.title:'Pin '+p.title} title={p.pinned?'Unpin':'Pin'} onclick={()=>{workspace.pin(p.id,!p.pinned);workspace.panes=[...workspace.panes]}}>{p.pinned?'◆':'◇'}</button><button title="Maximize or restore" onclick={()=>toggleMax(p.id)}>{maximized===p.id?'▢':'□'}</button></header>
+ <header class="pane-head"><span class="pane-dot"></span><strong>{p.title}</strong>{#if p.kind==='chat'}<button class="terminal-icon-button" aria-label="Open personal terminal" title="Open personal terminal" onclick={openPersonalTerminal}><svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="m6 8 2.3 2-2.3 2M10.5 12h3.5"/></svg></button>{/if}{#if p.kind==='personal-terminal'}<button aria-label="Close personal terminal" title="Close terminal" onclick={()=>closePersonalTerminal(p.id)}>×</button>{/if} {#if p.status!=='running'&&p.id!=='chat'&&p.id!=='todo'&&p.kind!=='personal-terminal'}<span class={`pane-status ${p.status}`}>{statusLabel(p.status)}</span>{/if}<span class="pane-kind">{p.kind}</span><button title="Move left" onclick={()=>movePane(p.id,-1)}>←</button><button title="Move right" onclick={()=>movePane(p.id,1)}>→</button><button aria-label={p.pinned?'Unpin '+p.title:'Pin '+p.title} title={p.pinned?'Unpin':'Pin'} onclick={()=>{workspace.pin(p.id,!p.pinned);workspace.panes=[...workspace.panes]}}>{p.pinned?'◆':'◇'}</button><button title="Maximize or restore" onclick={()=>toggleMax(p.id)}>{maximized===p.id?'▢':'□'}</button></header>
  <div class="pane-content" onscroll={p.kind==='chat'?onConversationScroll:undefined}>{#if p.kind==='chat'}{#if hasOlder}<button class="load-older" onclick={loadOlderMessages} disabled={loadingOlder}>{loadingOlder?'Loading…':'Load older messages'}</button>{/if}{#each messages.filter(m=>m.role!=='assistant'||!!m.content?.trim()||!!m.tool_calls?.length) as m}<div class={`pane-line ${m.role}`}>{#if m.role==='tool'}
  <span class="tool-status"
   class:running={m.content==='Running…'}
-  class:failed={m.content==='Failed'}>
-  {m.content==='Running…'?'◌':m.content==='Failed'?'×':'✓'}
+  class:failed={m.content==='Failed'}
+  class:cancelled={m.content==='Cancelled'}>
+  {m.content==='Running…'?'◌':m.content==='Failed'?'×':m.content==='Cancelled'?'⊘':'✓'}
  </span>
  <span class="tool-label">{m.name||'Tool'}</span>
  <span class="tool-summary">{m.content}</span>
