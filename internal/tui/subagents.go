@@ -73,8 +73,13 @@ func (m *Model) handleSubagentEvent(event subagents.Event) tea.Cmd {
 		}
 	case subagents.EventCompleted, subagents.EventFailed, subagents.EventCancelled:
 		paneID := m.nestedPane[event.AgentID]
-		failed := event.Type == subagents.EventFailed
-		m.panes.Complete(paneID, "", failed, nil)
+		status := PaneCompleted
+		if event.Type == subagents.EventFailed {
+			status = PaneFailed
+		} else if event.Type == subagents.EventCancelled {
+			status = PaneCancelled
+		}
+		m.panes.Finish(paneID, "", status, nil)
 		if child := m.nested[event.AgentID]; child != nil {
 			switch event.Type {
 			case subagents.EventCompleted:

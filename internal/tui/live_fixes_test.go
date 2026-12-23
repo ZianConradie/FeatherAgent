@@ -56,8 +56,8 @@ func TestCancelledTurnFinalizesRunningToolPanesButNotSubagentsOrTodos(t *testing
 	model.handleEvent(agent.Event{Type: agent.EventCancelled})
 
 	pane := model.panes.Panes[paneID]
-	if pane == nil || pane.Status != PaneFailed {
-		t.Fatalf("cancelled tool pane = %+v, want failed", pane)
+	if pane == nil || pane.Status != PaneCancelled {
+		t.Fatalf("cancelled tool pane = %+v, want cancelled", pane)
 	}
 	if !strings.Contains(pane.Content, "interrupted") {
 		t.Fatalf("cancelled tool pane has no explanation: %q", pane.Content)

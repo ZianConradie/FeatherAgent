@@ -105,7 +105,7 @@ func (d *statusDriver) observe() {
 		if p == nil || p.Kind == "chat" {
 			return
 		}
-		if p.Status == PaneCompleted || p.Status == PaneFailed {
+		if p.Status == PaneCompleted || p.Status == PaneFailed || p.Status == PaneCancelled {
 			d.terminal[id] = true
 			return
 		}

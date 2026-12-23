@@ -783,14 +783,24 @@ func (b *Backend) Send(text string) error {
 			}
 			b.emit("desktop:turn_event", ev)
 		}
+		payload := map[string]any{"SessionID": id, "Cancelled": false, "Failed": false, "Outcome": "completed"}
 		if turn.Result != nil {
-			<-turn.Result
+			result := <-turn.Result
+			if result.Err != nil {
+				if errors.Is(result.Err, context.Canceled) || errors.Is(result.Err, context.DeadlineExceeded) {
+					payload["Cancelled"] = true
+					payload["Outcome"] = "cancelled"
+				} else {
+					payload["Failed"] = true
+					payload["Outcome"] = "failed"
+				}
+			}
 		}
 		b.mu.Lock()
 		current := b.active == id
 		b.mu.Unlock()
 		if current {
-			b.emit("desktop:turn_done", map[string]string{"SessionID": id})
+			b.emit("desktop:turn_done", payload)
 		}
 	}()
 	return nil
