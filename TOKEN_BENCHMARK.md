@@ -44,7 +44,7 @@ Standard live registry: 15 tools (`terminal`, `process`, `read_file`, `edit_file
 | **All tool schemas** | **1295** | **1128** |
 | **Initial request total** | **1451** | **1284** |
 
-Project memory is deliberately not injected, so its ordinary-request overhead is **0 tokens**. Project instructions are not loaded automatically; only global `CORE.md`/`SOUL.md` and the skill/subagent/MCP indexes enter the prefix. Tool schemas remain the dominant static cost.
+Project memory is deliberately not injected, so its ordinary-request overhead is **0 tokens**. Project instructions are not loaded automatically; only global `CORE.md`/`SOUL.md` and the skill/subagent indexes enter the prefix. MCP integrations are discovered on demand through `load_tool` rather than listed in ordinary prompts. Tool schemas remain the dominant static cost.
 
 ### Baseline tool schemas, individually
 

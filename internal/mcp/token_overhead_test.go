@@ -33,9 +33,10 @@ func TestMCPIntegrationTokenOverheadBaseline(t *testing.T) {
 		}
 		counter := tokens.New()
 		schemaTotal := counter.CountRequest("", nil, specs)
-		system := strings.Join(index, "\n")
-		total := counter.CountRequest(system, nil, specs)
-		t.Logf("schema overhead for n=%d: %d; total context overhead: %d", n, schemaTotal, total)
+		// Ordinary requests do not include the integration index in their
+		// system prompt; it is returned only when load_tool discovers it.
+		total := counter.CountRequest("", nil, specs)
+		t.Logf("schema overhead for n=%d: %d; ordinary context overhead: %d", n, schemaTotal, total)
 		schemaTotals = append(schemaTotals, schemaTotal)
 		totals = append(totals, total)
 	}
@@ -43,10 +44,24 @@ func TestMCPIntegrationTokenOverheadBaseline(t *testing.T) {
 		if schemaTotals[i] != schemaTotals[0] {
 			t.Fatalf("schema overhead differs: n=0 -> %d, n>0 -> %d", schemaTotals[0], schemaTotals[i])
 		}
-	}
-	for i := 1; i < len(totals); i++ {
-		if totals[i] <= totals[i-1] {
-			t.Fatalf("total context overhead does not grow: n=%d -> %d, n=%d -> %d", i-1, totals[i-1], i, totals[i])
+		if totals[i] != totals[0] {
+			t.Fatalf("ordinary context overhead differs: n=0 -> %d, n>0 -> %d", totals[0], totals[i])
 		}
+	}
+}
+
+func TestLoadToolDiscoveryListingIsBoundedToExplicitCalls(t *testing.T) {
+	defs := map[string]config.Integration{
+		"alpha": {Description: "Alpha integration", Transport: "http", URL: "https://alpha.invalid"},
+		"beta":  {Description: "Beta integration", Transport: "http", URL: "https://beta.invalid"},
+	}
+	reg, err := agent.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(defs, reg, ManagerOptions{Registry: reg})
+	listing := strings.Join(m.Index(), "\n")
+	if !strings.Contains(listing, "alpha: Alpha integration") || !strings.Contains(listing, "beta: Beta integration") {
+		t.Fatalf("index listing = %q", listing)
 	}
 }

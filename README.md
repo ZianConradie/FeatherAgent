@@ -39,7 +39,7 @@ It provides multiple interfaces, a modular tool system and support for extending
 
 - Configurable model providers.
 - Tool integrations.
-- Model Context Protocol (MCP) support.
+- Model Context Protocol (MCP) support with on-demand discovery and lazy loading through `load_tool`.
 - Skills for extending agent capabilities.
 - Session persistence and management.
 

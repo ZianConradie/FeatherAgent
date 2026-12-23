@@ -61,8 +61,9 @@ compatibility only.
 - `todo` — read, replace or merge the current session/agent task list.
   Statuses are `pending`, `in_progress`, `completed` and `cancelled`.
 - `ask_user` — ask one to five clarification questions and wait for answers.
-- `load_tool` — load a configured MCP integration by name. Its tools become
-  available for the current turn; `load_tool` itself creates no pane.
+- `load_tool` — with no name, list enabled MCP integrations on demand.
+  With a name, load that integration; its tools become available for the
+  current turn. `load_tool` itself creates no pane.
 - `delegate` — start a configured subagent profile asynchronously and return
   its unique agent ID. Workers get fresh contexts and a disposable runtime.
 - `message_agent` — send a message to the parent (from a subagent) or to an
@@ -195,8 +196,9 @@ Credential-bearing `env` and HTTP `headers` values must be `env:VAR`
 references; secrets are never stored in YAML. Local stdio launches require
 explicit user authorization. The trust store records only command,
 argument and env-reference signatures, never secret values. Ordinary model
-context contains only integration names and short descriptions; `load_tool`
-lazily connects, discovers tools, and registers them for the current turn.
+context does not list configured integrations; `load_tool` with no name
+returns enabled integration names and short descriptions on demand, and with
+a name lazily connects, discovers tools, and registers them for the current turn.
 Dynamic tool names are namespaced as
 `mcp__<integration>__<tool>`. Duplicate loads and tool-name collisions are
 rejected. Dynamically loaded tools are removed when the turn ends. Server
