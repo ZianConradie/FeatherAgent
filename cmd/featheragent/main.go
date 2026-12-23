@@ -26,7 +26,7 @@ import (
 	"github.com/featheragent/featheragent/internal/usage"
 )
 
-const version = "v0.7.0"
+const version = "v0.7.1"
 
 var launchTUI = tui.Run
 var launchDemoTUI = tui.RunWithPrompt

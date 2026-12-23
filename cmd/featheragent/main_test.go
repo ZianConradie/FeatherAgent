@@ -205,7 +205,7 @@ func TestVersionCommand(t *testing.T) {
 	if err := run([]string{"--version"}, &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	if got := stdout.String(); got != "v0.7.0\n" {
+	if got := stdout.String(); got != "v0.7.1\n" {
 		t.Fatalf("version output = %q", got)
 	}
 }

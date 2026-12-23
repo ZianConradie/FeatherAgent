@@ -2,6 +2,27 @@
 
 All notable changes for FeatherAgent are documented here.
 
+## v0.7.1 — Lazy MCP Integration Discovery
+
+See `RELEASE_NOTES_v0.7.1.md` for upgrade notes, compatibility, platform support and known limitations.
+
+### Fixed
+- Removed automatic MCP integration index injection from ordinary system prompts. Configured MCP servers are no longer listed in every prompt; `load_tool` with no name performs explicit on-demand discovery of enabled integrations and returns their names and short descriptions without connecting.
+- `load_tool` with a name now connects lazily, discovers server tools and registers them as turn-scoped dynamic tools only when requested.
+- Discovery filters out disabled integrations, including when an integration is disabled while discovery or loading is in flight.
+- Concurrent `load_tool` calls for the same integration are rejected instead of opening duplicate sessions or registering duplicate tools.
+- Disabling an integration during an in-flight authorization or connection aborts the load, closes the session and prevents late tool registration or retained loaded state.
+- Updated token benchmark prompt composition and documentation to reflect lazy MCP discovery.
+- Includes the completed Issue #7 fix (PR #12, merged commit `85dff3235c572676a2dd03f266d29f1d08b73774`). Issue #8 and unrelated changes are not included.
+
+### Changed
+- Application version is v0.7.1; frontend package metadata aligned to 0.7.1; embedded FeatherBrowser provider `User-Agent` identifies `FeatherAgent/0.7.1` while retaining upstream attribution.
+- Gateway transport remains protocol `v1`; existing v0.7.0 configuration, credentials, sessions, memories and usage data remain readable without destructive migration.
+
+### Verification and limitations
+- See `RELEASE_QUALIFICATION_V0.7.1.md` for local and native CI evidence, distribution artifact checksums and upgrade checks from v0.6.0, v0.6.1 and v0.7.0.
+- Platform support is unchanged from v0.7.0: Linux AMD64 and Windows AMD64 are supported; macOS AMD64 and ARM64 remain experimental. No live-provider validation is claimed.
+
 ## v0.7.0 — Embedded FeatherBrowser Web Runtime
 
 See `RELEASE_NOTES_v0.7.0.md` for upgrade notes, compatibility, platform support and known limitations.

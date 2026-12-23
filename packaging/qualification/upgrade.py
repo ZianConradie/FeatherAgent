@@ -16,6 +16,14 @@ ASSETS = {
 }
 
 
+ASSETS_070 = {
+    "linux-amd64": ("featheragent-linux-amd64.tar.gz", "29986fb8cc06cd306a77a3c5626bc9ec293e044ed318a6130729b754ccfe6ed7"),
+    "windows-amd64": ("FeatherAgent-windows-amd64.zip", "f09cfe20332899900b716865d31d689c1a06fd9205ae8c979e126382c08ab04d"),
+    "darwin-amd64": ("featheragent-darwin-amd64.zip", "9d2bde5b00d86fe4a86a9934a423733c4b920974dc16fae80e5cc79bcb0d38d7"),
+    "darwin-arm64": ("featheragent-darwin-arm64.zip", "966709d2299d9f056e91357c330073a0673fedf5ddcca59dcaaba36d8fe040cd"),
+}
+
+
 ASSETS_061 = {
     "linux-amd64": ("featheragent-linux-amd64.tar.gz", "157fcc1d66fdf799f4d0da3790fffe19369e126ed4bd7eaaaece40a233d3357d"),
     "windows-amd64": ("FeatherAgent-windows-amd64.zip", "02a624fb56ea0b7ca86f8850d0cd58a280a7401c7510a471e57352f0f5bc2bc8"),
@@ -47,10 +55,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("platform", choices=ASSETS)
     parser.add_argument("candidate", type=Path)
-    parser.add_argument("--old-archive", type=Path, help="Use an already downloaded v0.6.0 archive")
-    parser.add_argument("--old-version", choices=("v0.6.0", "v0.6.1"), default="v0.6.0")
+    parser.add_argument("--old-archive", type=Path, help="Use an already downloaded previous-release archive")
+    parser.add_argument("--old-version", choices=("v0.6.0", "v0.6.1", "v0.7.0"), default="v0.6.0")
     args = parser.parse_args()
-    name, expected = (ASSETS if args.old_version == "v0.6.0" else ASSETS_061)[args.platform]
+    assets = {"v0.6.0": ASSETS, "v0.6.1": ASSETS_061, "v0.7.0": ASSETS_070}[args.old_version]
+    name, expected = assets[args.platform]
     with tempfile.TemporaryDirectory(prefix="featheragent-upgrade-") as tmp:
         root = Path(tmp)
         old = args.old_archive
@@ -101,7 +110,7 @@ def main():
         run(install, env)
         if not windows:
             exe = prefix / "bin" / "featheragent"
-        if run([exe, "--version"], env).strip() != "v0.7.0":
+        if run([exe, "--version"], env).strip() != "v0.7.1":
             raise RuntimeError("Candidate version mismatch")
         run([exe, "--help"], env)
         for path, value in ((data_dir / "credentials.json", "credential-sentinel"),
@@ -128,7 +137,7 @@ def main():
         run(uninstall, env)
         if exe.exists() or (user / "sentinel").read_text(encoding="utf-8") != "user-data":
             raise RuntimeError("Uninstall failed or removed external user data")
-        print(f"PASS: published {args.old_version} payload upgraded to v0.7.0 and uninstalled", flush=True)
+        print(f"PASS: published {args.old_version} payload upgraded to v0.7.1 and uninstalled", flush=True)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Windows AMD64 ZIP distribution
 
-Windows AMD64 is a **supported** platform as of v0.6.1. Native automated qualification and maintainer-reported interactive manual qualification passed on Windows 11 Pro AMD64 (including the interactive TUI/GUI checklist on December 21, 2026); v0.7.0 retains those fixes and adds the embedded FeatherBrowser web runtime. See [RELEASE_NOTES_v0.7.0.md](../../RELEASE_NOTES_v0.7.0.md), [RELEASE_QUALIFICATION_V0.7.0.md](../../RELEASE_QUALIFICATION_V0.7.0.md), [RELEASE_NOTES_v0.6.1.md](../../RELEASE_NOTES_v0.6.1.md) and [RELEASE_QUALIFICATION_V0.6.1.md](../../RELEASE_QUALIFICATION_V0.6.1.md). The package is unsigned and is not a published release.
+Windows AMD64 is a **supported** platform as of v0.6.1. Native automated qualification and maintainer-reported interactive manual qualification passed on Windows 11 Pro AMD64 (including the interactive TUI/GUI checklist on December 21, 2026); v0.7.0 retains those fixes and adds the embedded FeatherBrowser web runtime, and v0.7.1 adds lazy on-demand MCP integration discovery. See [RELEASE_NOTES_v0.7.1.md](../../RELEASE_NOTES_v0.7.1.md), [RELEASE_QUALIFICATION_V0.7.1.md](../../RELEASE_QUALIFICATION_V0.7.1.md), [RELEASE_NOTES_v0.7.0.md](../../RELEASE_NOTES_v0.7.0.md), [RELEASE_QUALIFICATION_V0.7.0.md](../../RELEASE_QUALIFICATION_V0.7.0.md), [RELEASE_NOTES_v0.6.1.md](../../RELEASE_NOTES_v0.6.1.md) and [RELEASE_QUALIFICATION_V0.6.1.md](../../RELEASE_QUALIFICATION_V0.6.1.md). The package is unsigned.
 
 ## Build (maintainers)
 
