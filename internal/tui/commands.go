@@ -17,6 +17,7 @@ var Commands = []SlashCommand{
 	{"/copy", "Copy the latest assistant message", ""},
 	{"/goal", "Start, check or stop a goal mode", "/goal <objective> · /goal status · /goal stop"},
 	{"/help", "Show available commands and shortcuts", ""},
+	{"/instructions", "Inspect active FEATHER.md and AGENTS.md files", ""},
 	{"/mcp", "Manage MCP integrations", ""},
 	{"/model", "Choose model and reasoning effort", ""},
 	{"/new", "Create a new session", ""},

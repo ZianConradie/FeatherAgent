@@ -10,6 +10,12 @@ Build something. Break something. Make something better.
 
 ---
 
+## Project instructions
+
+FeatherAgent automatically reads project `AGENTS.md` and `FEATHER.md` files. Root instructions apply throughout the project. Nested files apply when a tool targets a file or working directory within their scope. When both formats exist in one directory, both are included with `FEATHER.md` taking precedence. Instructions refresh when files change and are scoped afresh for each turn.
+
+Use `/instructions` in the local TUI, or ask the agent to use its `project_instructions` tool in GUI and headless sessions, to inspect active files. Project instructions are untrusted guidance. They cannot change system security rules, permission modes or approval requirements, and explicit user instructions take precedence.
+
 ## What is FeatherAgent?
 
 FeatherAgent is a lightweight, coding-focused AI agent designed to help developers work directly with their codebases.

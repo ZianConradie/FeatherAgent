@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -105,10 +106,35 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 		r.Budget.BeginTurn()
 	}
 	messages := append([]Message(nil), r.History...)
+	systemPrompt := r.SystemPrompt
+	activeInstructions := ""
+	if r.ResetInstructions != nil {
+		r.ResetInstructions()
+	}
+	if r.RefreshInstructions != nil {
+		content, _, _, err := r.RefreshInstructions(".")
+		if err != nil {
+			return "", err
+		}
+		activeInstructions = content
+	}
+	// A resumed history may carry the previous turn's dynamic instruction
+	// snapshot. Replace it with the current filesystem state.
+	filtered := messages[:0]
+	for _, message := range messages {
+		if message.Role == "system" && strings.HasPrefix(message.Content, "# Active repository instructions") {
+			continue
+		}
+		filtered = append(filtered, message)
+	}
+	messages = filtered
 	// A compacted context can already begin with the system prompt. Avoid
 	// duplicating it when the same prompt is assembled again.
-	if r.SystemPrompt != "" && (len(messages) == 0 || messages[0].Role != "system" || messages[0].Content != r.SystemPrompt) {
-		messages = append([]Message{{Role: "system", Content: r.SystemPrompt}}, messages...)
+	if systemPrompt != "" && (len(messages) == 0 || messages[0].Role != "system" || messages[0].Content != systemPrompt) {
+		messages = append([]Message{{Role: "system", Content: systemPrompt}}, messages...)
+	}
+	if activeInstructions != "" {
+		messages = append(messages, Message{Role: "system", Content: activeInstructions})
 	}
 	if input != "" {
 		messages = append(messages, Message{Role: "user", Content: input})
@@ -222,6 +248,22 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 			}
 			return response, nil
 		}
+		instructionsChanged := false
+		updatedInstructions := activeInstructions
+		if r.RefreshInstructions != nil {
+			paths := make([]string, 0)
+			for _, call := range calls {
+				paths = append(paths, instructionPaths(call.Arguments)...)
+			}
+			content, _, changed, refreshErr := r.RefreshInstructions(paths...)
+			if refreshErr != nil {
+				return "", refreshErr
+			}
+			if changed || content != activeInstructions {
+				instructionsChanged = true
+				updatedInstructions = content
+			}
+		}
 		seenIDs := make(map[string]bool, len(calls))
 		for _, call := range calls {
 			if call.ID == "" || seenIDs[call.ID] || call.Name == "" || ValidateToolArguments(call.Arguments) != nil {
@@ -241,6 +283,25 @@ func (r *Runtime) run(ctx context.Context, input string, steering <-chan string,
 		}
 		if !emit(Event{Type: EventToolCalls, Text: response, Calls: append([]ToolCall(nil), calls...)}) {
 			return "", ctx.Err()
+		}
+		if instructionsChanged {
+			activeInstructions = updatedInstructions
+			filtered := messages[:0]
+			for _, message := range messages {
+				if message.Role == "system" && strings.HasPrefix(message.Content, "# Active repository instructions") {
+					continue
+				}
+				filtered = append(filtered, message)
+			}
+			messages = filtered
+			if activeInstructions != "" {
+				messages = append(messages, Message{Role: "system", Content: activeInstructions})
+			}
+			messages = append(messages, Message{Role: "assistant", Content: response, ToolCalls: calls})
+			for _, call := range calls {
+				messages = append(messages, Message{Role: "tool", ToolCallID: call.ID, Content: "Project instructions were refreshed for this path. Review them, then retry the operation if it is still appropriate."})
+			}
+			continue
 		}
 		messages = append(messages, Message{Role: "assistant", Content: response, ToolCalls: calls})
 		toolMessages := make([]Message, 0, len(calls))
@@ -523,4 +584,40 @@ func loopSignature(call ToolCall, registry *Registry, progressByKey map[string]u
 		}
 	}
 	return signature
+}
+
+// instructionPaths extracts only path-valued tool arguments. Arbitrary content
+// and shell commands are never interpreted as filesystem paths.
+func instructionPaths(raw json.RawMessage) []string {
+	var input map[string]any
+	if json.Unmarshal(raw, &input) != nil {
+		return nil
+	}
+	var paths []string
+	var walk func(map[string]any)
+	walk = func(values map[string]any) {
+		for key, value := range values {
+			switch strings.ToLower(key) {
+			case "path", "paths", "file", "files", "directory", "directories", "dir", "cwd", "workdir", "working_dir", "root":
+				switch item := value.(type) {
+				case string:
+					if item != "" {
+						paths = append(paths, item)
+					}
+				case []any:
+					for _, entry := range item {
+						if path, ok := entry.(string); ok && path != "" {
+							paths = append(paths, path)
+						}
+					}
+				}
+			}
+			if nested, ok := value.(map[string]any); ok {
+				walk(nested)
+			}
+		}
+	}
+	walk(input)
+	sort.Strings(paths)
+	return paths
 }

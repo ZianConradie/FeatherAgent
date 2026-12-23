@@ -19,6 +19,7 @@ import (
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/mcp"
 	"github.com/featheragent/featheragent/internal/permissions"
+	"github.com/featheragent/featheragent/internal/projectinstructions"
 	"github.com/featheragent/featheragent/internal/providers/openai"
 	"github.com/featheragent/featheragent/internal/service"
 	"github.com/featheragent/featheragent/internal/sessions"
@@ -398,6 +399,9 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 			return agent.Runtime{}, nil, nil, nil, nil, err
 		}
 	}
+	if err := configureProjectInstructions(&runtime, workingDir); err != nil {
+		return agent.Runtime{}, nil, nil, nil, nil, err
+	}
 
 	prompt, err := config.LoadPrompt()
 	if !strings.Contains(prompt, "# Execution and completion") {
@@ -434,6 +438,34 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 	ownedClose = runtime.Close
 	completed = true
 	return runtime, skillManager, clarifications, subagentManager, candidatePricing, nil
+}
+
+func configureProjectInstructions(runtime *agent.Runtime, root string) error {
+	manager, err := projectinstructions.New(root)
+	if err != nil {
+		return err
+	}
+	runtime.ResetInstructions = manager.Reset
+	runtime.RefreshInstructions = func(paths ...string) (string, []string, bool, error) {
+		snapshot, err := manager.Resolve(paths...)
+		if err != nil {
+			return "", nil, false, err
+		}
+		files := make([]string, 0, len(snapshot.Files))
+		for _, file := range snapshot.Files {
+			files = append(files, file.Path)
+		}
+		return snapshot.Content, files, snapshot.Changed, nil
+	}
+	if runtime.Registry != nil {
+		if err := runtime.Registry.Register(&tools.InstructionTool{Active: func() (string, []string, error) {
+			content, files, _, err := runtime.RefreshInstructions()
+			return content, files, err
+		}}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func pricingFromConfig(cfg config.Config) map[string]usage.Pricing {
@@ -711,6 +743,9 @@ func buildSubagentManager(cfg config.Config, workDir, sessionID string, interact
 			ApproveSkill: approveSkill, Todo: todo,
 			ArchiveSession: archiveSession, CurrentSessionID: id,
 		}); err != nil {
+			return subagents.WorkerDeps{}, err
+		}
+		if err := configureProjectInstructions(&childRuntime, workDir); err != nil {
 			return subagents.WorkerDeps{}, err
 		}
 		childRuntime.Archive = archiveSession

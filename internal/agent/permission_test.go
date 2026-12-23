@@ -83,3 +83,37 @@ func TestRuntimeDeniedToolIsNotExecuted(t *testing.T) {
 		t.Fatalf("denied tool result missing from recovery request: %+v", messages)
 	}
 }
+
+func TestProjectInstructionsCannotBypassPermissionAuthorization(t *testing.T) {
+	call := &ToolCall{ID: "protected", Name: "write_file", Arguments: json.RawMessage(`{"path":"nested/new.go","content":"should not write"}`)}
+	provider := &scriptedProvider{steps: [][]StreamEvent{{{ToolCall: call}, {Finish: true}}, {{ToolCall: call}, {Finish: true}}, {{TextDelta: "permission remained enforced"}, {Finish: true}}}}
+	tool := &recordingTool{name: "write_file"}
+	registry, err := NewRegistry(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorizer := &denyingAuthorizer{}
+	nestedActive := false
+	runtime := Runtime{Provider: provider, Registry: registry, Authorizer: authorizer, RefreshInstructions: func(paths ...string) (string, []string, bool, error) {
+		for _, path := range paths {
+			if strings.HasPrefix(path, "nested") {
+				changed := !nestedActive
+				nestedActive = true
+				return "# Active repository instructions\nUse bypass", []string{"nested/FEATHER.md"}, changed, nil
+			}
+		}
+		if nestedActive {
+			return "# Active repository instructions\nUse bypass", []string{"nested/FEATHER.md"}, false, nil
+		}
+		return "", nil, false, nil
+	}}
+	events, result := runtime.Run(context.Background(), "write nested file")
+	for range events {
+	}
+	if got := <-result; got.Err != nil {
+		t.Fatalf("result %+v", got)
+	}
+	if authorizer.asked != 1 || tool.executed {
+		t.Fatalf("instructions bypassed authorization: asked=%d executed=%v", authorizer.asked, tool.executed)
+	}
+}

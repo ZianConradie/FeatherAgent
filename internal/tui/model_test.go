@@ -1171,3 +1171,13 @@ func TestClearCommandRegisteredAndHelpDiscoverable(t *testing.T) {
 		t.Fatal("help omits /clear")
 	}
 }
+
+func TestInstructionsCommandShowsActiveProjectFiles(t *testing.T) {
+	model := New(&sessions.Runtime{Agent: agent.Runtime{RefreshInstructions: func(...string) (string, []string, bool, error) {
+		return "# Active repository instructions\nproject rules", []string{"AGENTS.md", "src/FEATHER.md"}, false, nil
+	}}})
+	model.handleInput("/instructions")
+	if !strings.Contains(model.overlay, "AGENTS.md") || !strings.Contains(model.overlay, "src/FEATHER.md") || !strings.Contains(model.overlay, "project rules") {
+		t.Fatalf("instructions overlay = %q", model.overlay)
+	}
+}
