@@ -415,11 +415,8 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		}
 		subagentManager.SetParentPrompt(prompt)
 	}
-	if mcpManager != nil {
-		if index := mcpManager.Index(); len(index) > 0 {
-			prompt = strings.TrimRight(prompt, "\n") + "\n\n" + strings.Join(index, "\n") + "\n"
-		}
-	}
+	// MCP integrations are discovered lazily through load_tool rather than
+	// listing configured servers in every ordinary task's system prompt.
 	goos, shell, syntax := tools.ShellEnvironment()
 	prompt = strings.TrimRight(prompt, "\n") + fmt.Sprintf("\n\nExecution environment: OS=%s; shell=%s (%s). Use only this shell syntax for terminal commands. Quote paths and values using its rules; use native environment-variable assignment and command chaining. The terminal workdir sets the command current directory, and the tool reports the process exit code. Do not assume Unix commands or POSIX syntax on Windows.\n", goos, shell, syntax)
 	runtime.SystemPrompt = prompt

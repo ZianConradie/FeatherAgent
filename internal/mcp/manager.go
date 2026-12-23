@@ -74,6 +74,7 @@ type Manager struct {
 	defs     map[string]config.Integration
 	enabled  map[string]bool
 	loaded   map[string]*loadedIntegration
+	loading  map[string]bool
 	lastErr  map[string]string
 	registry *agent.Registry
 	options  ManagerOptions
@@ -137,6 +138,7 @@ func NewManager(defs map[string]config.Integration, registry *agent.Registry, op
 		defs:     defs,
 		enabled:  make(map[string]bool, len(defs)),
 		loaded:   make(map[string]*loadedIntegration),
+		loading:  make(map[string]bool),
 		lastErr:  make(map[string]string),
 		registry: registry,
 		options:  options,
@@ -152,9 +154,11 @@ func NewManager(defs map[string]config.Integration, registry *agent.Registry, op
 	return m
 }
 
-// Index returns concise integration names and short descriptions for model
-// context. Full schemas are not included.
+// Index returns concise names and short descriptions of enabled integrations
+// for explicit discovery through load_tool. Full schemas are not included.
 func (m *Manager) Index() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	names := make([]string, 0, len(m.defs))
 	for name := range m.defs {
 		names = append(names, name)
@@ -162,6 +166,9 @@ func (m *Manager) Index() []string {
 	sort.Strings(names)
 	out := make([]string, 0, len(names))
 	for _, name := range names {
+		if !m.enabled[name] {
+			continue
+		}
 		description := strings.TrimSpace(m.defs[name].Description)
 		if len(description) > 160 {
 			description = description[:160] + "..."
@@ -297,11 +304,21 @@ func (m *Manager) Load(ctx context.Context, name string) (LoadResult, error) {
 		m.mu.Unlock()
 		return LoadResult{}, fmt.Errorf("integration %q is already loaded", name)
 	}
+	if m.loading[name] {
+		m.mu.Unlock()
+		return LoadResult{}, fmt.Errorf("integration %q is already loading", name)
+	}
 	if m.registry == nil {
 		m.mu.Unlock()
 		return LoadResult{}, fmt.Errorf("registry is required to load integration %q", name)
 	}
+	m.loading[name] = true
 	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.loading, name)
+		m.mu.Unlock()
+	}()
 
 	// Human authorization may legitimately take longer than a connection
 	// attempt. Wait for it under the caller's context, then apply the bounded
@@ -354,19 +371,28 @@ func (m *Manager) Load(ctx context.Context, name string) (LoadResult, error) {
 		agentTools = append(agentTools, wrappedTool)
 	}
 	cleanup := func() error { return session.Close() }
-	if len(agentTools) > 0 {
-		if err := m.registry.RegisterDynamic(agentTools, cleanup); err != nil {
-			_ = session.Close()
-			m.setLastError(name, err.Error())
-			return LoadResult{}, err
-		}
-	}
 	result := LoadResult{Name: name, Description: def.Description, Tools: names}
 	if init := session.InitializeResult(); init != nil && init.Instructions != "" {
 		result.Instructions = init.Instructions
 	}
 	m.mu.Lock()
+	// Disabling while authorization or connection was in flight must prevent
+	// late tool registration and session retention.
+	if !m.enabled[name] {
+		m.mu.Unlock()
+		_ = session.Close()
+		return LoadResult{}, fmt.Errorf("integration %q is disabled", name)
+	}
+	if len(agentTools) > 0 {
+		if err := m.registry.RegisterDynamic(agentTools, cleanup); err != nil {
+			m.mu.Unlock()
+			_ = session.Close()
+			m.setLastError(name, err.Error())
+			return LoadResult{}, err
+		}
+	}
 	m.loaded[name] = &loadedIntegration{session: session, tools: wrapped, names: names}
+	delete(m.loading, name)
 	m.mu.Unlock()
 	return result, nil
 }
@@ -567,8 +593,8 @@ type LoadToolTool struct{ Manager *Manager }
 func (t *LoadToolTool) Spec() agent.ToolSpec {
 	return agent.ToolSpec{
 		Name:        "load_tool",
-		Description: "Load a configured MCP integration by name; its tools become available this turn.",
-		Parameters:  json.RawMessage("{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"]}"),
+		Description: "With no name, list enabled MCP integrations on demand. With a name, load that integration; its tools become available this turn.",
+		Parameters:  json.RawMessage("{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"Enabled integration name; omit to list integrations.\"}}}"),
 	}
 }
 
@@ -578,6 +604,16 @@ func (t *LoadToolTool) Execute(ctx context.Context, raw json.RawMessage) (string
 	}
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return "", err
+	}
+	if strings.TrimSpace(input.Name) == "" {
+		index := t.Manager.Index()
+		if len(index) == 0 {
+			if len(t.Manager.List()) == 0 {
+				return "No MCP integrations configured.", nil
+			}
+			return "No MCP integrations enabled.", nil
+		}
+		return "Available MCP integrations:\n" + strings.Join(index, "\n") + "\n", nil
 	}
 	result, err := t.Manager.Load(ctx, input.Name)
 	if err != nil {

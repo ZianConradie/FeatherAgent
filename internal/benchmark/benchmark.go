@@ -391,7 +391,8 @@ func (h *Harness) composePrompt() string {
 	// Match production runtime prompt construction:
 	// 1. Load prompt from config (CORE.md + SOUL.md)
 	// 2. Append execution/completion guidance if not present
-	// 3. Append skill index, subagent index, MCP index
+	// 3. Append skill index and subagent index (MCP integrations are discovered
+	//    lazily through load_tool rather than listed in the system prompt)
 	// 4. Append shell environment info
 	parts := []string{CorePrompt, SoulPrompt}
 	// Add completion prompt if not already in the core/soul prompt
@@ -403,9 +404,6 @@ func (h *Harness) composePrompt() string {
 	}
 	if index := h.Subagents.Index(); index != "" {
 		parts = append(parts, index)
-	}
-	if index := h.MCP.Index(); len(index) > 0 {
-		parts = append(parts, strings.Join(index, "\n"))
 	}
 	// Add shell environment info (matches production runtime)
 	parts = append(parts, shellEnvFragment())
@@ -431,7 +429,7 @@ func (h *Harness) ProfileComponents() ProfileComponents {
 		ShellInfo:        shellEnvFragment(),
 		SkillIndex:       h.Skills.Index(),
 		SubagentIndex:    h.Subagents.Index(),
-		MCPIndex:         strings.Join(h.MCP.Index(), "\n"),
+		MCPIndex:         "",
 	}
 }
 
@@ -1013,7 +1011,7 @@ func (h *Harness) Survey() Overhead {
 	overhead := Overhead{
 		CorePrompt: h.Counter.CountText(CorePrompt), SoulPrompt: h.Counter.CountText(SoulPrompt),
 		SkillIndex: h.Counter.CountText(h.Skills.Index()), SubagentIndex: h.Counter.CountText(h.Subagents.Index()),
-		MCPIndex:    h.Counter.CountText(strings.Join(h.MCP.Index(), "\n")),
+		MCPIndex:    0,
 		TotalPrompt: breakdown.Prompt, ToolSchemas: breakdown.Tools, ToolTotal: breakdown.Total,
 		ToolByName: map[string]int{},
 	}
