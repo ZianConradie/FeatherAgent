@@ -2082,6 +2082,27 @@ func (m *Model) handleInput(text string) tea.Cmd {
 		return nil
 	case text == "/help":
 		m.overlay = commandHelpText()
+	case text == "/instructions":
+		if m.runtime == nil || m.runtime.Agent.RefreshInstructions == nil {
+			m.status = "Ask the agent to use the project_instructions tool to inspect active project guidance"
+			break
+		}
+		content, files, _, err := m.runtime.Agent.RefreshInstructions()
+		if err != nil {
+			m.overlay = "Could not inspect project instructions: " + err.Error()
+			break
+		}
+		if len(files) == 0 {
+			m.overlay = "No project instruction files are active."
+			break
+		}
+		var out strings.Builder
+		out.WriteString("Active project instruction files:\n")
+		for _, file := range files {
+			out.WriteString("- " + file + "\n")
+		}
+		out.WriteString("\n" + content)
+		m.overlay = out.String()
 	case text == "/new":
 		if m.executionAPI != nil {
 			previous := m.attachment

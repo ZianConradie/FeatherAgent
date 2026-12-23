@@ -208,3 +208,56 @@ func TestConfiguredRuntimeRejectsMissingMainProfile(t *testing.T) {
 		t.Fatal("expected configuration error for missing main profile")
 	}
 }
+
+func TestBuildAttachesScopedProjectInstructionsAndInspector(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "project")
+	if err := os.MkdirAll(filepath.Join(work, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "AGENTS.md"), []byte("root-guidance"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "src", "FEATHER.md"), []byte("nested-guidance"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "config"))
+	store := sessions.NewStore(filepath.Join(root, "sessions"))
+	meta, err := store.Create(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker, err := usage.NewTracker(usage.NewStore(filepath.Join(root, "usage.jsonl")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := BuildResult(work, meta.ID, false, false, store, tracker, tokens.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer built.Runtime.Close()
+	if built.Runtime.RefreshInstructions == nil || built.Runtime.ResetInstructions == nil {
+		t.Fatal("instruction lifecycle is not attached to runtime")
+	}
+	tool, ok := built.Runtime.Registry.Get("project_instructions")
+	if !ok {
+		t.Fatal("instruction inspector tool is not registered")
+	}
+	content, files, changed, err := built.Runtime.RefreshInstructions(".")
+	if err != nil || !strings.Contains(content, "root-guidance") || strings.Contains(content, "nested-guidance") || len(files) != 1 {
+		t.Fatalf("root scope = %q %v %v", content, files, err)
+	}
+	content, files, changed, err = built.Runtime.RefreshInstructions(filepath.Join(work, "src", "file.go"))
+	if err != nil || !changed || !strings.Contains(content, "nested-guidance") || len(files) != 2 {
+		t.Fatalf("nested scope = %q %v %v", content, files, err)
+	}
+	output, err := tool.Execute(t.Context(), []byte(`{}`))
+	if err != nil || !strings.Contains(output, "src/FEATHER.md") {
+		t.Fatalf("inspector output %q, %v", output, err)
+	}
+	built.Runtime.ResetInstructions()
+	content, _, _, err = built.Runtime.RefreshInstructions(".")
+	if err != nil || strings.Contains(content, "nested-guidance") {
+		t.Fatalf("nested guidance leaked across turns: %q %v", content, err)
+	}
+}

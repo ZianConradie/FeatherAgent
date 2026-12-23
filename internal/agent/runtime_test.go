@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -312,4 +313,68 @@ func (p *blockingProvider) Stream(ctx context.Context, _ Request) (<-chan Stream
 		close(errs)
 	}()
 	return out, errs
+}
+
+func TestRuntimeLoadsNestedInstructionsBeforeExecutingScopedTool(t *testing.T) {
+	order := []string{}
+	call := func(id string) *ToolCall {
+		return &ToolCall{ID: id, Name: "edit", Arguments: json.RawMessage(`{"path":"src/file.go"}`)}
+	}
+	provider := &scriptedProvider{steps: [][]StreamEvent{
+		{{ToolCall: call("first")}, {Finish: true}},
+		{{ToolCall: call("second")}, {Finish: true}},
+		{{TextDelta: "done"}, {Finish: true}},
+	}}
+	registry, err := NewRegistry(testTool{"edit", &order})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "# Active repository instructions\nroot rules"
+	nested := "# Active repository instructions\nroot rules\nnested rules"
+	activeNested := false
+	refresh := func(paths ...string) (string, []string, bool, error) {
+		for _, path := range paths {
+			if strings.HasPrefix(path, "src") {
+				changed := !activeNested
+				activeNested = true
+				return nested, []string{"AGENTS.md", "src/FEATHER.md"}, changed, nil
+			}
+		}
+		if activeNested {
+			return nested, []string{"AGENTS.md", "src/FEATHER.md"}, false, nil
+		}
+		return root, []string{"AGENTS.md"}, false, nil
+	}
+	runtime := Runtime{Provider: provider, Registry: registry, SystemPrompt: "base", RefreshInstructions: refresh}
+	events, result := runtime.Run(context.Background(), "change src/file.go")
+	for range events {
+	}
+	if got := <-result; got.Err != nil || got.Text != "done" {
+		t.Fatalf("result %+v", got)
+	}
+	if !reflect.DeepEqual(order, []string{"edit"}) {
+		t.Fatalf("tool ran before nested instructions were provided: %v", order)
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if len(provider.requests) != 3 {
+		t.Fatalf("provider calls %d", len(provider.requests))
+	}
+	found := false
+	for _, message := range provider.requests[1].Messages {
+		if message.Role == "system" && strings.Contains(message.Content, "nested rules") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("nested instructions missing from retry request: %+v", provider.requests[1].Messages)
+	}
+}
+
+func TestInstructionPathExtractionOnlyUsesPathFields(t *testing.T) {
+	got := instructionPaths(json.RawMessage(`{"path":"src/a.go","content":"secret/not-a-path","cwd":"pkg","files":["a","b"],"nested":{"directory":"docs"}}`))
+	want := []string{"a", "b", "docs", "pkg", "src/a.go"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("paths = %#v", got)
+	}
 }

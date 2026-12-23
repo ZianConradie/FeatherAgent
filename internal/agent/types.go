@@ -434,8 +434,11 @@ type Runtime struct {
 	Budget               BudgetGate
 	Mailbox              Mailbox
 	InvalidateContext    func()
-	RetryBase            time.Duration
-	Close                func() error
+	// RefreshInstructions resolves newly relevant project instruction scopes.
+	RefreshInstructions func(paths ...string) (content string, files []string, changed bool, err error)
+	ResetInstructions   func()
+	RetryBase           time.Duration
+	Close               func() error
 	// OnTurnEnd removes tools registered dynamically during the turn.
 	OnTurnEnd func()
 	// MCP holds an optional integration manager for interface overlays.
