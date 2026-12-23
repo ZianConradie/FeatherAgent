@@ -39,7 +39,7 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 
 ## Milestone 9 — Embedded FeatherBrowser integration
 
-**Status: complete and released as v0.7.0 (release qualification in `RELEASE_QUALIFICATION_V0.7.0.md`); v0.7.1 adds the Issue #7 lazy MCP discovery fix (release qualification in `RELEASE_QUALIFICATION_V0.7.1.md`).** v0.7.0 aligns the application/frontend version, retains the v0.6.1 Windows qualification/security fixes, exposes all documented extract/browse/crawl tool arguments in the model-facing schemas, bounds browse changed/removed lists and recall search/revision output, and ships the Linux uninstaller. Automated native CI evidence is recorded in `RELEASE_QUALIFICATION_V0.7.0.md` and `docs/featherbrowser-integration.md`.
+**Status: complete and released as v0.7.0 (release qualification in `RELEASE_QUALIFICATION_V0.7.0.md`); v0.7.1 adds the Issue #7 lazy MCP discovery fix (release qualification in `RELEASE_QUALIFICATION_V0.7.1.md`), and v0.7.2 fixes Issue #8 tool pane lifecycle handling.** v0.7.0 aligns the application/frontend version, retains the v0.6.1 Windows qualification/security fixes, exposes all documented extract/browse/crawl tool arguments in the model-facing schemas, bounds browse changed/removed lists and recall search/revision output, and ships the Linux uninstaller. Automated native CI evidence is recorded in `RELEASE_QUALIFICATION_V0.7.0.md` and `docs/featherbrowser-integration.md`.
 
 
 - FeatherBrowser v0.1.0 components were copied and adapted into `internal/featherbrowser/` at upstream commit `9ec6349e716a1b5a1adfb219870771b936076278`; provenance and local changes are recorded in `internal/featherbrowser/UPSTREAM.md`. Users do not install FeatherBrowser separately.

@@ -19,7 +19,7 @@ import (
 // APIs that require a descriptive client identity (for example Wikimedia).
 // FeatherAgent integration: upstream identifies as FeatherBrowser only; the
 // embedded runtime names FeatherAgent and retains upstream attribution.
-const UserAgent = "FeatherAgent/0.7.1 (embedded FeatherBrowser/0.1.0; https://github.com/ZianConradie/FeatherBrowser)"
+const UserAgent = "FeatherAgent/0.7.2 (embedded FeatherBrowser/0.1.0; https://github.com/ZianConradie/FeatherBrowser)"
 
 // HTTPDoer is the shared bounded HTTP client used by real provider adapters.
 type HTTPDoer interface {

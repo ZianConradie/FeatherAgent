@@ -2,6 +2,18 @@
 
 All notable changes for FeatherAgent are documented here.
 
+## v0.7.2 — Tool Discovery and Pane Lifecycle
+
+See [RELEASE_NOTES_v0.7.2.md](RELEASE_NOTES_v0.7.2.md).
+
+### Fixed
+- Tool panes now finish on completion, failure or cancellation. Late events cannot reopen removed or completed panes, including after restoration.
+- Improved pane cleanup and subagent isolation in the terminal and desktop interfaces.
+- Retains Issue #7's lazy MCP discovery through `load_tool`, including disabled integration filtering and concurrent-load protection.
+
+### Changed
+- Application and frontend version metadata aligned to 0.7.2.
+
 ## v0.7.1 — Lazy MCP Integration Discovery
 
 See `RELEASE_NOTES_v0.7.1.md` for upgrade notes, compatibility, platform support and known limitations.
