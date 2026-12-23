@@ -72,39 +72,41 @@ func (m *Manager) Resolve(paths ...string) (Snapshot, error) {
 		if raw == "" {
 			raw = "."
 		}
-		candidate := raw
-		if !filepath.IsAbs(candidate) {
-			candidate = filepath.Join(m.root, candidate)
+		target := raw
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(m.root, target)
 		}
-		candidate, err := filepath.Abs(candidate)
+		target, err := filepath.Abs(target)
 		if err != nil {
 			continue
 		}
-		candidate = filepath.Clean(candidate)
-		if !within(m.root, candidate) {
-			continue
-		}
-		info, err := os.Stat(candidate)
-		for err != nil && candidate != m.root {
-			parent := filepath.Dir(candidate)
-			if parent == candidate {
-				break
+		target = filepath.Clean(target)
+		info, statErr := os.Stat(target)
+		if statErr != nil {
+			// New files and directories inherit the nearest existing parent scope.
+			probe := target
+			for statErr != nil {
+				parent := filepath.Dir(probe)
+				if parent == probe {
+					break
+				}
+				probe = parent
+				info, statErr = os.Stat(probe)
 			}
-			candidate = parent
-			info, err = os.Stat(candidate)
+			if statErr != nil {
+				continue
+			}
+			target = probe
+		} else if !info.IsDir() {
+			target = filepath.Dir(target)
 		}
-		if err != nil {
-			continue
-		}
-		if !info.IsDir() {
-			candidate = filepath.Dir(candidate)
-		}
-		realCandidate, err := filepath.EvalSymlinks(candidate)
+		// Resolve aliases such as macOS /var -> /private/var before comparing
+		// with the canonical root. This also rejects symlink escapes.
+		realCandidate, err := filepath.EvalSymlinks(target)
 		if err != nil || !within(m.root, realCandidate) {
 			continue
 		}
-		candidate = filepath.Clean(realCandidate)
-		for dir := candidate; within(m.root, dir); dir = filepath.Dir(dir) {
+		for dir := filepath.Clean(realCandidate); within(m.root, dir); dir = filepath.Dir(dir) {
 			m.directories[dir] = true
 			if dir == m.root {
 				break

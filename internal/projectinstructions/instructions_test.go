@@ -192,3 +192,21 @@ func TestRefreshDetectsSameSizeContentChangeWithRestoredTimestamp(t *testing.T) 
 		t.Fatalf("same-size refresh = %+v %v", snapshot, err)
 	}
 }
+
+func TestCanonicalRootAlsoDiscoversThroughSymlinkAlias(t *testing.T) {
+	realRoot, aliasParent := t.TempDir(), t.TempDir()
+	put(t, filepath.Join(realRoot, "AGENTS.md"), "root")
+	put(t, filepath.Join(realRoot, "nested", "FEATHER.md"), "nested alias")
+	alias := filepath.Join(aliasParent, "project")
+	if err := os.Symlink(realRoot, alias); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	manager, err := New(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := manager.Resolve(filepath.Join(alias, "nested", "new.go"))
+	if err != nil || !strings.Contains(snapshot.Content, "nested alias") {
+		t.Fatalf("alias scope = %+v %v", snapshot, err)
+	}
+}
