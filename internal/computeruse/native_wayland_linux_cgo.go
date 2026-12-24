@@ -392,23 +392,35 @@ func (p *portalWayland) reusableAvailable(ctx context.Context) bool {
 }
 
 func (p *portalWayland) startSession(ctx context.Context, restoreToken string) (*portalDesktopSession, error) {
+	// The portal associates a Session with the D-Bus connection that created it.
+	// Keep one connection for CreateSession, configuration, Start and the
+	// PipeWire remote. Closing the connection after each request makes later
+	// calls fail with Invalid session and also discards the session's Closed
+	// signal subscription.
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		return nil, fmt.Errorf("connect to desktop portal: %w", err)
+	}
 	requestToken := func(prefix string) string { return fmt.Sprintf("featheragent_%s_%d", prefix, portalTokenID.Add(1)) }
-	created, err := portalRequestCall(ctx, portalRemote+".CreateSession", map[string]dbus.Variant{
+	created, err := portalRequestCall(ctx, conn, portalRemote+".CreateSession", map[string]dbus.Variant{
 		"handle_token":         dbus.MakeVariant(requestToken("create")),
 		"session_handle_token": dbus.MakeVariant(requestToken("session")),
 	})
 	if err != nil {
+		_ = conn.Close()
 		return nil, fmt.Errorf("create RemoteDesktop session: %w", err)
 	}
 	handle, ok := created["session_handle"].Value().(string)
 	if !ok || !dbus.ObjectPath(handle).IsValid() {
+		_ = conn.Close()
 		return nil, errors.New("RemoteDesktop portal returned an invalid session handle")
 	}
 	path := dbus.ObjectPath(handle)
 	opened := false
 	defer func() {
 		if !opened {
-			closePortalSession(path)
+			closePortalSessionOnConn(conn, path)
+			_ = conn.Close()
 		}
 	}()
 	availableDevices, err := portalUintProperty(ctx, portalRemote, "AvailableDeviceTypes")
@@ -425,7 +437,7 @@ func (p *portalWayland) startSession(ctx context.Context, restoreToken string) (
 	if restoreToken != "" {
 		selectDevices["restore_token"] = dbus.MakeVariant(restoreToken)
 	}
-	if _, err = portalRequestCall(ctx, portalRemote+".SelectDevices", path, selectDevices); err != nil {
+	if _, err = portalRequestCall(ctx, conn, portalRemote+".SelectDevices", path, selectDevices); err != nil {
 		return nil, fmt.Errorf("select RemoteDesktop devices: %w", err)
 	}
 	sources := map[string]dbus.Variant{
@@ -442,16 +454,17 @@ func (p *portalWayland) startSession(ctx context.Context, restoreToken string) (
 			sources["cursor_mode"] = dbus.MakeVariant(uint32(1))
 		}
 	}
-	if _, err = portalRequestCall(ctx, portalScreenCast+".SelectSources", path, sources); err != nil {
+	if _, err = portalRequestCall(ctx, conn, portalScreenCast+".SelectSources", path, sources); err != nil {
 		return nil, fmt.Errorf("select ScreenCast sources: %w", err)
 	}
-	started, err := portalRequestCall(ctx, portalRemote+".Start", path, "", map[string]dbus.Variant{"handle_token": dbus.MakeVariant(requestToken("start"))})
+	started, err := portalRequestCall(ctx, conn, portalRemote+".Start", path, "", map[string]dbus.Variant{"handle_token": dbus.MakeVariant(requestToken("start"))})
 	if err != nil {
 		return nil, fmt.Errorf("start authorized Wayland desktop session: %w", err)
 	}
 	devices, ok := started["devices"].Value().(uint32)
 	if !ok || devices&(portalPointer|portalKeyboard) == 0 {
-		return nil, errors.New("Wayland portal did not grant pointer or keyboard access")
+		value, present := started["devices"]
+		return nil, fmt.Errorf("Wayland portal did not grant pointer or keyboard access (devices_present=%t devices_type=%T devices_mask=0x%x)", present, value.Value(), devices)
 	}
 	streams, ok := portalStreams(started["streams"].Value())
 	if !ok || len(streams) != 1 {
@@ -462,19 +475,13 @@ func (p *portalWayland) startSession(ctx context.Context, restoreToken string) (
 		return nil, errors.New("Wayland portal returned invalid logical display size")
 	}
 	var fd int
-	conn, err := dbus.ConnectSessionBus()
-	if err != nil {
-		return nil, fmt.Errorf("connect to PipeWire portal fd: %w", err)
-	}
 	call := conn.Object(portalDesktopName, portalDesktopPath).CallWithContext(ctx, portalScreenCast+".OpenPipeWireRemote", 0, path, map[string]dbus.Variant{})
 	if err = call.Store(&fd); err != nil {
-		_ = conn.Close()
 		return nil, fmt.Errorf("open portal PipeWire remote: %w", err)
 	}
 	pw, err := pipewire.NewStreamTarget(fd, stream.nodeID, stream.serial, uint32(stream.size.X), uint32(stream.size.Y))
 	_ = closeFD(fd)
 	if err != nil {
-		_ = conn.Close()
 		return nil, fmt.Errorf("connect to authorized PipeWire stream: %w", err)
 	}
 	pw.Start()
@@ -491,20 +498,17 @@ func (p *portalWayland) startSession(ctx context.Context, restoreToken string) (
 	select {
 	case <-ctx.Done():
 		_ = pw.Close()
-		_ = conn.Close()
 		return nil, ctx.Err()
 	case result := <-formatCh:
 		format, err = result.format, result.err
 	}
 	if err != nil {
 		_ = pw.Close()
-		_ = conn.Close()
 		return nil, fmt.Errorf("negotiate portal PipeWire stream: %w", err)
 	}
 	frameBytes := uint64(format.Width) * uint64(format.Height) * 4
 	if format.Width == 0 || format.Height == 0 || frameBytes > maxPortalFrame {
 		_ = pw.Close()
-		_ = conn.Close()
 		return nil, fmt.Errorf("portal frame dimensions %dx%d exceed the %d-byte raw frame limit", format.Width, format.Height, maxPortalFrame)
 	}
 	s := &portalDesktopSession{
@@ -516,7 +520,7 @@ func (p *portalWayland) startSession(ctx context.Context, restoreToken string) (
 		s.restoreToken = restore
 	}
 	if err = s.watchClose(); err != nil {
-		_ = s.close(true)
+		_ = pw.Close()
 		return nil, err
 	}
 	go s.readFrames()
@@ -707,14 +711,10 @@ func (s *portalDesktopSession) close(closePortal bool) error {
 	return result
 }
 
-func portalRequestCall(ctx context.Context, method string, args ...any) (map[string]dbus.Variant, error) {
-	conn, err := dbus.ConnectSessionBus()
-	if err != nil {
-		return nil, fmt.Errorf("connect to desktop portal: %w", err)
-	}
-	defer conn.Close()
+func portalRequestCall(ctx context.Context, conn *dbus.Conn, method string, args ...any) (map[string]dbus.Variant, error) {
 	signals := make(chan *dbus.Signal, 4)
 	conn.Signal(signals)
+	defer conn.RemoveSignal(signals)
 	match := []dbus.MatchOption{dbus.WithMatchInterface(portalRequest), dbus.WithMatchMember("Response")}
 	if err := conn.AddMatchSignal(match...); err != nil {
 		return nil, err
@@ -781,14 +781,13 @@ func portalUintProperty(ctx context.Context, iface, property string) (uint32, er
 	return u, nil
 }
 
-func closePortalSession(path dbus.ObjectPath) {
-	conn, err := dbus.ConnectSessionBus()
-	if err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		_ = conn.Object(portalDesktopName, path).CallWithContext(ctx, "org.freedesktop.portal.Session.Close", 0).Err
-		cancel()
-		_ = conn.Close()
+func closePortalSessionOnConn(conn *dbus.Conn, path dbus.ObjectPath) {
+	if conn == nil || path == "" || !path.IsValid() {
+		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	_ = conn.Object(portalDesktopName, path).CallWithContext(ctx, "org.freedesktop.portal.Session.Close", 0).Err
+	cancel()
 }
 
 func closeFD(fd int) error {
