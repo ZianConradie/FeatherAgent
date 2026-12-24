@@ -17,14 +17,14 @@ type Display struct {
 	Primary bool            `json:"primary"`
 }
 type Capabilities struct {
-	Platform                string    `json:"platform"`
-	Session                 string    `json:"session"`
-	Supported               bool      `json:"supported"`
-	Screenshot              bool      `json:"screenshot"`
-	WindowCapture           bool      `json:"window_capture"`
-	Mouse                   bool      `json:"mouse"`
-	Keyboard                bool      `json:"keyboard"`
-	SessionReuse            bool      `json:"session_reuse,omitempty"`
+	Platform      string `json:"platform"`
+	Session       string `json:"session"`
+	Supported     bool   `json:"supported"`
+	Screenshot    bool   `json:"screenshot"`
+	WindowCapture bool   `json:"window_capture"`
+	Mouse         bool   `json:"mouse"`
+	Keyboard      bool   `json:"keyboard"`
+	SessionReuse  bool   `json:"session_reuse,omitempty"`
 	// PersistentAuthorization reports backend support for requesting a
 	// persistent grant. The operating system or compositor still decides
 	// whether to grant it.
