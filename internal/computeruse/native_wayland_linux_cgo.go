@@ -33,10 +33,11 @@ const (
 	portalKeyboard       = uint32(1)
 	portalPointer        = uint32(2)
 	maxPortalFrame       = 32 << 20
-	portalKeyringService = "FeatherAgent Wayland Desktop Authorization"
 	portalKeyringEnabled = "persistent-consent-enabled"
 	portalKeyringToken   = "remote-desktop-restore-token"
 )
+
+var portalKeyringService = "FeatherAgent Wayland Desktop Authorization"
 
 var portalTokenID atomic.Uint64
 
@@ -503,11 +504,12 @@ func (p *portalWayland) ensureSession(ctx context.Context) (*portalDesktopSessio
 	persistent := false
 	if persistentPortalAuthorizationEnabled() {
 		persistent = true
-		if restoreToken == "" {
-			if stored, tokenErr := takePortalRestoreToken(); tokenErr == nil {
+		// A previous session's token is single-use even when an in-memory copy
+		// exists. Remove the credential-store copy before passing either copy to
+		// the portal so a failed restore cannot leave a stale second token behind.
+		if stored, tokenErr := takePortalRestoreToken(); tokenErr == nil {
+			if restoreToken == "" {
 				restoreToken = stored
-				// Portal restore tokens are single-use, so remove the old token
-				// before handing it to the portal. Start returns its replacement.
 			}
 		}
 	}

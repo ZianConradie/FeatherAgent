@@ -8,6 +8,7 @@ import (
 	"image"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	keyring "github.com/zalando/go-keyring"
@@ -26,6 +27,72 @@ func TestLiveWaylandPortalCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("current compositor capabilities: %+v", caps)
+}
+
+// TestLiveWaylandPersistentRestoreAcrossProcessRestart is a manually gated
+// acceptance test. Run stage=grant, exit that Go test process, then run
+// stage=restore in a fresh process. GNOME consent remains a human decision.
+func TestLiveWaylandPersistentRestoreAcrossProcessRestart(t *testing.T) {
+	stage := os.Getenv("FEATHER_TEST_LIVE_WAYLAND_PERSISTENT_STAGE")
+	if stage == "" {
+		t.Skip("set FEATHER_TEST_LIVE_WAYLAND_PERSISTENT_STAGE=grant or restore for an interactive GNOME acceptance test")
+	}
+	if stage != "grant" && stage != "restore" {
+		t.Fatalf("invalid acceptance stage %q", stage)
+	}
+	if sessionType() != "wayland" {
+		t.Skip("current session is not Wayland")
+	}
+	originalService := portalKeyringService
+	portalKeyringService = "FeatherAgent Wayland Persistence Acceptance Test"
+	defer func() { portalKeyringService = originalService }()
+	keepToken := false
+	defer func() {
+		if !keepToken {
+			_ = clearPortalPersistentAuthorization()
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	backend := newNativeWaylandBackend().(*portalWayland)
+	defer backend.Close()
+	if stage == "grant" {
+		state, err := backend.SetPersistentAuthorization(ctx, true)
+		if err != nil || !state.Enabled {
+			t.Fatalf("enable persistent authorization state=%+v err=%v", state, err)
+		}
+		result, err := backend.Screenshot(ctx, "")
+		if err != nil {
+			t.Fatalf("first fixture screenshot failed: %v", err)
+		}
+		if len(result.Screenshot) == 0 {
+			t.Fatal("first portal capture was empty")
+		}
+		clear(result.Screenshot)
+		state, err = backend.Authorization(ctx)
+		if err != nil || !state.TokenSaved {
+			t.Fatalf("portal did not return a securely saved restore token: state=%+v err=%v", state, err)
+		}
+		keepToken = true
+		t.Log("first portal capture succeeded; exit this process before running stage=restore")
+		return
+	}
+	state, err := backend.Authorization(ctx)
+	if err != nil || !state.Enabled || !state.TokenSaved {
+		t.Fatalf("restore stage lacks stored authorization: state=%+v err=%v", state, err)
+	}
+	result, err := backend.Screenshot(ctx, "")
+	if err != nil {
+		t.Fatalf("portal did not restore the prior session without another consent dialog: %v", err)
+	}
+	if len(result.Screenshot) == 0 {
+		t.Fatal("restored portal capture was empty")
+	}
+	clear(result.Screenshot)
+	if _, err := backend.SetPersistentAuthorization(ctx, false); err != nil {
+		t.Fatalf("clear local persistent authorization: %v", err)
+	}
+	t.Log("fresh process restored the authorized portal session and revoked FeatherAgent's local token")
 }
 
 func TestKeyMappingsAcceptAliasesShortcutsAndPunctuation(t *testing.T) {
