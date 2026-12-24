@@ -28,7 +28,7 @@ func TestLiveWaylandPortalCapabilities(t *testing.T) {
 }
 
 func TestKeyMappingsAcceptAliasesShortcutsAndPunctuation(t *testing.T) {
-	for name, want := range map[string]uint32{"SUPER": 0xffeb, "CTRL": 0xffe3, "ALT": 0xffe9, "right_shift": 0xffe2, "A": 0x61, "7": 0x37, "MINUS": 0x2d, "BRACKETLEFT": 0x5b, "F12": 0xffc9, "Arrow_Left": 0xff51, "INSERT": 0xff63} {
+	for name, want := range map[string]uint32{"SUPER": 0xffeb, "META": 0xffeb, "CTRL": 0xffe3, "ALT": 0xffe9, "right_shift": 0xffe2, "A": 0x61, "7": 0x37, "MINUS": 0x2d, "BRACKETLEFT": 0x5b, "F12": 0xffc9, "Arrow_Left": 0xff51, "INSERT": 0xff63} {
 		got, ok := namedKeysym(name)
 		if !ok || got != want {
 			t.Errorf("namedKeysym(%q)=(%#x,%v), want %#x", name, got, ok, want)
