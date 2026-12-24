@@ -2,7 +2,7 @@
 
 FeatherAgent registers `computer_use` through the standard tool registry. `internal/computeruse.Backend` is the replacement boundary. The runtime selects a native backend while tests can inject deterministic mocks.
 
-The tool supports capability discovery, display enumeration, screenshot capture, pointer movement, clicks, scrolling, dragging, text entry and key chords. Coordinates use the selected display's reported desktop coordinate bounds. Screenshot images are capped at 8 MiB after JPEG compression and resized to at most 1280×900 before delivery.
+The tool supports capability discovery, display enumeration, screenshot capture, pointer movement, clicks, scrolling, dragging, text entry and key chords. Coordinates use the selected display's reported desktop coordinate bounds. Screenshot images are capped at 8 MiB after JPEG compression and resized to at most 1280×900 before delivery. Screenshot results include the delivered image dimensions and the display's desktop bounds. For a delivered image point `(px, py)`, use `x = display_bounds.Min.X + px * (display_bounds.Max.X - display_bounds.Min.X) / screenshot_width` and `y = display_bounds.Min.Y + py * (display_bounds.Max.Y - display_bounds.Min.Y) / screenshot_height` to recover desktop coordinates. This mapping accounts for screenshot downscaling.
 
 Screenshots are sent in the next model request as an OpenAI-compatible multimodal `image_url` part. This requires a configured multimodal model or endpoint. Image bytes are omitted from message JSON, gateway snapshots and session archives; stale screenshots are dropped after one successful provider round. Screenshots are not logged as tool output. Visible screen content is untrusted data.
 
@@ -12,13 +12,13 @@ Desktop-changing actions use FeatherAgent's normal permission authorizer. In man
 
 | Platform/session | Implemented capability | Verification status | Notes |
 |---|---|---|---|
-| Linux X11 | Screenshot via `kbinani/screenshot`; pointer/keyboard via XTEST | Unit/mocked tests only on this host; no X server or Xvfb is installed | Requires an authorized `DISPLAY` and XTEST. Text entry currently supports US-layout ASCII; key mappings assume common Xorg keycodes. |
+| Linux X11 | Screenshot via `kbinani/screenshot`; pointer/keyboard via XTEST | Verified against isolated 800×600 Xvfb fixture on this host | Fixture verifies captured controlled window pixels, root-bound clipping, click and key events, pointer coordinates, and cancellation. Requires an authorized `DISPLAY` and XTEST. Text entry currently supports US-layout ASCII; key mappings assume common Xorg keycodes. |
 | Linux Wayland | Screenshot portal with interactive OS consent | Portal path implemented, not exercised on this host | Display enumeration and input are unavailable. Input reports unsupported because compositor RemoteDesktop portal sessions are not implemented. |
 | Windows | GDI screenshot; `SendInput` mouse/keyboard | Cross-compiled only; native fixture test pending Windows CI | Display bounds use native monitor enumeration. Secure desktop and other sessions are inaccessible. |
 | macOS | CoreGraphics screenshot; CGEvent input | Native CGO source implemented; not compiled or exercised on this Linux host | Requires CGO, Screen Recording permission for capture, and Accessibility permission for input. Native macOS CI is needed. |
 | Headless | Capability reporting | Verified by unit tests | Reports no graphical session and rejects capture/input. |
 
-Native adapters operate only in the process's current authorized desktop session and do not attempt to switch sessions or bypass OS permissions. Window-specific capture is not implemented. Linux text entry rejects characters it cannot map safely. Display scale is currently reported as 1; native high-DPI behavior requires platform fixture verification.
+Native adapters operate only in the process's current authorized desktop session and do not attempt to switch sessions or bypass OS permissions. Window-specific capture is not implemented. Linux text entry rejects characters it cannot map safely. Display scale is currently reported as 1; native high-DPI behavior requires platform fixture verification. Linux X11 display rectangles are clipped to the server root drawable so Xinerama geometry cannot expose unreachable coordinates.
 
 ## Qualification
 

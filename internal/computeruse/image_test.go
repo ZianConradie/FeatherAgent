@@ -31,6 +31,26 @@ func TestEncodeScreenshotBoundsAndJPEG(t *testing.T) {
 		t.Fatalf("scaled bounds %v", bounds)
 	}
 }
+
+func TestScaledScreenshotDimensionsPreserveAspectRatio(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		w, h         int
+		wantW, wantH int
+	}{
+		{name: "within limit", w: 640, h: 480, wantW: 640, wantH: 480},
+		{name: "width limited", w: 2000, h: 1000, wantW: 1280, wantH: 640},
+		{name: "height limited", w: 1000, h: 2000, wantW: 450, wantH: 900},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w, h := scaledScreenshotDimensions(test.w, test.h)
+			if w != test.wantW || h != test.wantH {
+				t.Fatalf("scaled dimensions=%dx%d, want %dx%d", w, h, test.wantW, test.wantH)
+			}
+		})
+	}
+}
+
 func BenchmarkEncodeScreenshot(b *testing.B) {
 	src := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
 	for y := 0; y < 1080; y += 8 {

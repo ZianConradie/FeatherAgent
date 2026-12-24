@@ -78,6 +78,7 @@ func (Native) Act(ctx context.Context, a Action) (Result, error) {
 		if clicks == 0 {
 			clicks = 1
 		}
+		err = move(a.X, a.Y)
 		for i := 0; i < clicks && err == nil; i++ {
 			err = send(xproto.ButtonPress, button, a.X, a.Y)
 			if err == nil {
@@ -85,6 +86,7 @@ func (Native) Act(ctx context.Context, a Action) (Result, error) {
 			}
 		}
 	case "scroll":
+		err = move(a.X, a.Y)
 		buttonY := byte(0)
 		if a.DeltaY < 0 {
 			buttonY = 4
@@ -119,7 +121,10 @@ func (Native) Act(ctx context.Context, a Action) (Result, error) {
 		if button == 0 {
 			button = 1
 		}
-		err = send(xproto.ButtonPress, button, a.X, a.Y)
+		err = move(a.X, a.Y)
+		if err == nil {
+			err = send(xproto.ButtonPress, button, a.X, a.Y)
+		}
 		if err == nil {
 			err = move(a.ToX, a.ToY)
 		}

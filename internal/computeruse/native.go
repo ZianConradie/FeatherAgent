@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"runtime"
 	"sync"
 
@@ -40,6 +41,9 @@ func (Native) Displays(ctx context.Context) ([]Display, error) {
 	}
 	if runtime.GOOS == "linux" && getenv("DISPLAY") == "" {
 		return nil, errors.New("no graphical display is available")
+	}
+	if runtime.GOOS == "linux" {
+		return linuxDisplays(ctx)
 	}
 	count := screenshot.NumActiveDisplays()
 	if count < 1 {
@@ -133,7 +137,9 @@ func (n Native) Screenshot(ctx context.Context, id string) (Result, error) {
 			return Result{}, err
 		}
 		bounds := img.Bounds()
-		return Result{OK: true, Action: "screenshot", Width: bounds.Dx(), Height: bounds.Dy(), Screenshot: data, MIMEType: "image/jpeg"}, nil
+		imageWidth, imageHeight := scaledScreenshotDimensions(bounds.Dx(), bounds.Dy())
+		displayBounds := image.Rect(0, 0, bounds.Dx(), bounds.Dy())
+		return Result{OK: true, Action: "screenshot", Width: bounds.Dx(), Height: bounds.Dy(), ScreenshotWidth: imageWidth, ScreenshotHeight: imageHeight, DisplayBounds: displayBounds, Screenshot: data, MIMEType: "image/jpeg"}, nil
 	}
 	displays, err := n.Displays(ctx)
 	if err != nil {
@@ -160,5 +166,6 @@ func (n Native) Screenshot(ctx context.Context, id string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{OK: true, Action: "screenshot", Width: img.Bounds().Dx(), Height: img.Bounds().Dy(), Screenshot: data, MIMEType: "image/jpeg"}, nil
+	imageWidth, imageHeight := scaledScreenshotDimensions(img.Bounds().Dx(), img.Bounds().Dy())
+	return Result{OK: true, Action: "screenshot", Width: img.Bounds().Dx(), Height: img.Bounds().Dy(), ScreenshotWidth: imageWidth, ScreenshotHeight: imageHeight, DisplayBounds: d.Bounds, Screenshot: data, MIMEType: "image/jpeg"}, nil
 }

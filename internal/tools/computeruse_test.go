@@ -36,7 +36,7 @@ func TestComputerScreenshotDeliveredAsEphemeralImage(t *testing.T) {
 	tool, m := fixtureComputerTool()
 	m.Image = []byte{0xff, 0xd8, 0xff, 0xd9}
 	text, imageContent, err := tool.ExecuteWithImage(context.Background(), json.RawMessage(`{"action":"screenshot"}`))
-	if err != nil || imageContent == nil || imageContent.MIMEType != "image/jpeg" || string(imageContent.Data) != string(m.Image) || !strings.Contains(text, "screenshot") {
+	if err != nil || imageContent == nil || imageContent.MIMEType != "image/jpeg" || string(imageContent.Data) != string(m.Image) || !strings.Contains(text, "screenshot_width") || !strings.Contains(text, "display_bounds") {
 		t.Fatalf("text=%q image=%+v err=%v", text, imageContent, err)
 	}
 	encoded, _ := json.Marshal(agent.Message{Role: "user", Content: "screen", Images: []agent.ImageContent{*imageContent}})

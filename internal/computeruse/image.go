@@ -15,20 +15,7 @@ func encodeScreenshot(src image.Image) ([]byte, error) {
 	if w <= 0 || h <= 0 {
 		return nil, ErrUnsupported
 	}
-	scale := 1.0
-	if w > MaxScreenshotWidth {
-		scale = float64(MaxScreenshotWidth) / float64(w)
-	}
-	if h > MaxScreenshotHeight && float64(MaxScreenshotHeight)/float64(h) < scale {
-		scale = float64(MaxScreenshotHeight) / float64(h)
-	}
-	ow, oh := int(float64(w)*scale), int(float64(h)*scale)
-	if ow < 1 {
-		ow = 1
-	}
-	if oh < 1 {
-		oh = 1
-	}
+	ow, oh := scaledScreenshotDimensions(w, h)
 	dst := image.NewRGBA(image.Rect(0, 0, ow, oh))
 	for y := 0; y < oh; y++ {
 		for x := 0; x < ow; x++ {
@@ -45,4 +32,22 @@ func encodeScreenshot(src image.Image) ([]byte, error) {
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+func scaledScreenshotDimensions(w, h int) (int, int) {
+	scale := 1.0
+	if w > MaxScreenshotWidth {
+		scale = float64(MaxScreenshotWidth) / float64(w)
+	}
+	if h > MaxScreenshotHeight && float64(MaxScreenshotHeight)/float64(h) < scale {
+		scale = float64(MaxScreenshotHeight) / float64(h)
+	}
+	ow, oh := int(float64(w)*scale), int(float64(h)*scale)
+	if ow < 1 {
+		ow = 1
+	}
+	if oh < 1 {
+		oh = 1
+	}
+	return ow, oh
 }

@@ -41,13 +41,16 @@ type Action struct {
 	Keys    []string `json:"keys,omitempty"`
 }
 type Result struct {
-	OK         bool   `json:"ok"`
-	Action     string `json:"action"`
-	Message    string `json:"message,omitempty"`
-	Width      int    `json:"width,omitempty"`
-	Height     int    `json:"height,omitempty"`
-	Screenshot []byte `json:"-"`
-	MIMEType   string `json:"mime_type,omitempty"`
+	OK               bool            `json:"ok"`
+	Action           string          `json:"action"`
+	Message          string          `json:"message,omitempty"`
+	Width            int             `json:"width,omitempty"`
+	Height           int             `json:"height,omitempty"`
+	ScreenshotWidth  int             `json:"screenshot_width,omitempty"`
+	ScreenshotHeight int             `json:"screenshot_height,omitempty"`
+	DisplayBounds    image.Rectangle `json:"display_bounds,omitempty"`
+	Screenshot       []byte          `json:"-"`
+	MIMEType         string          `json:"mime_type,omitempty"`
 }
 type Backend interface {
 	Capabilities(context.Context) (Capabilities, error)
@@ -128,7 +131,7 @@ func (m *Mock) Screenshot(ctx context.Context, id string) (Result, error) {
 	}
 	for _, d := range m.DisplaysList {
 		if d.ID == id || (id == "" && d.Primary) {
-			return Result{OK: true, Action: "screenshot", Width: d.Bounds.Dx(), Height: d.Bounds.Dy(), Screenshot: append([]byte(nil), m.Image...)}, nil
+			return Result{OK: true, Action: "screenshot", Width: d.Bounds.Dx(), Height: d.Bounds.Dy(), ScreenshotWidth: d.Bounds.Dx(), ScreenshotHeight: d.Bounds.Dy(), DisplayBounds: d.Bounds, Screenshot: append([]byte(nil), m.Image...)}, nil
 		}
 	}
 	return Result{}, errors.New("unknown display")
