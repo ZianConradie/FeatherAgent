@@ -34,7 +34,20 @@ Run [51534775937](https://github.com/ZianConradie/FeatherAgent/actions/runs/5153
 
 The shared Go and frontend job completed in 3m58s and ran concurrently with the native jobs. Workflow wall time fell from 16m10s to 7m43s, a 52.3% reduction. The 16 second frontend step now ran once. Go race detection took 1m57s on Linux; the complete suite, vulnerability scan, vet and build also ran once. Windows ConPTY and handle diagnostics, all four native package/install checks and all five prior-version upgrades passed on their native runners.
 
-A warm-cache run is pending. The first run's Cargo caches were saved; its per-platform RTK builds are cold-cache measurements, not the expected steady-state timings.
+## Warm-cache comparison
+
+Run [51536284481](https://github.com/ZianConradie/FeatherAgent/actions/runs/51536284481) passed the same five shared/native jobs. The four per-platform Cargo caches restored successfully. Queue was 3–11 seconds per job.
+
+| Platform | Baseline execution | Cold run | Warm run | Warm improvement vs baseline | RTK cold → warm |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Linux AMD64 | 6m39s | 5m31s | 3m46s | 43.4% | 1m53s → 34s |
+| Windows AMD64 | 14m16s | 7m40s | 4m51s | 66.0% | 3m59s → 1m23s |
+| macOS AMD64 | 16m05s | 6m45s | 2m47s | 82.7% | 4m48s → 1m18s |
+| macOS ARM64 | 8m11s | 3m40s | 2m00s | 75.6% | 2m16s → 49s |
+
+Warm workflow wall time was 4m55s, a 69.6% reduction from the 16m10s baseline and 36.3% lower than the first cold run. The shared lane took 4m34s and overlapped the native jobs. The longest lane was Windows at 4m51s. The warm frontend step took 18s; race tests took 2m13s and the complete Go suite 43s in the shared lane.
+
+The tag-only final artifact job was skipped on both branch runs. Its four-platform/checksum verifier passed locally with synthetic candidate archives. The tag workflow itself was not triggered because this task forbids creating tags or releases.
 
 ## Timing-sensitive test finding
 
