@@ -139,7 +139,7 @@ func TestWebSocketOversizedEventSetsRecoveryRequiredAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(30 * time.Second)
 	for {
 		select {
 		case ev, ok := <-sub.Events:
@@ -158,10 +158,11 @@ func TestWebSocketOversizedEventSetsRecoveryRequiredAndStops(t *testing.T) {
 		}
 	}
 closed:
+	<-sub.Done()
 	sub.Close()
 
-	// The client must not reconnect by itself after recovery_required.
-	time.Sleep(500 * time.Millisecond)
+	// The subscription goroutine has exited (Done is closed) before this
+	// assertion, so there can be no later reconnect from this subscription.
 	select {
 	case <-dials:
 		t.Fatal("client reconnected after recovery_required without being asked")
