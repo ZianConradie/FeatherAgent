@@ -58,3 +58,9 @@ A local race run under concurrent Rust and Go builds exposed a five-second timeo
 The final PR run [51537349541](https://github.com/ZianConradie/FeatherAgent/actions/runs/51537349541) passed all jobs in 9m20s. Its queue was only 3–4 seconds per job, but the `macOS AMD64` RTK build took 6m57s. The cache action logged a miss: the PR merge ref could not read the cache written by the preceding branch-push run. It saved a cache in the PR scope for subsequent runs. This cold PR event is distinct from the warm branch-push measurement above.
 
 The documentation push run [51537308651](https://github.com/ZianConradie/FeatherAgent/actions/runs/51537308651) passed in 7m03s. Its macOS ARM64 job queued for 5m04s, while its native execution took 1m59s. The other jobs queued for 3–6 seconds. This shows why workflow wall time and per-runner execution time are tracked separately.
+
+## Final qualification audit
+
+An independent comparison with the original v0.8.0 workflow found that the initial optimization had moved the complete Go suite and race detector to Linux only. That removed full-suite and race execution from Windows AMD64, macOS AMD64 and macOS ARM64. The final workflow restores both commands on every native runner. Frontend checks, vet, module verification, Go build and vulnerability scanning remain in the shared Linux job. The measurements above predate this correction and should be treated as exploratory timings, not as the final like-for-like result. Final native and merged-main timings are recorded in the pull request and workflow run.
+
+The final subagent test also signals when its holding provider starts before queuing the parent message. This keeps the worker in its active model round until the mailbox assertion completes, avoiding a race with cancellation while preserving the message delivery assertion.

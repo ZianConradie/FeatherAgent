@@ -52,13 +52,8 @@ jobs:
         run: go vet ./...
       - name: Build Go packages
         run: go build ./...
-      - name: Race tests
-        run: go test -race -count=1 ./...
       - name: Vulnerability scan
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
-      - name: Run complete Go test suite
-        if: ${{ always() }}
-        run: go test -count=1 ./...
 
   test:
     name: Test (${{ matrix.name }})
@@ -382,6 +377,11 @@ jobs:
             *) exit 1 ;;
           esac
           python packaging/qualification/upgrade.py "$TARGET" "$archive" --old-version v0.7.2
+      - name: Race tests on native platform
+        run: go test -race -count=1 ./...
+      - name: Run complete Go test suite on native platform
+        if: ${{ always() }}
+        run: go test -count=1 ./...
       - name: Stage verified tagged release candidate
         if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.8.0') }}
         shell: bash
