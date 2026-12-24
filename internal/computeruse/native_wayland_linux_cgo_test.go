@@ -47,6 +47,18 @@ func TestPortalStreamsAndCoordinateMapping(t *testing.T) {
 	}
 }
 
+func TestWaylandButtonCodeRejectsUnknownButtons(t *testing.T) {
+	for name, want := range map[string]int32{"": 272, "left": 272, "right": 273, "middle": 274} {
+		got, err := waylandButtonCode(name)
+		if err != nil || got != want {
+			t.Fatalf("button %q code=%d err=%v, want %d", name, got, err, want)
+		}
+	}
+	if _, err := waylandButtonCode("side"); err == nil {
+		t.Fatal("unknown button was accepted")
+	}
+}
+
 func TestPortalFrameWaitHonorsCancellation(t *testing.T) {
 	s := &portalDesktopSession{frames: make(chan struct{}, 1), done: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())

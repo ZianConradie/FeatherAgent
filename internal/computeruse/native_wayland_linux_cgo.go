@@ -220,16 +220,9 @@ func (p *portalWayland) Act(ctx context.Context, a Action) (Result, error) {
 		return s.call(ctx, portalRemote+".NotifyPointerMotionAbsolute", map[string]dbus.Variant{}, s.streamID, streamX, streamY)
 	}
 	button := func(name string, state uint32) error {
-		code := int32(272)
-		switch name {
-		case "", "left":
-			code = 272
-		case "right":
-			code = 273
-		case "middle":
-			code = 274
-		default:
-			return fmt.Errorf("unsupported pointer button %q", name)
+		code, err := waylandButtonCode(name)
+		if err != nil {
+			return err
 		}
 		return s.call(ctx, portalRemote+".NotifyPointerButton", map[string]dbus.Variant{}, code, state)
 	}
@@ -240,6 +233,10 @@ func (p *portalWayland) Act(ctx context.Context, a Action) (Result, error) {
 	case "move":
 		err = move(a.X, a.Y)
 	case "click":
+		code, codeErr := waylandButtonCode(a.Button)
+		if codeErr != nil {
+			return Result{}, codeErr
+		}
 		err = move(a.X, a.Y)
 		clicks := a.Clicks
 		if clicks == 0 {
@@ -247,26 +244,33 @@ func (p *portalWayland) Act(ctx context.Context, a Action) (Result, error) {
 		}
 		for i := 0; i < clicks && err == nil; i++ {
 			err = button(a.Button, 1)
+			if err == nil {
+				releaseCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+				err = s.call(releaseCtx, portalRemote+".NotifyPointerButton", map[string]dbus.Variant{}, code, uint32(0))
+				cancel()
+			}
+		}
+	case "drag":
+		code, codeErr := waylandButtonCode(a.Button)
+		if codeErr != nil {
+			return Result{}, codeErr
+		}
+		err = move(a.X, a.Y)
+		if err == nil {
+			err = button(a.Button, 1)
+		}
+		pressed := err == nil
+		if err == nil {
+			err = move(a.ToX, a.ToY)
+		}
+		if pressed {
 			releaseCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-			releaseErr := s.call(releaseCtx, portalRemote+".NotifyPointerButton", map[string]dbus.Variant{}, int32(portalButtonCode(a.Button)), uint32(0))
+			releaseErr := s.call(releaseCtx, portalRemote+".NotifyPointerButton", map[string]dbus.Variant{}, code, uint32(0))
 			cancel()
 			if err == nil {
 				err = releaseErr
 			}
 		}
-	case "drag":
-		err = move(a.X, a.Y)
-		if err == nil {
-			err = button(a.Button, 1)
-		}
-		if err == nil {
-			err = move(a.ToX, a.ToY)
-		}
-		releaseCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-		if releaseErr := s.call(releaseCtx, portalRemote+".NotifyPointerButton", map[string]dbus.Variant{}, int32(portalButtonCode(a.Button)), uint32(0)); err == nil {
-			err = releaseErr
-		}
-		cancel()
 	case "scroll":
 		err = move(a.X, a.Y)
 		if err == nil && a.DeltaY != 0 {
@@ -791,14 +795,16 @@ func closeFD(fd int) error {
 	return syscall.Close(fd)
 }
 
-func portalButtonCode(name string) int {
+func waylandButtonCode(name string) (int32, error) {
 	switch name {
+	case "", "left":
+		return 272, nil
 	case "right":
-		return 273
+		return 273, nil
 	case "middle":
-		return 274
+		return 274, nil
 	default:
-		return 272
+		return 0, fmt.Errorf("unsupported pointer button %q", name)
 	}
 }
 
