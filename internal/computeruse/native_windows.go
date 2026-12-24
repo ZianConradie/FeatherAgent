@@ -158,20 +158,13 @@ func (n Native) Act(ctx context.Context, a Action) (Result, error) {
 			}
 			keys = append(keys, vk)
 		}
-		pressed := make([]uint16, 0, len(keys))
-		for _, vk := range keys {
-			err = key(vk, 0)
-			if err != nil {
-				break
-			}
-			pressed = append(pressed, vk)
+		keyIDs := make([]uint32, len(keys))
+		for i, vk := range keys {
+			keyIDs[i] = uint32(vk)
 		}
-		for i := len(pressed) - 1; i >= 0; i-- {
-			release := keyRaw(pressed[i], 0, winKeyUp)
-			if err == nil {
-				err = release
-			}
-		}
+		err = runKeySequence(ctx, keyIDs,
+			func(v uint32) error { return key(uint16(v), 0) },
+			func(v uint32) error { return keyRaw(uint16(v), 0, winKeyUp) })
 	case "type":
 		utf := syscall.StringToUTF16(a.Text)
 		for _, unit := range utf[:len(utf)-1] {
@@ -205,6 +198,7 @@ func winButton(s string) (uint32, uint32, error) {
 	return 0, 0, errors.New("button must be left, right or middle")
 }
 func winKey(s string) (uint16, bool) {
+	s = normalizeKeyName(s)
 	if len(s) == 1 {
 		c := s[0]
 		if c >= 'a' && c <= 'z' {
@@ -217,7 +211,7 @@ func winKey(s string) (uint16, bool) {
 			return uint16(c), true
 		}
 	}
-	m := map[string]uint16{"enter": 0x0D, "return": 0x0D, "tab": 0x09, "space": 0x20, "escape": 0x1B, "esc": 0x1B, "backspace": 0x08, "delete": 0x2E, "shift": 0x10, "ctrl": 0x11, "control": 0x11, "alt": 0x12, "meta": 0x5B, "super": 0x5B, "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73, "f5": 0x74, "f6": 0x75, "f7": 0x76, "f8": 0x77, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B}
+	m := map[string]uint16{"enter": 0x0D, "return": 0x0D, "tab": 0x09, "space": 0x20, "escape": 0x1B, "esc": 0x1B, "backspace": 0x08, "delete": 0x2E, "insert": 0x2D, "shift": 0x10, "rightshift": 0xA1, "ctrl": 0x11, "rightctrl": 0xA3, "alt": 0x12, "rightalt": 0xA5, "super": 0x5B, "rightsuper": 0x5C, "capslock": 0x14, "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22, "minus": 0xBD, "equal": 0xBB, "bracketleft": 0xDB, "bracketright": 0xDD, "semicolon": 0xBA, "apostrophe": 0xDE, "grave": 0xC0, "backslash": 0xDC, "comma": 0xBC, "period": 0xBE, "slash": 0xBF, "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73, "f5": 0x74, "f6": 0x75, "f7": 0x76, "f8": 0x77, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B}
 	v, ok := m[s]
 	return v, ok
 }

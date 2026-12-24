@@ -149,20 +149,13 @@ func (n Native) Act(ctx context.Context, a Action) (Result, error) {
 			}
 			codes = append(codes, code)
 		}
-		pressed := make([]byte, 0, len(codes))
-		for _, code := range codes {
-			err = send(xproto.KeyPress, code, 0, 0)
-			if err != nil {
-				break
-			}
-			pressed = append(pressed, code)
+		keyIDs := make([]uint32, len(codes))
+		for i, code := range codes {
+			keyIDs[i] = uint32(code)
 		}
-		for i := len(pressed) - 1; i >= 0; i-- {
-			releaseErr := raw(xproto.KeyRelease, pressed[i], 0, 0)
-			if err == nil {
-				err = releaseErr
-			}
-		}
+		err = runKeySequence(ctx, keyIDs,
+			func(v uint32) error { return send(xproto.KeyPress, byte(v), 0, 0) },
+			func(v uint32) error { return raw(xproto.KeyRelease, byte(v), 0, 0) })
 	case "type":
 		for _, r := range a.Text {
 			code, shift, ok := asciiKey(r)
@@ -209,7 +202,8 @@ func buttonCode(s string) byte {
 	return 0
 }
 func keyCode(k string) (byte, bool) {
-	m := map[string]byte{"escape": 9, "esc": 9, "1": 10, "2": 11, "3": 12, "4": 13, "5": 14, "6": 15, "7": 16, "8": 17, "9": 18, "0": 19, "minus": 20, "equal": 21, "backspace": 22, "tab": 23, "q": 24, "w": 25, "e": 26, "r": 27, "t": 28, "y": 29, "u": 30, "i": 31, "o": 32, "p": 33, "bracketleft": 34, "bracketright": 35, "enter": 36, "return": 36, "ctrl": 37, "control": 37, "a": 38, "s": 39, "d": 40, "f": 41, "g": 42, "h": 43, "j": 44, "k": 45, "l": 46, "semicolon": 47, "apostrophe": 48, "grave": 49, "shift": 50, "backslash": 51, "z": 52, "x": 53, "c": 54, "v": 55, "b": 56, "n": 57, "m": 58, "comma": 59, "period": 60, "slash": 61, "alt": 64, "space": 65, "capslock": 66, "f1": 67, "f2": 68, "f3": 69, "f4": 70, "f5": 71, "f6": 72, "f7": 73, "f8": 74, "f9": 75, "f10": 76, "f11": 95, "f12": 96, "right": 114, "left": 113, "down": 116, "up": 111, "delete": 119, "home": 110, "end": 115, "pageup": 112, "pagedown": 117, "super": 133, "meta": 133}
+	k = normalizeKeyName(k)
+	m := map[string]byte{"escape": 9, "esc": 9, "1": 10, "2": 11, "3": 12, "4": 13, "5": 14, "6": 15, "7": 16, "8": 17, "9": 18, "0": 19, "minus": 20, "equal": 21, "backspace": 22, "tab": 23, "q": 24, "w": 25, "e": 26, "r": 27, "t": 28, "y": 29, "u": 30, "i": 31, "o": 32, "p": 33, "bracketleft": 34, "bracketright": 35, "enter": 36, "return": 36, "ctrl": 37, "rightctrl": 105, "a": 38, "s": 39, "d": 40, "f": 41, "g": 42, "h": 43, "j": 44, "k": 45, "l": 46, "semicolon": 47, "apostrophe": 48, "grave": 49, "shift": 50, "rightshift": 62, "backslash": 51, "z": 52, "x": 53, "c": 54, "v": 55, "b": 56, "n": 57, "m": 58, "comma": 59, "period": 60, "slash": 61, "alt": 64, "rightalt": 108, "space": 65, "capslock": 66, "f1": 67, "f2": 68, "f3": 69, "f4": 70, "f5": 71, "f6": 72, "f7": 73, "f8": 74, "f9": 75, "f10": 76, "f11": 95, "f12": 96, "right": 114, "left": 113, "down": 116, "up": 111, "delete": 119, "insert": 118, "home": 110, "end": 115, "pageup": 112, "pagedown": 117, "super": 133, "rightsuper": 134}
 	v, ok := m[k]
 	return v, ok
 }

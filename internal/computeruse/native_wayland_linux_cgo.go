@@ -312,21 +312,13 @@ func (p *portalWayland) Act(ctx context.Context, a Action) (Result, error) {
 			}
 			keys = append(keys, sym)
 		}
-		pressed := 0
-		for _, sym := range keys {
-			if err = key(sym, 1); err != nil {
-				break
-			}
-			pressed++
-		}
-		for i := pressed - 1; i >= 0; i-- {
-			releaseCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-			releaseErr := s.call(releaseCtx, portalRemote+".NotifyKeyboardKeysym", map[string]dbus.Variant{}, int32(keys[i]), uint32(0))
-			cancel()
-			if err == nil {
-				err = releaseErr
-			}
-		}
+		err = runKeySequence(ctx, keys,
+			func(v uint32) error { return key(v, 1) },
+			func(v uint32) error {
+				releaseCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				return s.call(releaseCtx, portalRemote+".NotifyKeyboardKeysym", map[string]dbus.Variant{}, int32(v), uint32(0))
+			})
 	default:
 		return Result{}, fmt.Errorf("unsupported Wayland action %q", a.Type)
 	}
@@ -824,6 +816,7 @@ func unicodeKeysym(r rune) (uint32, bool) {
 }
 
 func namedKeysym(name string) (uint32, bool) {
+	name = normalizeKeyName(name)
 	if len(name) == 1 {
 		return uint32(name[0]), true
 	}
@@ -832,9 +825,10 @@ func namedKeysym(name string) (uint32, bool) {
 		"tab": 0xff09, "space": 0x20, "backspace": 0xff08, "delete": 0xffff,
 		"left": 0xff51, "up": 0xff52, "right": 0xff53, "down": 0xff54,
 		"home": 0xff50, "end": 0xff57, "pageup": 0xff55, "pagedown": 0xff56,
-		"shift": 0xffe1, "leftshift": 0xffe1, "ctrl": 0xffe3, "control": 0xffe3,
-		"leftctrl": 0xffe3, "alt": 0xffe9, "leftalt": 0xffe9, "super": 0xffeb,
-		"meta": 0xffeb, "leftmeta": 0xffeb,
+		"shift": 0xffe1, "rightshift": 0xffe2, "ctrl": 0xffe3, "rightctrl": 0xffe4,
+		"alt": 0xffe9, "rightalt": 0xffea, "super": 0xffeb, "rightsuper": 0xffec,
+		"insert": 0xff63, "capslock": 0xffe5, "minus": 0x2d, "equal": 0x3d, "bracketleft": 0x5b, "bracketright": 0x5d,
+		"semicolon": 0x3b, "apostrophe": 0x27, "grave": 0x60, "backslash": 0x5c, "comma": 0x2c, "period": 0x2e, "slash": 0x2f,
 	}
 	for i := 1; i <= 12; i++ {
 		if name == fmt.Sprintf("f%d", i) {

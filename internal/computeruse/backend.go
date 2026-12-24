@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -105,6 +106,102 @@ func (l *nativeLifecycle) operationContext(parent context.Context) (context.Cont
 }
 
 var ErrUnsupported = errors.New("computer use is unsupported in this environment")
+
+// normalizeKeyName makes model-facing key names case- and separator-insensitive.
+// The canonical names intentionally describe physical keys, not produced text.
+func normalizeKeyName(name string) string {
+	n := strings.ToLower(strings.TrimSpace(name))
+	n = strings.NewReplacer("-", "", "_", "", " ", "").Replace(n)
+	switch n {
+	case "esc":
+		return "escape"
+	case "return":
+		return "enter"
+	case "spacebar":
+		return "space"
+	case "del":
+		return "delete"
+	case "ins":
+		return "insert"
+	case "pgup", "prior":
+		return "pageup"
+	case "pgdn", "pgdown", "next":
+		return "pagedown"
+	case "arrowleft":
+		return "left"
+	case "arrowright":
+		return "right"
+	case "arrowup":
+		return "up"
+	case "arrowdown":
+		return "down"
+	case "ctrl", "control", "ctl", "leftctrl", "leftcontrol", "controlleft", "ctrlleft", "ctrll", "controll":
+		return "ctrl"
+	case "rightctrl", "rightcontrol", "controlright", "ctrlright", "ctrlr", "controlr":
+		return "rightctrl"
+	case "alt", "option", "leftalt", "leftoption", "optionleft", "altleft", "altl", "optionl":
+		return "alt"
+	case "altgr", "altgraph", "rightalt", "rightoption", "optionright", "altright", "altr", "optionr":
+		return "rightalt"
+	case "shift", "leftshift", "shiftleft", "shiftl":
+		return "shift"
+	case "rightshift", "shiftright", "shiftr":
+		return "rightshift"
+	case "super", "meta", "cmd", "command", "win", "windows", "winlogo", "windowskey", "leftsuper", "leftmeta", "leftcmd", "leftcommand", "leftwin", "superl", "metal", "cmdl", "commandl", "winl":
+		return "super"
+	case "rightsuper", "rightmeta", "rightcmd", "rightcommand", "rightwin", "superr", "metar", "cmdr", "commandr", "winr":
+		return "rightsuper"
+	case "escapekey":
+		return "escape"
+	case "comma":
+		return "comma"
+	case "period", "dot":
+		return "period"
+	case "semicolon":
+		return "semicolon"
+	case "apostrophe", "quote":
+		return "apostrophe"
+	case "grave", "backtick":
+		return "grave"
+	case "bracketleft", "leftbracket":
+		return "bracketleft"
+	case "bracketright", "rightbracket":
+		return "bracketright"
+	case "backslash":
+		return "backslash"
+	case "slash":
+		return "slash"
+	case "minus", "hyphen":
+		return "minus"
+	case "equal", "equals":
+		return "equal"
+	}
+	return n
+}
+
+// runKeySequence releases every attempted key in reverse order, including a
+// key whose down event returned an error because the OS may have accepted it.
+func runKeySequence(ctx context.Context, keys []uint32, press, release func(uint32) error) error {
+	var first error
+	attempted := make([]uint32, 0, len(keys))
+	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			first = err
+			break
+		}
+		attempted = append(attempted, key)
+		if err := press(key); err != nil {
+			first = err
+			break
+		}
+	}
+	for i := len(attempted) - 1; i >= 0; i-- {
+		if err := release(attempted[i]); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
 
 type Unavailable struct{ Reason string }
 

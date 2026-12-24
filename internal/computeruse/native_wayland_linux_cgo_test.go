@@ -27,6 +27,21 @@ func TestLiveWaylandPortalCapabilities(t *testing.T) {
 	t.Logf("current compositor capabilities: %+v", caps)
 }
 
+func TestKeyMappingsAcceptAliasesShortcutsAndPunctuation(t *testing.T) {
+	for name, want := range map[string]uint32{"SUPER": 0xffeb, "CTRL": 0xffe3, "ALT": 0xffe9, "right_shift": 0xffe2, "A": 0x61, "7": 0x37, "MINUS": 0x2d, "BRACKETLEFT": 0x5b, "F12": 0xffc9, "Arrow_Left": 0xff51, "INSERT": 0xff63} {
+		got, ok := namedKeysym(name)
+		if !ok || got != want {
+			t.Errorf("namedKeysym(%q)=(%#x,%v), want %#x", name, got, ok, want)
+		}
+	}
+	for name, want := range map[string]byte{"SUPER": 133, "CTRL": 37, "ALT": 64, "right_shift": 62, "A": 38, "7": 16, "MINUS": 20, "BRACKETLEFT": 34, "F12": 96, "Arrow_Left": 113, "INSERT": 118} {
+		got, ok := keyCode(name)
+		if !ok || got != want {
+			t.Errorf("keyCode(%q)=(%d,%v), want %d", name, got, ok, want)
+		}
+	}
+}
+
 func TestPortalStreamsAndCoordinateMapping(t *testing.T) {
 	rows := [][]any{{uint32(47), map[string]dbus.Variant{
 		"position":        dbus.MakeVariant([]int32{-1728, 0}),

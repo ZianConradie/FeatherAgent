@@ -64,3 +64,19 @@ func TestComputerUseStopTerminatesBackend(t *testing.T) {
 		t.Fatalf("result=%q close_count=%d err=%v", result, mock.CloseCount, err)
 	}
 }
+
+func TestComputerUseSchemaDocumentsKeyboardNames(t *testing.T) {
+	spec := (&ComputerUseTool{}).Spec()
+	var schema map[string]any
+	if err := json.Unmarshal(spec.Parameters, &schema); err != nil {
+		t.Fatal(err)
+	}
+	properties := schema["properties"].(map[string]any)
+	keys := properties["keys"].(map[string]any)
+	description := keys["description"].(string)
+	for _, required := range []string{"CTRL/CONTROL", "SUPER/META/CMD/WIN", "F1-F12", "[CTRL,A]", "punctuation names"} {
+		if !strings.Contains(description, required) {
+			t.Errorf("keyboard schema missing %q", required)
+		}
+	}
+}

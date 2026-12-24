@@ -129,22 +129,23 @@ func (n Native) Act(ctx context.Context, a Action) (Result, error) {
 			}
 			codes = append(codes, v)
 		}
-		pressed := make([]uint16, 0, len(codes))
-		for _, v := range codes {
-			if err = ctx.Err(); err != nil {
-				break
-			}
-			if C.featherKey(C.ushort(v), 1) == 0 {
-				err = errors.New("CoreGraphics could not create a key-down event")
-				break
-			}
-			pressed = append(pressed, v)
+		keyIDs := make([]uint32, len(codes))
+		for i, code := range codes {
+			keyIDs[i] = uint32(code)
 		}
-		for i := len(pressed) - 1; i >= 0; i-- {
-			if C.featherKey(C.ushort(pressed[i]), 0) == 0 && err == nil {
-				err = errors.New("CoreGraphics could not create a key-up event")
-			}
-		}
+		err = runKeySequence(ctx, keyIDs,
+			func(v uint32) error {
+				if C.featherKey(C.ushort(v), 1) == 0 {
+					return errors.New("CoreGraphics could not create a key-down event")
+				}
+				return nil
+			},
+			func(v uint32) error {
+				if C.featherKey(C.ushort(v), 0) == 0 {
+					return errors.New("CoreGraphics could not create a key-up event")
+				}
+				return nil
+			})
 	case "type":
 		units := utf16.Encode([]rune(a.Text))
 		for i := 0; i < len(units); {
@@ -181,6 +182,7 @@ func macButton(s string) (uint8, uint32, uint32, error) {
 	return 0, 0, 0, errors.New("button must be left, right or middle")
 }
 func macKey(s string) (uint16, bool) {
+	s = normalizeKeyName(s)
 	if len(s) == 1 {
 		c := s[0]
 		if c >= 'A' && c <= 'Z' {
@@ -190,7 +192,7 @@ func macKey(s string) (uint16, bool) {
 			return v, true
 		}
 	}
-	m := map[string]uint16{"enter": 36, "return": 36, "tab": 48, "space": 49, "backspace": 51, "escape": 53, "esc": 53, "meta": 55, "super": 55, "shift": 56, "capslock": 57, "alt": 58, "ctrl": 59, "control": 59, "right": 124, "left": 123, "down": 125, "up": 126, "delete": 117, "home": 115, "end": 119, "pageup": 116, "pagedown": 121, "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111}
+	m := map[string]uint16{"enter": 36, "return": 36, "tab": 48, "space": 49, "backspace": 51, "escape": 53, "esc": 53, "meta": 55, "super": 55, "rightsuper": 54, "shift": 56, "rightshift": 60, "capslock": 57, "alt": 58, "rightalt": 61, "ctrl": 59, "rightctrl": 62, "right": 124, "left": 123, "down": 125, "up": 126, "delete": 117, "home": 115, "end": 119, "pageup": 116, "pagedown": 121, "minus": 27, "equal": 24, "bracketleft": 33, "bracketright": 30, "semicolon": 41, "apostrophe": 39, "grave": 50, "backslash": 42, "comma": 43, "period": 47, "slash": 44, "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111}
 	v, ok := m[s]
 	return v, ok
 }
