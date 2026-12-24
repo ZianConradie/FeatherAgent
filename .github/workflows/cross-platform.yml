@@ -382,7 +382,7 @@ jobs:
             *) exit 1 ;;
           esac
           python packaging/qualification/upgrade.py "$TARGET" "$archive" --old-version v0.7.2
-      - name: Stage verified tagged distribution
+      - name: Stage verified tagged release candidate
         if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.8.0') }}
         shell: bash
         env:
@@ -405,11 +405,89 @@ jobs:
           digest = hashlib.sha256(Path(archive).read_bytes()).hexdigest()
           Path(archive + ".sha256").write_text(f"{digest}  {archive}\n", encoding="ascii")
           PY
-      - name: Upload verified tagged distribution
+      - name: Upload qualified native release candidate
         if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.8.0') }}
         uses: actions/upload-artifact@v4
         with:
-          name: release-v0.8.0-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: release-candidate-v0.8.0-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ runner.temp }}/release-assets/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release-artifacts:
+    name: Verify and publish tagged artifacts
+    if: ${{ startsWith(github.ref, 'refs/tags/v0.8.0') }}
+    needs: [quality, test]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download qualified native candidates
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-candidate-v0.8.0-*
+          path: ${{ runner.temp }}/release-candidates
+      - name: Verify complete platform set and archive checksums
+        shell: bash
+        env:
+          CANDIDATES: ${{ runner.temp }}/release-candidates
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["CANDIDATES"])
+          expected = {
+              "release-candidate-v0.8.0-linux-amd64": "featheragent-linux-amd64.tar.gz",
+              "release-candidate-v0.8.0-windows-amd64": "FeatherAgent-windows-amd64.zip",
+              "release-candidate-v0.8.0-darwin-amd64": "featheragent-darwin-amd64.zip",
+              "release-candidate-v0.8.0-darwin-arm64": "featheragent-darwin-arm64.zip",
+          }
+          actual = {
+              path.relative_to(root).as_posix()
+              for path in root.rglob("*")
+              if path.is_file()
+          }
+          expected_files = {
+              f"{artifact}/{filename}{suffix}"
+              for artifact, filename in expected.items()
+              for suffix in ("", ".sha256")
+          }
+          if actual != expected_files:
+              raise SystemExit(f"unexpected candidate files: missing={expected_files - actual}, extra={actual - expected_files}")
+          for artifact, filename in expected.items():
+              archive = root / artifact / filename
+              checksum = archive.with_name(archive.name + ".sha256")
+              digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+              fields = checksum.read_text(encoding="ascii").strip().split()
+              if fields != [digest, filename]:
+                  raise SystemExit(f"checksum mismatch for {archive}")
+              print(f"Verified {filename}: {digest}")
+          PY
+      - name: Upload verified Linux AMD64 distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-v0.8.0-linux-amd64
+          path: ${{ runner.temp }}/release-candidates/release-candidate-v0.8.0-linux-amd64/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload verified Windows AMD64 distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-v0.8.0-windows-amd64
+          path: ${{ runner.temp }}/release-candidates/release-candidate-v0.8.0-windows-amd64/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload verified macOS AMD64 distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-v0.8.0-darwin-amd64
+          path: ${{ runner.temp }}/release-candidates/release-candidate-v0.8.0-darwin-amd64/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload verified macOS ARM64 distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-v0.8.0-darwin-arm64
+          path: ${{ runner.temp }}/release-candidates/release-candidate-v0.8.0-darwin-arm64/*
           if-no-files-found: error
           retention-days: 14

@@ -1,27 +1,41 @@
 # CI performance baseline and optimization
 
-Baseline captured from GitHub Actions run [51485097556](https://github.com/ZianConradie/FeatherAgent/actions/runs/51485097556), commit `0aa928b639079a97caf8900111421c94cc34f997`, on 2026-12-24. Queue time is measured from workflow creation to job start; execution time is job start to completion. The workflow wall time includes the latest job completion.
+## Baseline
 
-| Platform | Queue | Execution | Largest measured steps |
+Baseline captured from GitHub Actions run [51485097556](https://github.com/ZianConradie/FeatherAgent/actions/runs/51485097556), commit `0aa928b639079a97caf8900111421c94cc34f997`, on 2026-12-24. Queue time is workflow creation to job start; execution time is job start to completion. The workflow wall time is creation to the last job completion.
+
+| Platform | Queue | Baseline execution | Largest measured baseline steps |
 | --- | ---: | ---: | --- |
 | Linux AMD64 | 4s | 6m39s | RTK release build 1m24s; race suite 1m29s; complete Go suite 31s; Linux system packages 27s |
 | Windows AMD64 | 3s | 14m16s | RTK release build 4m10s; race suite 3m53s; complete Go suite 1m29s; frontend 27s |
 | macOS AMD64 | 5s | 16m05s | RTK release build 5m56s; race suite 4m15s; complete Go suite 1m14s; frontend 44s |
 | macOS ARM64 | 5m06s | 8m11s | RTK release build 2m23s; race suite 2m52s; complete Go suite 47s; frontend 16s |
 
-The workflow wall time was 16m10s. Queue and execution are reported separately because macOS ARM64 queue delay was longer than five minutes while its execution was the second shortest. Baseline frontend and full Go qualification ran on all four matrix jobs. The complete Go suite and race suite therefore consumed roughly 16.5 platform-minutes combined even though one full qualification lane is sufficient; platform-specific terminal, packaging, installation, upgrade and artifact checks remain native.
+Baseline wall time was 16m10s. macOS ARM64 spent over five minutes queued, so queue and execution are reported separately. Frontend and shared Go qualification ran on every native matrix job. Across the four jobs, race tests plus complete Go tests consumed about 16.5 platform-minutes.
 
 ## Changes
 
-- Run frontend checks, full Go tests, Go race detection, vet, build, module verification and vulnerability scanning once in a shared Linux job.
-- Keep the four native jobs for target architecture verification, platform-specific tests, native RTK build and pipe smoke test, packaging, install/uninstall, all supported upgrade paths, checksums and tagged artifact staging.
-- Cache Cargo registry, Git dependencies and target output with keys scoped to runner OS, architecture, Cargo lockfile and Rust source; Cargo still performs the locked release build on cache hits.
+- Run frontend checks, full Go tests, race detection, vet, build, module verification and vulnerability scanning once in a shared Linux job.
+- Keep the four native jobs for architecture checks, platform-specific tests, native RTK build and pipe smoke test, packaging, installation, all supported upgrade paths and checksums.
+- Cache Cargo registry, Git dependencies and target output by runner OS, architecture, lockfile and Rust source. Cargo still runs the locked release build after cache restoration.
 - Cancel superseded branch and pull request runs while keeping release-tag runs outside cancellation.
+- Upload tag-built native packages as candidates. A downstream job verifies that all four platform artifacts and checksums are present and correct, then publishes the existing artifact names only after both shared and native qualification jobs pass.
 
-## Qualification results
+## First optimized run (cold Cargo cache)
 
-Native results and optimized timing comparisons are added after the branch's GitHub Actions run completes. Cold and warm Rust cache behavior is reported separately when both are observable. Local checks in this environment do not represent native Windows or macOS qualification.
+Run [51534775937](https://github.com/ZianConradie/FeatherAgent/actions/runs/51534775937) passed all five jobs. All four Cargo cache steps reported misses and saved native caches for a follow-up run. Queue stayed between 3 and 8 seconds for every job.
+
+| Platform | Baseline execution | Optimized cold execution | Improvement | Cold RTK build |
+| --- | ---: | ---: | ---: | ---: |
+| Linux AMD64 | 6m39s | 5m31s | 17.0% | 1m53s |
+| Windows AMD64 | 14m16s | 7m40s | 46.3% | 3m59s |
+| macOS AMD64 | 16m05s | 6m45s | 58.0% | 4m48s |
+| macOS ARM64 | 8m11s | 3m40s | 55.2% | 2m16s |
+
+The shared Go and frontend job completed in 3m58s and ran concurrently with the native jobs. Workflow wall time fell from 16m10s to 7m43s, a 52.3% reduction. The 16 second frontend step now ran once. Go race detection took 1m57s on Linux; the complete suite, vulnerability scan, vet and build also ran once. Windows ConPTY and handle diagnostics, all four native package/install checks and all five prior-version upgrades passed on their native runners.
+
+A warm-cache run is pending. The first run's Cargo caches were saved; its per-platform RTK builds are cold-cache measurements, not the expected steady-state timings.
 
 ## Timing-sensitive test finding
 
-A local race run under concurrent Rust and Go builds exposed a five-second timeout in `TestWebSocketOversizedEventSetsRecoveryRequiredAndStops`; the oversized payload and recovery behavior were correct, but serialization did not finish inside that window. The test now waits for subscription completion, retains a 30-second watchdog for hangs, and removes a fixed 500 ms sleep after completion. The focused race test passed locally in 6.9 seconds. Existing full-suite verification was also running in the workspace during this check and was left undisturbed.
+A local race run under concurrent Rust and Go builds exposed a five-second timeout in `TestWebSocketOversizedEventSetsRecoveryRequiredAndStops`; the recovery behavior was correct, but serializing the oversized payload exceeded the fixed window. The test now waits for subscription completion, retains a 30-second watchdog for hangs, and removes a fixed 500 ms sleep after completion. The focused race test passed locally in 6.9 seconds. Local `go mod verify`, vet, build, full race suite and complete test suite passed. Frontend checks and all 103 tests passed locally; the cold local Cargo release build took 11m under contention and the warm build took 0.54s, so those workstation timings are not compared with hosted runners.
