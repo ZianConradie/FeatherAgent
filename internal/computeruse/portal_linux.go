@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -44,6 +45,9 @@ func portalScreenshot(ctx context.Context) (image.Image, error) {
 	for {
 		select {
 		case <-ctx.Done():
+			closeCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			_ = conn.Object("org.freedesktop.portal.Desktop", request).CallWithContext(closeCtx, "org.freedesktop.portal.Request.Close", 0).Err
+			cancel()
 			return nil, ctx.Err()
 		case sig := <-signals:
 			if sig == nil || sig.Path != request || len(sig.Body) < 2 {

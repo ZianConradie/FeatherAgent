@@ -18,6 +18,9 @@ func Evaluate(request agent.PermissionRequest) (safe bool, reason string, known 
 		if err := json.Unmarshal(request.Arguments, &input); err != nil {
 			return false, "computer_use arguments could not be parsed", true
 		}
+		if input.Action == "stop" {
+			return true, "computer_use emergency stop only terminates the desktop session", true
+		}
 		if input.Action == "capabilities" || input.Action == "displays" {
 			return true, "computer_use only reports desktop capabilities or display geometry", true
 		}

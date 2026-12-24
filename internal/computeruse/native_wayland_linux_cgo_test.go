@@ -1,0 +1,108 @@
+//go:build linux && cgo
+
+package computeruse
+
+import (
+	"context"
+	"errors"
+	"image"
+	"os"
+	"testing"
+
+	"github.com/godbus/dbus/v5"
+)
+
+func TestLiveWaylandPortalCapabilities(t *testing.T) {
+	if os.Getenv("FEATHER_TEST_LIVE_WAYLAND_PORTAL") != "1" {
+		t.Skip("set FEATHER_TEST_LIVE_WAYLAND_PORTAL=1 to inspect the current user's portal capabilities")
+	}
+	if sessionType() != "wayland" {
+		t.Skip("current session is not Wayland")
+	}
+	native := Native{wayland: newNativeWaylandBackend()}
+	caps, err := native.Capabilities(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("current compositor capabilities: %+v", caps)
+}
+
+func TestPortalStreamsAndCoordinateMapping(t *testing.T) {
+	rows := [][]any{{uint32(47), map[string]dbus.Variant{
+		"position":        dbus.MakeVariant([]int32{-1728, 0}),
+		"size":            dbus.MakeVariant([]int32{1728, 1117}),
+		"pipewire-serial": dbus.MakeVariant(uint64(9123)),
+	}}}
+	streams, ok := portalStreams(rows)
+	if !ok || len(streams) != 1 || streams[0].nodeID != 47 || streams[0].serial != "9123" || streams[0].position != image.Pt(-1728, 0) || streams[0].size != image.Pt(1728, 1117) {
+		t.Fatalf("parsed streams = %+v, ok=%t", streams, ok)
+	}
+	bounds := image.Rect(-1728, 0, 0, 1117)
+	x, y, err := mapDesktopToPortalStream(bounds, -864, 558)
+	if err != nil || x != 864 || y != 558 {
+		t.Fatalf("mapped point=(%v,%v), err=%v", x, y, err)
+	}
+	if _, _, err := mapDesktopToPortalStream(bounds, 0, 558); err == nil {
+		t.Fatal("accepted point at the exclusive right edge")
+	}
+}
+
+func TestPortalFrameWaitHonorsCancellation(t *testing.T) {
+	s := &portalDesktopSession{frames: make(chan struct{}, 1), done: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.nextFrame(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("nextFrame error=%v, want context.Canceled", err)
+	}
+	s.frame = []byte{1, 2, 3, 4}
+	if err := s.close(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.nextFrame(context.Background()); err == nil {
+		t.Fatal("closed/revoked session returned a stale frame")
+	}
+}
+
+func TestPortalSessionReusesForRepeatedFrameReads(t *testing.T) {
+	s := &portalDesktopSession{frames: make(chan struct{}, 1), done: make(chan struct{}), frame: []byte{9, 8, 7, 6}}
+	for i := 0; i < 20; i++ {
+		frame, err := s.nextFrame(context.Background())
+		if err != nil || string(frame) != string([]byte{9, 8, 7, 6}) {
+			t.Fatalf("read %d frame=%v err=%v", i, frame, err)
+		}
+		frame[0] = 0
+	}
+	if s.frame[0] != 9 {
+		t.Fatal("consumer frame changed the in-memory PipeWire frame")
+	}
+}
+
+func TestEnsurePortalSessionReturnsSameAuthorizedSession(t *testing.T) {
+	s := &portalDesktopSession{frames: make(chan struct{}, 1), done: make(chan struct{}), display: Display{ID: "fixture"}}
+	p := &portalWayland{rootCtx: context.Background(), active: s}
+	for i := 0; i < 20; i++ {
+		got, err := p.ensureSession(context.Background())
+		if err != nil || got != s {
+			t.Fatalf("ensure call %d session=%p err=%v, want reused %p", i, got, err, s)
+		}
+	}
+}
+
+func TestWaylandEmergencyStopLatchesAndClosesSession(t *testing.T) {
+	p := newNativeWaylandBackend().(*portalWayland)
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close error=%v", err)
+	}
+	if _, err := p.ensureSession(context.Background()); err == nil || err.Error() != "Wayland computer-use session is stopped" {
+		t.Fatalf("ensureSession after emergency stop error=%v", err)
+	}
+	s := &portalDesktopSession{frames: make(chan struct{}, 1), done: make(chan struct{})}
+	if err := s.close(false); err != nil || !s.closed.Load() {
+		t.Fatalf("close error=%v closed=%t", err, s.closed.Load())
+	}
+	select {
+	case <-s.done:
+	default:
+		t.Fatal("session close did not wake frame readers")
+	}
+}

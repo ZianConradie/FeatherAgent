@@ -56,3 +56,11 @@ func TestComputerUseCapabilitiesAndFailure(t *testing.T) {
 		t.Fatalf("backend failure=%v", err)
 	}
 }
+
+func TestComputerUseStopTerminatesBackend(t *testing.T) {
+	tool, mock := fixtureComputerTool()
+	result, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"stop"}`))
+	if err != nil || !strings.Contains(result, `"action":"stop"`) || mock.CloseCount != 1 {
+		t.Fatalf("result=%q close_count=%d err=%v", result, mock.CloseCount, err)
+	}
+}

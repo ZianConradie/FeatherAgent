@@ -1,0 +1,4 @@
+Portions of pipewire.go, format.go and frame.go are derived from
+https://github.com/alexballas/screencast, revision a6d8f21af3bf7040d3eb9fa797de1f6efeb6f45c,
+Copyright (c) 2026 screencast contributors, under the MIT License.
+The license text is in LICENSE.

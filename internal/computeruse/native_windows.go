@@ -30,7 +30,12 @@ const (
 	winKeyUp      = 0x0002
 )
 
-func (Native) Act(ctx context.Context, a Action) (Result, error) {
+func (n Native) Act(ctx context.Context, a Action) (Result, error) {
+	ctx, done, err := n.lifecycle.operationContext(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer done()
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -39,7 +44,7 @@ func (Native) Act(ctx context.Context, a Action) (Result, error) {
 		return Result{}, err
 	}
 	defer release()
-	ds, err := (Native{}).Displays(ctx)
+	ds, err := n.Displays(ctx)
 	if err != nil {
 		return Result{}, err
 	}

@@ -7,6 +7,7 @@ import (
 	"image"
 	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 type Display struct {
@@ -16,15 +17,18 @@ type Display struct {
 	Primary bool            `json:"primary"`
 }
 type Capabilities struct {
-	Platform      string    `json:"platform"`
-	Session       string    `json:"session"`
-	Supported     bool      `json:"supported"`
-	Screenshot    bool      `json:"screenshot"`
-	WindowCapture bool      `json:"window_capture"`
-	Mouse         bool      `json:"mouse"`
-	Keyboard      bool      `json:"keyboard"`
-	Displays      []Display `json:"displays,omitempty"`
-	Limitations   []string  `json:"limitations,omitempty"`
+	Platform                string    `json:"platform"`
+	Session                 string    `json:"session"`
+	Supported               bool      `json:"supported"`
+	Screenshot              bool      `json:"screenshot"`
+	WindowCapture           bool      `json:"window_capture"`
+	Mouse                   bool      `json:"mouse"`
+	Keyboard                bool      `json:"keyboard"`
+	SessionReuse            bool      `json:"session_reuse,omitempty"`
+	PersistentAuthorization bool      `json:"persistent_authorization,omitempty"`
+	EmergencyStop           bool      `json:"emergency_stop,omitempty"`
+	Displays                []Display `json:"displays,omitempty"`
+	Limitations             []string  `json:"limitations,omitempty"`
 }
 type Action struct {
 	Type    string   `json:"type"`
@@ -58,6 +62,43 @@ type Backend interface {
 	Screenshot(context.Context, string) (Result, error)
 	Act(context.Context, Action) (Result, error)
 	Close() error
+}
+
+type nativeLifecycle struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	stopped atomic.Bool
+}
+
+func newNativeLifecycle() *nativeLifecycle {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &nativeLifecycle{ctx: ctx, cancel: cancel}
+}
+
+func (l *nativeLifecycle) stop() {
+	if l != nil && l.stopped.CompareAndSwap(false, true) {
+		l.cancel()
+	}
+}
+
+func (l *nativeLifecycle) operationContext(parent context.Context) (context.Context, func(), error) {
+	if l == nil {
+		return parent, func() {}, nil
+	}
+	if l.stopped.Load() {
+		return nil, nil, errors.New("computer-use backend is emergency-stopped for this runtime")
+	}
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(l.ctx, cancel)
+	if err := ctx.Err(); err != nil {
+		stop()
+		cancel()
+		return nil, nil, errors.New("computer-use backend is emergency-stopped for this runtime")
+	}
+	return ctx, func() {
+		stop()
+		cancel()
+	}, nil
 }
 
 var ErrUnsupported = errors.New("computer use is unsupported in this environment")
@@ -106,6 +147,18 @@ type Mock struct {
 	Image        []byte
 	Actions      []Action
 	Fail         error
+	CloseCount   int
+}
+
+// waylandBackend is implemented only by the Linux CGO portal adapter. Native
+// remains replaceable and the non-Wayland platform backends keep their own
+// implementations.
+type waylandBackend interface {
+	Capabilities(context.Context) (Capabilities, error)
+	Displays(context.Context) ([]Display, error)
+	Screenshot(context.Context, string) (Result, error)
+	Act(context.Context, Action) (Result, error)
+	Close() error
 }
 
 func (m *Mock) Capabilities(ctx context.Context) (Capabilities, error) {
@@ -148,4 +201,9 @@ func (m *Mock) Act(ctx context.Context, a Action) (Result, error) {
 	m.Actions = append(m.Actions, a)
 	return Result{OK: true, Action: a.Type}, nil
 }
-func (*Mock) Close() error { return nil }
+func (m *Mock) Close() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.CloseCount++
+	return nil
+}

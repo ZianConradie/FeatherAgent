@@ -11,7 +11,10 @@ import (
 	"github.com/kbinani/screenshot"
 )
 
-type Native struct{}
+type Native struct {
+	wayland   waylandBackend
+	lifecycle *nativeLifecycle
+}
 
 var nativeOperationGate = make(chan struct{}, 1)
 var nativeGateInit sync.Once
@@ -26,10 +29,23 @@ func acquireNative(ctx context.Context) (func(), error) {
 	}
 }
 
-func NewNative() Backend    { return Native{} }
-func (Native) Close() error { return nil }
+func NewNative() Backend {
+	return Native{wayland: newNativeWaylandBackend(), lifecycle: newNativeLifecycle()}
+}
+func (n Native) Close() error {
+	n.lifecycle.stop()
+	if n.wayland != nil {
+		return n.wayland.Close()
+	}
+	return nil
+}
 
-func (Native) Displays(ctx context.Context) ([]Display, error) {
+func (n Native) Displays(ctx context.Context) ([]Display, error) {
+	ctx, done, err := n.lifecycle.operationContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -37,6 +53,9 @@ func (Native) Displays(ctx context.Context) ([]Display, error) {
 		return nil, err
 	}
 	if runtime.GOOS == "linux" && getenv("WAYLAND_DISPLAY") != "" {
+		if n.wayland != nil {
+			return n.wayland.Displays(ctx)
+		}
 		return nil, errors.New("Wayland display enumeration is compositor-controlled; screenshot capture is available through the consent portal")
 	}
 	if runtime.GOOS == "linux" && getenv("DISPLAY") == "" {
@@ -67,6 +86,17 @@ func (Native) Displays(ctx context.Context) ([]Display, error) {
 }
 
 func (n Native) Capabilities(ctx context.Context) (Capabilities, error) {
+	if n.lifecycle != nil && n.lifecycle.stopped.Load() {
+		return Capabilities{Platform: runtime.GOOS, Session: sessionType(), Limitations: []string{"computer-use backend is emergency-stopped for this runtime"}, EmergencyStop: true}, nil
+	}
+	ctx, done, err := n.lifecycle.operationContext(ctx)
+	if err != nil {
+		return Capabilities{Platform: runtime.GOOS, Session: sessionType(), Limitations: []string{err.Error()}, EmergencyStop: true}, nil
+	}
+	defer done()
+	if runtime.GOOS == "linux" && getenv("WAYLAND_DISPLAY") != "" && n.wayland != nil {
+		return n.wayland.Capabilities(ctx)
+	}
 	platform := runtime.GOOS
 	session := "native"
 	caps := Capabilities{Platform: platform, Session: session}
@@ -113,6 +143,11 @@ func (n Native) Capabilities(ctx context.Context) (Capabilities, error) {
 }
 
 func (n Native) Screenshot(ctx context.Context, id string) (Result, error) {
+	ctx, done, err := n.lifecycle.operationContext(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer done()
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -122,6 +157,9 @@ func (n Native) Screenshot(ctx context.Context, id string) (Result, error) {
 	}
 	defer release()
 	if runtime.GOOS == "linux" && getenv("WAYLAND_DISPLAY") != "" {
+		if n.wayland != nil {
+			return n.wayland.Screenshot(ctx, id)
+		}
 		if id != "" {
 			return Result{}, errors.New("Wayland portal capture targets the user-selected desktop; omit display to continue")
 		}

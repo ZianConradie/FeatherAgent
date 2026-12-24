@@ -344,6 +344,15 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		// inject the Context Engine into live provider request assembly.
 		archiveSession := archive.OpenSession(archiveRoot(store, workingDir), sessionID)
 		computerBackend := computeruse.NewNative()
+		previousClose := runtime.Close
+		runtime.Close = func() error {
+			var previousErr error
+			if previousClose != nil {
+				previousErr = previousClose()
+			}
+			return errors.Join(computerBackend.Close(), previousErr)
+		}
+		ownedClose = runtime.Close
 		if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 			FS: filesystem, WorkDir: workingDir, Skills: skillManager, Clarifications: clarifications,
 			ComputerUse:  computerBackend,

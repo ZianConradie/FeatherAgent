@@ -23,7 +23,12 @@ import (
 	"unsafe"
 )
 
-func (Native) Act(ctx context.Context, a Action) (Result, error) {
+func (n Native) Act(ctx context.Context, a Action) (Result, error) {
+	ctx, done, err := n.lifecycle.operationContext(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer done()
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -35,7 +40,7 @@ func (Native) Act(ctx context.Context, a Action) (Result, error) {
 	if C.featherAccessibilityTrusted() == 0 {
 		return Result{}, errors.New("macOS Accessibility permission is required for desktop input; grant it in System Settings > Privacy & Security > Accessibility")
 	}
-	ds, err := (Native{}).Displays(ctx)
+	ds, err := n.Displays(ctx)
 	if err != nil {
 		return Result{}, err
 	}

@@ -13,7 +13,12 @@ import (
 	"os"
 )
 
-func (Native) Act(ctx context.Context, a Action) (Result, error) {
+func (n Native) Act(ctx context.Context, a Action) (Result, error) {
+	ctx, done, err := n.lifecycle.operationContext(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer done()
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -23,9 +28,12 @@ func (Native) Act(ctx context.Context, a Action) (Result, error) {
 	}
 	defer release()
 	if os.Getenv("WAYLAND_DISPLAY") != "" {
+		if n.wayland != nil {
+			return n.wayland.Act(ctx, a)
+		}
 		return Result{}, errors.New("Wayland input requires compositor RemoteDesktop portal support; operation was not attempted")
 	}
-	ds, err := (Native{}).Displays(ctx)
+	ds, err := n.Displays(ctx)
 	if err != nil {
 		return Result{}, err
 	}

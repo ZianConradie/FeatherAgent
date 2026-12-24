@@ -215,6 +215,21 @@ func TestManualModeRequiresApproval(t *testing.T) {
 	}
 }
 
+func TestEmergencyComputerUseStopNeedsNoApproval(t *testing.T) {
+	for _, mode := range []Mode{ModeManual, ModeAuto, ModePlan} {
+		manager := New(mode)
+		decision, err := manager.Authorize(context.Background(), request("computer_use", `{"action":"stop"}`))
+		if err != nil || !decision.Allowed {
+			t.Fatalf("mode %s emergency stop decision=%+v err=%v", mode, decision, err)
+		}
+	}
+	manager := New(ModeManual)
+	decision, err := manager.Authorize(context.Background(), request("computer_use", `{"action":"click","x":4,"y":5}`))
+	if err != nil || decision.Allowed {
+		t.Fatalf("desktop action without approval decision=%+v err=%v", decision, err)
+	}
+}
+
 func TestAutoModeUsesDeterministicChecksThenClassifier(t *testing.T) {
 	manager := New(ModeAuto)
 	classifier := &stubClassifier{safe: true}

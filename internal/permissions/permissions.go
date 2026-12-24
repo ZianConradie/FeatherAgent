@@ -7,6 +7,7 @@ package permissions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -187,6 +188,12 @@ func (m *Manager) Authorize(ctx context.Context, request agent.PermissionRequest
 	if m.parent != nil && !m.forked {
 		return m.parent.Authorize(ctx, request)
 	}
+	// An emergency stop can only terminate this runtime's authorized desktop
+	// session. It is safe to permit in every mode so it remains available even
+	// when an approval UI is stalled or the agent is cancelling work.
+	if request.ToolName == "computer_use" && computerUseAction(request.Arguments) == "stop" {
+		return allow("computer-use emergency stop terminates the desktop session")
+	}
 	root := m
 	for root.parent != nil {
 		root = root.parent
@@ -228,6 +235,16 @@ func (m *Manager) Authorize(ctx context.Context, request agent.PermissionRequest
 	default:
 		return deny("unknown permission mode")
 	}
+}
+
+func computerUseAction(raw json.RawMessage) string {
+	var input struct {
+		Action string `json:"action"`
+	}
+	if json.Unmarshal(raw, &input) != nil {
+		return ""
+	}
+	return input.Action
 }
 
 func (m *Manager) classifierFor() Classifier {

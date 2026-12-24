@@ -27,7 +27,7 @@ jobs:
       - name: Install Linux graphical build and runtime dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev libsecret-1-dev libgraphene-1.0-dev libvulkan-dev libvulkan1
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev libsecret-1-dev libgraphene-1.0-dev libvulkan-dev libvulkan1 libpipewire-0.3-dev xvfb
       - uses: actions/setup-node@v4
         with:
           node-version: '26'
@@ -93,7 +93,7 @@ jobs:
         if: ${{ matrix.goos == 'linux' }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev libsecret-1-dev libgraphene-1.0-dev libvulkan-dev libvulkan1
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev libsecret-1-dev libgraphene-1.0-dev libvulkan-dev libvulkan1 libpipewire-0.3-dev xvfb
       - name: Targeted Milestone 3 shell tests
         if: ${{ always() }}
         run: go test -count=1 ./internal/tools -run 'Test(Shell|PowerShell|Foreground(Cancellation|Timeout)StopsChildProcess|Terminal(HarmlessCommand|FailureIncludesOutput|CancellationAndBackgroundProcessActions|BackgroundStdinEOF|ProcessManagerRejectsUnknownActions|ForegroundProcessOutputLimit)|ProcessDocumentedActionsAndHandoff|TerminalKeepsCompleteOutputBeyondModelLimit)$' -v

@@ -20,3 +20,17 @@ func TestMockDisplaySelectionAndCancellation(t *testing.T) {
 		t.Fatal("unknown display accepted")
 	}
 }
+
+func TestNativeEmergencyStopBlocksLaterOperations(t *testing.T) {
+	native := Native{lifecycle: newNativeLifecycle()}
+	if err := native.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := native.lifecycle.operationContext(context.Background()); err == nil {
+		t.Fatal("emergency-stopped native backend accepted a later operation")
+	}
+	caps, err := native.Capabilities(context.Background())
+	if err != nil || caps.Supported || caps.Screenshot || caps.Mouse || caps.Keyboard {
+		t.Fatalf("stopped capabilities=%+v err=%v", caps, err)
+	}
+}
