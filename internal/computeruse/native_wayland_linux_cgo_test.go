@@ -59,6 +59,26 @@ func TestWaylandButtonCodeRejectsUnknownButtons(t *testing.T) {
 	}
 }
 
+func TestWaylandPersistentAuthorizationCapabilityTracksPortalVersion(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		version uint32
+		err     error
+		want    bool
+	}{
+		{name: "version one", version: 1, want: false},
+		{name: "version two", version: 2, want: true},
+		{name: "version three", version: 3, want: true},
+		{name: "unknown version", err: errors.New("property unavailable"), want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := remoteDesktopSupportsPersistence(test.version, test.err); got != test.want {
+				t.Fatalf("persistence support = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
 func TestPortalFrameWaitHonorsCancellation(t *testing.T) {
 	s := &portalDesktopSession{frames: make(chan struct{}, 1), done: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())

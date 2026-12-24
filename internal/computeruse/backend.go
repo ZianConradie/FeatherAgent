@@ -25,6 +25,9 @@ type Capabilities struct {
 	Mouse                   bool      `json:"mouse"`
 	Keyboard                bool      `json:"keyboard"`
 	SessionReuse            bool      `json:"session_reuse,omitempty"`
+	// PersistentAuthorization reports backend support for requesting a
+	// persistent grant. The operating system or compositor still decides
+	// whether to grant it.
 	PersistentAuthorization bool      `json:"persistent_authorization,omitempty"`
 	EmergencyStop           bool      `json:"emergency_stop,omitempty"`
 	Displays                []Display `json:"displays,omitempty"`

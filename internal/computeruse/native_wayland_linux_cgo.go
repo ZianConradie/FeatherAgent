@@ -92,6 +92,7 @@ func (p *portalWayland) Capabilities(ctx context.Context) (Capabilities, error) 
 	caps.Mouse = full && deviceTypes&portalPointer != 0
 	caps.Keyboard = full && deviceTypes&portalKeyboard != 0
 	caps.SessionReuse = full
+	caps.PersistentAuthorization = remoteDesktopSupportsPersistence(remoteVersion, remoteVersionErr)
 	caps.Supported = caps.Screenshot || caps.Mouse || caps.Keyboard
 	p.mu.Lock()
 	if p.active != nil && !p.active.closed.Load() {
@@ -99,7 +100,6 @@ func (p *portalWayland) Capabilities(ctx context.Context) (Capabilities, error) 
 		caps.Mouse = caps.Mouse && p.active.devices&portalPointer != 0
 		caps.Keyboard = caps.Keyboard && p.active.devices&portalKeyboard != 0
 	}
-	caps.PersistentAuthorization = p.restoreToken != ""
 	stopped := p.stopped
 	p.mu.Unlock()
 	if screenErr != nil {
@@ -120,7 +120,9 @@ func (p *portalWayland) Capabilities(ctx context.Context) (Capabilities, error) 
 		}
 		caps.Limitations = append(caps.Limitations, why)
 	}
-	if remoteVersionErr == nil && remoteVersion < 2 {
+	if remoteVersionErr != nil {
+		caps.Limitations = append(caps.Limitations, "RemoteDesktop portal persistence capability unavailable: "+remoteVersionErr.Error())
+	} else if remoteVersion < 2 {
 		caps.Limitations = append(caps.Limitations, "RemoteDesktop portal does not support persistent authorization")
 	}
 	if stopped {
@@ -131,6 +133,10 @@ func (p *portalWayland) Capabilities(ctx context.Context) (Capabilities, error) 
 		caps.Limitations = append(caps.Limitations, "Wayland session was emergency-stopped and remains disabled for this runtime")
 	}
 	return caps, nil
+}
+
+func remoteDesktopSupportsPersistence(version uint32, err error) bool {
+	return err == nil && version >= 2
 }
 
 func (p *portalWayland) Displays(ctx context.Context) ([]Display, error) {
