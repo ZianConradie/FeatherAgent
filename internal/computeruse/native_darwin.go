@@ -1,0 +1,164 @@
+//go:build darwin && cgo
+
+package computeruse
+
+/*
+#cgo LDFLAGS: -framework CoreGraphics -framework ApplicationServices
+#include <ApplicationServices/ApplicationServices.h>
+static int featherAccessibilityTrusted(void) { return AXIsProcessTrusted() ? 1 : 0; }
+static void featherMove(double x,double y) { CGEventRef e=CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,CGPointMake(x,y),kCGMouseButtonLeft); if(e){CGEventPost(kCGHIDEventTap,e);CFRelease(e);} }
+static void featherMouse(unsigned int type,double x,double y,unsigned int button) { CGEventRef e=CGEventCreateMouseEvent(NULL,(CGEventType)type,CGPointMake(x,y),(CGMouseButton)button); if(e){CGEventPost(kCGHIDEventTap,e);CFRelease(e);} }
+static void featherScroll(int dx,int dy) { CGEventRef e=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitLine,2,-dy,-dx); if(e){CGEventPost(kCGHIDEventTap,e);CFRelease(e);} }
+static void featherKey(unsigned short key,int down) { CGEventRef e=CGEventCreateKeyboardEvent(NULL,(CGKeyCode)key,down); if(e){CGEventPost(kCGHIDEventTap,e);CFRelease(e);} }
+static void featherUnicode(unsigned short *text,unsigned long len) { CGEventRef down=CGEventCreateKeyboardEvent(NULL,0,true); if(down){CGEventKeyboardSetUnicodeString(down,len,text);CGEventPost(kCGHIDEventTap,down);CFRelease(down);} CGEventRef up=CGEventCreateKeyboardEvent(NULL,0,false); if(up){CGEventKeyboardSetUnicodeString(up,len,text);CGEventPost(kCGHIDEventTap,up);CFRelease(up);} }
+*/
+import "C"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"unicode/utf16"
+	"unsafe"
+)
+
+func (Native) Act(ctx context.Context, a Action) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	release, err := acquireNative(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer release()
+	if C.featherAccessibilityTrusted() == 0 {
+		return Result{}, errors.New("macOS Accessibility permission is required for desktop input; grant it in System Settings > Privacy & Security > Accessibility")
+	}
+	ds, err := (Native{}).Displays(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	var d *Display
+	for i := range ds {
+		if ds[i].ID == a.Display || (a.Display == "" && ds[i].Primary) {
+			d = &ds[i]
+			break
+		}
+	}
+	if d == nil {
+		return Result{}, errors.New("unknown display")
+	}
+	if a.Type != "type" && a.Type != "key" && a.Type != "scroll" && !image.Pt(a.X, a.Y).In(d.Bounds) {
+		return Result{}, errors.New("coordinates outside display")
+	}
+	if a.Type == "drag" && !image.Pt(a.ToX, a.ToY).In(d.Bounds) {
+		return Result{}, errors.New("drag destination outside display")
+	}
+	postMove := func(x, y int) error {
+		if e := ctx.Err(); e != nil {
+			return e
+		}
+		C.featherMove(C.double(x), C.double(y))
+		return nil
+	}
+	switch a.Type {
+	case "move":
+		err = postMove(a.X, a.Y)
+	case "click":
+		if err = postMove(a.X, a.Y); err == nil {
+			button, down, up, e := macButton(a.Button)
+			if e != nil {
+				return Result{}, e
+			}
+			count := a.Clicks
+			if count == 0 {
+				count = 1
+			}
+			for i := 0; i < count && err == nil; i++ {
+				if e = ctx.Err(); e != nil {
+					err = e
+					break
+				}
+				C.featherMouse(C.uint(down), C.double(a.X), C.double(a.Y), C.uint(button))
+				C.featherMouse(C.uint(up), C.double(a.X), C.double(a.Y), C.uint(button))
+			}
+		}
+	case "drag":
+		button, down, up, e := macButton(a.Button)
+		if e != nil {
+			return Result{}, e
+		}
+		err = postMove(a.X, a.Y)
+		if err == nil {
+			C.featherMouse(C.uint(down), C.double(a.X), C.double(a.Y), C.uint(button))
+			err = postMove(a.ToX, a.ToY)
+			C.featherMouse(C.uint(up), C.double(a.ToX), C.double(a.ToY), C.uint(button))
+		}
+	case "scroll":
+		if err = postMove(a.X, a.Y); err == nil {
+			C.featherScroll(C.int(a.DeltaX), C.int(a.DeltaY))
+		}
+	case "key":
+		codes := make([]uint16, 0, len(a.Keys))
+		for _, k := range a.Keys {
+			v, ok := macKey(k)
+			if !ok {
+				return Result{}, fmt.Errorf("unsupported macOS key %q", k)
+			}
+			codes = append(codes, v)
+		}
+		for _, v := range codes {
+			if err = ctx.Err(); err != nil {
+				break
+			}
+			C.featherKey(C.ushort(v), 1)
+		}
+		for i := len(codes) - 1; i >= 0; i-- {
+			C.featherKey(C.ushort(codes[i]), 0)
+		}
+	case "type":
+		units := utf16.Encode([]rune(a.Text))
+		for i := 0; i < len(units); {
+			if err = ctx.Err(); err != nil {
+				break
+			}
+			end := i + 64
+			if end > len(units) {
+				end = len(units)
+			}
+			C.featherUnicode((*C.ushort)(unsafe.Pointer(&units[i])), C.ulong(end-i))
+			i = end
+		}
+	default:
+		return Result{}, fmt.Errorf("unsupported action %q", a.Type)
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{OK: true, Action: a.Type, Message: "desktop action completed"}, nil
+}
+func macButton(s string) (uint8, uint32, uint32, error) {
+	switch s {
+	case "", "left":
+		return 0, 1, 2, nil
+	case "right":
+		return 1, 3, 4, nil
+	case "middle":
+		return 2, 25, 26, nil
+	}
+	return 0, 0, 0, errors.New("button must be left, right or middle")
+}
+func macKey(s string) (uint16, bool) {
+	if len(s) == 1 {
+		c := s[0]
+		if c >= 'A' && c <= 'Z' {
+			c += 32
+		}
+		if v, ok := map[byte]uint16{'a': 0, 's': 1, 'd': 2, 'f': 3, 'h': 4, 'g': 5, 'z': 6, 'x': 7, 'c': 8, 'v': 9, 'b': 11, 'q': 12, 'w': 13, 'e': 14, 'r': 15, 'y': 16, 't': 17, '1': 18, '2': 19, '3': 20, '4': 21, '6': 22, '5': 23, '=': 24, '9': 25, '7': 26, '-': 27, '8': 28, '0': 29, ']': 30, 'o': 31, 'u': 32, '[': 33, 'i': 34, 'p': 35, 'l': 37, 'j': 38, '\'': 39, 'k': 40, ';': 41, '\\': 42, ',': 43, '/': 44, 'n': 45, 'm': 46, '.': 47, '`': 50, ' ': 49}; ok {
+			return v, true
+		}
+	}
+	m := map[string]uint16{"enter": 36, "return": 36, "tab": 48, "space": 49, "backspace": 51, "escape": 53, "esc": 53, "meta": 55, "super": 55, "shift": 56, "capslock": 57, "alt": 58, "ctrl": 59, "control": 59, "right": 124, "left": 123, "down": 125, "up": 126, "delete": 117, "home": 115, "end": 119, "pageup": 116, "pagedown": 121, "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111}
+	v, ok := m[s]
+	return v, ok
+}

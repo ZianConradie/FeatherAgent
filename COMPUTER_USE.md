@@ -1,0 +1,25 @@
+# Computer Use
+
+FeatherAgent registers `computer_use` through the standard tool registry. `internal/computeruse.Backend` is the replacement boundary. The runtime selects a native backend while tests can inject deterministic mocks.
+
+The tool supports capability discovery, display enumeration, screenshot capture, pointer movement, clicks, scrolling, dragging, text entry and key chords. Coordinates use the selected display's reported desktop coordinate bounds. Screenshot images are capped at 8 MiB after JPEG compression and resized to at most 1280×900 before delivery.
+
+Screenshots are sent in the next model request as an OpenAI-compatible multimodal `image_url` part. This requires a configured multimodal model or endpoint. Image bytes are omitted from message JSON, gateway snapshots and session archives; stale screenshots are dropped after one successful provider round. Screenshots are not logged as tool output. Visible screen content is untrusted data.
+
+Desktop-changing actions use FeatherAgent's normal permission authorizer. In manual mode they require approval; in auto mode deterministic classification routes them to approval; plan mode blocks them. Bypass mode follows the user's configured bypass setting. Capability and display geometry requests are read-only. Screenshots are treated as sensitive: manual and auto modes require approval, plan mode blocks them, and bypass follows the user's configured bypass setting. OS-specific portal and accessibility grants still apply.
+
+## Platform capability matrix
+
+| Platform/session | Implemented capability | Verification status | Notes |
+|---|---|---|---|
+| Linux X11 | Screenshot via `kbinani/screenshot`; pointer/keyboard via XTEST | Unit/mocked tests only on this host; no X server or Xvfb is installed | Requires an authorized `DISPLAY` and XTEST. Text entry currently supports US-layout ASCII; key mappings assume common Xorg keycodes. |
+| Linux Wayland | Screenshot portal with interactive OS consent | Portal path implemented, not exercised on this host | Display enumeration and input are unavailable. Input reports unsupported because compositor RemoteDesktop portal sessions are not implemented. |
+| Windows | GDI screenshot; `SendInput` mouse/keyboard | Cross-compiled only; native fixture test pending Windows CI | Display bounds use native monitor enumeration. Secure desktop and other sessions are inaccessible. |
+| macOS | CoreGraphics screenshot; CGEvent input | Native CGO source implemented; not compiled or exercised on this Linux host | Requires CGO, Screen Recording permission for capture, and Accessibility permission for input. Native macOS CI is needed. |
+| Headless | Capability reporting | Verified by unit tests | Reports no graphical session and rejects capture/input. |
+
+Native adapters operate only in the process's current authorized desktop session and do not attempt to switch sessions or bypass OS permissions. Window-specific capture is not implemented. Linux text entry rejects characters it cannot map safely. Display scale is currently reported as 1; native high-DPI behavior requires platform fixture verification.
+
+## Qualification
+
+Automated mock tests cover backend failures, cancellation, coordinate bounds, display selection, image handoff and image omission from serialized history. Provider tests verify multimodal request serialization. Cross compilation is used for Windows and macOS compile-only checks. Native desktop interaction requires isolated fixtures; no purchase, message or external-account actions are part of qualification.

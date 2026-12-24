@@ -26,7 +26,7 @@ func TestRegisterMilestone7PublishesAllWebAndBaseTools(t *testing.T) {
 	}
 	for _, name := range []string{
 		"web_search", "web_extract", "web_fetch", "web_browse", "web_crawl",
-		"web_recall", "web_capabilities", "memory", "skill", "todo", "ask_user",
+		"web_recall", "web_capabilities", "computer_use", "memory", "skill", "todo", "ask_user",
 	} {
 		tool, ok := registry.Get(name)
 		if !ok {
@@ -36,7 +36,7 @@ func TestRegisterMilestone7PublishesAllWebAndBaseTools(t *testing.T) {
 			t.Fatalf("invalid spec for %q: %+v", name, tool.Spec())
 		}
 	}
-	if got := len(registry.Specs()); got != 11 {
+	if got := len(registry.Specs()); got != 12 {
 		t.Fatalf("registered tool count = %d", got)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,9 +42,19 @@ type request struct {
 
 type wireMessage struct {
 	Role       string         `json:"role"`
-	Content    string         `json:"content"`
+	Content    any            `json:"content"`
 	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
+}
+
+type wireContentPart struct {
+	Type     string        `json:"type"`
+	Text     string        `json:"text,omitempty"`
+	ImageURL *wireImageURL `json:"image_url,omitempty"`
+}
+type wireImageURL struct {
+	URL    string `json:"url"`
+	Detail string `json:"detail,omitempty"`
 }
 
 type wireToolCall struct {
@@ -58,7 +69,22 @@ type wireToolCall struct {
 func wireMessages(messages []agent.Message) []wireMessage {
 	out := make([]wireMessage, len(messages))
 	for i, message := range messages {
-		out[i] = wireMessage{Role: message.Role, Content: message.Content, ToolCallID: message.ToolCallID}
+		var content any = message.Content
+		if len(message.Images) > 0 {
+			parts := make([]wireContentPart, 0, len(message.Images)+1)
+			if message.Content != "" {
+				parts = append(parts, wireContentPart{Type: "text", Text: message.Content})
+			}
+			for _, image := range message.Images {
+				if len(image.Data) == 0 || (image.MIMEType != "image/jpeg" && image.MIMEType != "image/png") {
+					continue
+				}
+				dataURL := "data:" + image.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(image.Data)
+				parts = append(parts, wireContentPart{Type: "image_url", ImageURL: &wireImageURL{URL: dataURL, Detail: "high"}})
+			}
+			content = parts
+		}
+		out[i] = wireMessage{Role: message.Role, Content: content, ToolCallID: message.ToolCallID}
 		for _, call := range message.ToolCalls {
 			wireCall := wireToolCall{ID: call.ID, Type: "function"}
 			wireCall.Function.Name = call.Name

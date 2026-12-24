@@ -1,0 +1,58 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/computeruse"
+	"image"
+	"strings"
+	"testing"
+)
+
+func fixtureComputerTool() (*ComputerUseTool, *computeruse.Mock) {
+	m := &computeruse.Mock{DisplaysList: []computeruse.Display{{ID: "main", Bounds: image.Rect(0, 0, 100, 80), Scale: 1, Primary: true}}}
+	return &ComputerUseTool{Backend: m}, m
+}
+func TestComputerUseValidatesBoundsAndCancellation(t *testing.T) {
+	tool, m := fixtureComputerTool()
+	_, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"click","x":100,"y":20}`))
+	if err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("bounds error=%v", err)
+	}
+	_, err = tool.Execute(context.Background(), json.RawMessage(`{"action":"click","x":10,"y":20}`))
+	if err != nil || len(m.Actions) != 1 {
+		t.Fatalf("click err=%v actions=%d", err, len(m.Actions))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = tool.Execute(ctx, json.RawMessage(`{"action":"click","x":10,"y":20}`))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel error=%v", err)
+	}
+}
+func TestComputerScreenshotDeliveredAsEphemeralImage(t *testing.T) {
+	tool, m := fixtureComputerTool()
+	m.Image = []byte{0xff, 0xd8, 0xff, 0xd9}
+	text, imageContent, err := tool.ExecuteWithImage(context.Background(), json.RawMessage(`{"action":"screenshot"}`))
+	if err != nil || imageContent == nil || imageContent.MIMEType != "image/jpeg" || string(imageContent.Data) != string(m.Image) || !strings.Contains(text, "screenshot") {
+		t.Fatalf("text=%q image=%+v err=%v", text, imageContent, err)
+	}
+	encoded, _ := json.Marshal(agent.Message{Role: "user", Content: "screen", Images: []agent.ImageContent{*imageContent}})
+	if strings.Contains(string(encoded), "/9j/") {
+		t.Fatal("screenshot bytes were serialized into history")
+	}
+}
+func TestComputerUseCapabilitiesAndFailure(t *testing.T) {
+	tool, m := fixtureComputerTool()
+	out, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"displays"}`))
+	if err != nil || !strings.Contains(out, "main") {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	m.Fail = errors.New("offline")
+	_, err = tool.Execute(context.Background(), json.RawMessage(`{"action":"click","x":5,"y":5}`))
+	if err == nil || err.Error() != "offline" {
+		t.Fatalf("backend failure=%v", err)
+	}
+}

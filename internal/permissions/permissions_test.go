@@ -51,6 +51,8 @@ func TestBypassAllowsSideEffects(t *testing.T) {
 	manager := New(ModeBypass)
 	for _, req := range []agent.PermissionRequest{
 		request("write_file", `{"path":"a","content":"b"}`),
+		request("computer_use", `{"action":"click","x":10,"y":10}`),
+		request("computer_use", `{"action":"screenshot"}`),
 		request("terminal", `{"command":"rm -rf build"}`),
 		request("unknown_tool", `{}`),
 	} {
@@ -65,6 +67,7 @@ func TestPlanModeAllowsReadsAndBlocksSideEffects(t *testing.T) {
 
 	allowed := []agent.PermissionRequest{
 		request("read_file", `{"path":"README.md"}`),
+		request("computer_use", `{"action":"displays"}`),
 		request("session_search", `{"query":"needle","scope":"current"}`),
 		request("process", `{"action":"list"}`),
 		request("process", `{"action":"log","process_id":"p-1"}`),
@@ -233,6 +236,12 @@ func TestAutoModeUsesDeterministicChecksThenClassifier(t *testing.T) {
 	}
 	if classifier.calls != 0 || prompter.calls != 1 {
 		t.Fatalf("auto routing: classifier=%d prompter=%d", classifier.calls, prompter.calls)
+	}
+	if decision := authorize(t, manager, request("computer_use", `{"action":"screenshot"}`)); decision.Allowed {
+		t.Fatal("auto mode captured a screenshot without explicit approval")
+	}
+	if classifier.calls != 0 || prompter.calls != 2 {
+		t.Fatalf("screenshot approval routing: classifier=%d prompter=%d", classifier.calls, prompter.calls)
 	}
 
 	// Unknown operations consult the classifier.

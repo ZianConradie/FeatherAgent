@@ -378,3 +378,47 @@ func TestInstructionPathExtractionOnlyUsesPathFields(t *testing.T) {
 		t.Fatalf("paths = %#v", got)
 	}
 }
+
+type ephemeralImageTool struct{}
+
+func (ephemeralImageTool) Spec() ToolSpec {
+	return ToolSpec{Name: "computer_use", Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+func (ephemeralImageTool) Execute(context.Context, json.RawMessage) (string, error) {
+	return "unused", nil
+}
+func (ephemeralImageTool) ExecuteWithImage(context.Context, json.RawMessage) (string, *ImageContent, error) {
+	return `{"ok":true}`, &ImageContent{MIMEType: "image/jpeg", Data: []byte{1, 2, 3}}, nil
+}
+
+func TestRuntimePassesScreenshotToNextModelRoundEphemerally(t *testing.T) {
+	provider := &scriptedProvider{steps: [][]StreamEvent{{{ToolCall: &ToolCall{ID: "shot", Name: "computer_use", Arguments: json.RawMessage(`{"action":"screenshot"}`)}}, {Finish: true}}, {{TextDelta: "seen"}, {Finish: true}}}}
+	registry, err := NewRegistry(ephemeralImageTool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := Runtime{Provider: provider, Registry: registry, Model: "mock"}
+	events, result := runtime.Run(context.Background(), "inspect desktop")
+	for range events {
+	}
+	if got := <-result; got.Err != nil || got.Text != "seen" {
+		t.Fatalf("result=%+v", got)
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if len(provider.requests) != 2 {
+		t.Fatalf("requests=%d", len(provider.requests))
+	}
+	found := false
+	for _, message := range provider.requests[1].Messages {
+		if len(message.Images) == 1 {
+			found = true
+			if message.Images[0].MIMEType != "image/jpeg" {
+				t.Fatalf("image=%+v", message.Images[0])
+			}
+		}
+	}
+	if !found {
+		t.Fatal("screenshot was not delivered to the following provider request")
+	}
+}

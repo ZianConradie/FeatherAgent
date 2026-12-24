@@ -15,6 +15,14 @@ type Message struct {
 	Content    string     `json:"content,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
+	// Images are turn-local visual context. They are deliberately omitted from
+	// JSON persistence, gateway snapshots and session archives.
+	Images []ImageContent `json:"-"`
+}
+
+type ImageContent struct {
+	MIMEType string
+	Data     []byte
 }
 
 type ToolCall struct {
@@ -241,6 +249,12 @@ type ToolResultProcessor interface {
 
 type EventTool interface {
 	ExecuteWithEvents(context.Context, json.RawMessage, func(ToolEvent) bool) (string, error)
+}
+
+// ImageTool returns a bounded image as ephemeral context for a multimodal
+// provider. The runtime does not persist the image in session history.
+type ImageTool interface {
+	ExecuteWithImage(context.Context, json.RawMessage) (string, *ImageContent, error)
 }
 
 // StatefulTool is implemented by tools whose identical arguments can observe
