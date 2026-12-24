@@ -6,11 +6,12 @@ package computeruse
 #cgo LDFLAGS: -framework CoreGraphics -framework ApplicationServices
 #include <ApplicationServices/ApplicationServices.h>
 static int featherAccessibilityTrusted(void) { return AXIsProcessTrusted() ? 1 : 0; }
-static void featherMove(double x,double y) { CGEventRef e=CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,CGPointMake(x,y),kCGMouseButtonLeft); if(e){CGEventPost(kCGHIDEventTap,e);CFRelease(e);} }
-static void featherMouse(unsigned int type,double x,double y,unsigned int button) { CGEventRef e=CGEventCreateMouseEvent(NULL,(CGEventType)type,CGPointMake(x,y),(CGMouseButton)button); if(e){CGEventPost(kCGHIDEventTap,e);CFRelease(e);} }
-static void featherScroll(int dx,int dy) { CGEventRef e=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitLine,2,-dy,-dx); if(e){CGEventPost(kCGHIDEventTap,e);CFRelease(e);} }
-static void featherKey(unsigned short key,int down) { CGEventRef e=CGEventCreateKeyboardEvent(NULL,(CGKeyCode)key,down); if(e){CGEventPost(kCGHIDEventTap,e);CFRelease(e);} }
-static void featherUnicode(unsigned short *text,unsigned long len) { CGEventRef down=CGEventCreateKeyboardEvent(NULL,0,true); if(down){CGEventKeyboardSetUnicodeString(down,len,text);CGEventPost(kCGHIDEventTap,down);CFRelease(down);} CGEventRef up=CGEventCreateKeyboardEvent(NULL,0,false); if(up){CGEventKeyboardSetUnicodeString(up,len,text);CGEventPost(kCGHIDEventTap,up);CFRelease(up);} }
+static int featherMove(double x,double y) { CGEventRef e=CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,CGPointMake(x,y),kCGMouseButtonLeft); if(!e)return 0; CGEventPost(kCGHIDEventTap,e); CFRelease(e); return 1; }
+static int featherMouse(unsigned int type,double x,double y,unsigned int button) { CGEventRef e=CGEventCreateMouseEvent(NULL,(CGEventType)type,CGPointMake(x,y),(CGMouseButton)button); if(!e)return 0; CGEventPost(kCGHIDEventTap,e); CFRelease(e); return 1; }
+static int featherClick(unsigned int downType,unsigned int upType,double x,double y,unsigned int button) { CGPoint point=CGPointMake(x,y); CGEventRef down=CGEventCreateMouseEvent(NULL,(CGEventType)downType,point,(CGMouseButton)button); if(!down)return 0; CGEventRef up=CGEventCreateMouseEvent(NULL,(CGEventType)upType,point,(CGMouseButton)button); if(!up){CFRelease(down);return 0;} CGEventPost(kCGHIDEventTap,down); CGEventPost(kCGHIDEventTap,up); CFRelease(down); CFRelease(up); return 1; }
+static int featherScroll(int dx,int dy) { CGEventRef e=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitLine,2,-dy,-dx); if(!e)return 0; CGEventPost(kCGHIDEventTap,e); CFRelease(e); return 1; }
+static int featherKey(unsigned short key,int down) { CGEventRef e=CGEventCreateKeyboardEvent(NULL,(CGKeyCode)key,down); if(!e)return 0; CGEventPost(kCGHIDEventTap,e); CFRelease(e); return 1; }
+static int featherUnicode(unsigned short *text,unsigned int len) { CGEventRef down=CGEventCreateKeyboardEvent(NULL,0,true); if(!down)return 0; CGEventRef up=CGEventCreateKeyboardEvent(NULL,0,false); if(!up){CFRelease(down);return 0;} CGEventKeyboardSetUnicodeString(down,len,text); CGEventKeyboardSetUnicodeString(up,len,text); CGEventPost(kCGHIDEventTap,down); CGEventPost(kCGHIDEventTap,up); CFRelease(down); CFRelease(up); return 1; }
 */
 import "C"
 import (
@@ -58,7 +59,9 @@ func (Native) Act(ctx context.Context, a Action) (Result, error) {
 		if e := ctx.Err(); e != nil {
 			return e
 		}
-		C.featherMove(C.double(x), C.double(y))
+		if C.featherMove(C.double(x), C.double(y)) == 0 {
+			return errors.New("CoreGraphics could not create a mouse event")
+		}
 		return nil
 	}
 	switch a.Type {
@@ -79,8 +82,9 @@ func (Native) Act(ctx context.Context, a Action) (Result, error) {
 					err = e
 					break
 				}
-				C.featherMouse(C.uint(down), C.double(a.X), C.double(a.Y), C.uint(button))
-				C.featherMouse(C.uint(up), C.double(a.X), C.double(a.Y), C.uint(button))
+				if C.featherClick(C.uint(down), C.uint(up), C.double(a.X), C.double(a.Y), C.uint(button)) == 0 {
+					err = errors.New("CoreGraphics could not create a complete mouse click")
+				}
 			}
 		}
 	case "drag":
@@ -90,13 +94,26 @@ func (Native) Act(ctx context.Context, a Action) (Result, error) {
 		}
 		err = postMove(a.X, a.Y)
 		if err == nil {
-			C.featherMouse(C.uint(down), C.double(a.X), C.double(a.Y), C.uint(button))
-			err = postMove(a.ToX, a.ToY)
-			C.featherMouse(C.uint(up), C.double(a.ToX), C.double(a.ToY), C.uint(button))
+			if C.featherMouse(C.uint(down), C.double(a.X), C.double(a.Y), C.uint(button)) == 0 {
+				err = errors.New("CoreGraphics could not create a mouse-down event")
+			} else {
+				moveErr := postMove(a.ToX, a.ToY)
+				upErr := error(nil)
+				if C.featherMouse(C.uint(up), C.double(a.ToX), C.double(a.ToY), C.uint(button)) == 0 {
+					upErr = errors.New("CoreGraphics could not create a mouse-up event")
+				}
+				if moveErr != nil {
+					err = moveErr
+				} else {
+					err = upErr
+				}
+			}
 		}
 	case "scroll":
 		if err = postMove(a.X, a.Y); err == nil {
-			C.featherScroll(C.int(a.DeltaX), C.int(a.DeltaY))
+			if C.featherScroll(C.int(a.DeltaX), C.int(a.DeltaY)) == 0 {
+				err = errors.New("CoreGraphics could not create a scroll event")
+			}
 		}
 	case "key":
 		codes := make([]uint16, 0, len(a.Keys))
@@ -107,14 +124,21 @@ func (Native) Act(ctx context.Context, a Action) (Result, error) {
 			}
 			codes = append(codes, v)
 		}
+		pressed := make([]uint16, 0, len(codes))
 		for _, v := range codes {
 			if err = ctx.Err(); err != nil {
 				break
 			}
-			C.featherKey(C.ushort(v), 1)
+			if C.featherKey(C.ushort(v), 1) == 0 {
+				err = errors.New("CoreGraphics could not create a key-down event")
+				break
+			}
+			pressed = append(pressed, v)
 		}
-		for i := len(codes) - 1; i >= 0; i-- {
-			C.featherKey(C.ushort(codes[i]), 0)
+		for i := len(pressed) - 1; i >= 0; i-- {
+			if C.featherKey(C.ushort(pressed[i]), 0) == 0 && err == nil {
+				err = errors.New("CoreGraphics could not create a key-up event")
+			}
 		}
 	case "type":
 		units := utf16.Encode([]rune(a.Text))
@@ -126,7 +150,10 @@ func (Native) Act(ctx context.Context, a Action) (Result, error) {
 			if end > len(units) {
 				end = len(units)
 			}
-			C.featherUnicode((*C.ushort)(unsafe.Pointer(&units[i])), C.ulong(end-i))
+			if C.featherUnicode((*C.ushort)(unsafe.Pointer(&units[i])), C.uint(end-i)) == 0 {
+				err = errors.New("CoreGraphics could not create a Unicode keyboard event")
+				break
+			}
 			i = end
 		}
 	default:
@@ -154,7 +181,7 @@ func macKey(s string) (uint16, bool) {
 		if c >= 'A' && c <= 'Z' {
 			c += 32
 		}
-		if v, ok := map[byte]uint16{'a': 0, 's': 1, 'd': 2, 'f': 3, 'h': 4, 'g': 5, 'z': 6, 'x': 7, 'c': 8, 'v': 9, 'b': 11, 'q': 12, 'w': 13, 'e': 14, 'r': 15, 'y': 16, 't': 17, '1': 18, '2': 19, '3': 20, '4': 21, '6': 22, '5': 23, '=': 24, '9': 25, '7': 26, '-': 27, '8': 28, '0': 29, ']': 30, 'o': 31, 'u': 32, '[': 33, 'i': 34, 'p': 35, 'l': 37, 'j': 38, '\'': 39, 'k': 40, ';': 41, '\\': 42, ',': 43, '/': 44, 'n': 45, 'm': 46, '.': 47, '`': 50, ' ': 49}; ok {
+		if v, ok := map[byte]uint16{'a': 0, 's': 1, 'd': 2, 'f': 3, 'h': 4, 'g': 5, 'z': 6, 'x': 7, 'c': 8, 'v': 9, 'b': 11, 'q': 12, 'w': 13, 'e': 14, 'r': 15, 'y': 16, 't': 17, '1': 18, '2': 19, '3': 20, '4': 21, '6': 22, '5': 23, '=': 24, '9': 25, '7': 26, '-': 27, '8': 28, '0': 29, ']': 30, 'o': 31, 'u': 32, '[': 33, 'i': 34, 'p': 35, 'l': 37, 'j': 38, '\'': 39, 'k': 40, ';': 41, '\\': 42, ',': 43, '/': 44, 'n': 45, 'm': 46, '.': 47, '`': 50, ' ': 49}[c]; ok {
 			return v, true
 		}
 	}
