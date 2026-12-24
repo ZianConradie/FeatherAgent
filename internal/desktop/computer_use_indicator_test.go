@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -26,6 +27,9 @@ func waitIndicatorState(t *testing.T, path string, wantActive bool) waylandIndic
 }
 
 func TestWaylandIndicatorStateIsEphemeralAndHidesScreenshot(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Wayland indicator state is Linux-specific")
+	}
 	runtimeDir := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 	t.Setenv("XDG_SESSION_TYPE", "wayland")
@@ -58,6 +62,9 @@ func TestWaylandIndicatorStateIsEphemeralAndHidesScreenshot(t *testing.T) {
 }
 
 func TestWaylandIndicatorEmergencyStopTokenStopsActiveSession(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Wayland indicator stop token is Linux-specific")
+	}
 	runtimeDir := t.TempDir()
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 	t.Setenv("XDG_SESSION_TYPE", "wayland")
