@@ -14,7 +14,7 @@ The Rust companion build emitted existing upstream warnings for unused code and 
 
 The Cross-platform Go CI workflow runs on Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64. It validates final packages, installation/uninstallation and upgrades from published v0.6.0, v0.6.1, v0.7.0, v0.7.1 and v0.7.2 releases. Successful tagged runs stage the verified platform archives and SHA-256 sidecars.
 
-The final Issue #9 implementation source passed all four native targets in [CI run 51448273399](https://github.com/ZianConradie/FeatherAgent/actions/runs/51448273399). The first post-merge main run passed Linux AMD64, Windows AMD64 and macOS AMD64. macOS ARM64 was cancelled before runner allocation after repeated hosted-runner capacity retries in [CI run 51456094166](https://github.com/ZianConradie/FeatherAgent/actions/runs/51456094166). Release-preparation main CI and tagged CI results will be added after those workflows complete.
+The final Issue #9 implementation source passed all four native targets in [CI run 51448273399](https://github.com/ZianConradie/FeatherAgent/actions/runs/51448273399). The first post-merge main run passed Linux AMD64, Windows AMD64 and macOS AMD64. macOS ARM64 was cancelled before runner allocation after repeated hosted-runner capacity retries in [CI run 51456094166](https://github.com/ZianConradie/FeatherAgent/actions/runs/51456094166). The v0.8.0 release-preparation commit passed Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64 in [CI run 51470723781](https://github.com/ZianConradie/FeatherAgent/actions/runs/51470723781), after two macOS ARM64 runner-allocation cancellations and successful retries. All five upgrade paths passed on every platform.
 
 ## Limitations
 
