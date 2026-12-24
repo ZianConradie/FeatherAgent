@@ -10,14 +10,17 @@ import (
 	"github.com/featheragent/featheragent/internal/agent"
 )
 
-type task10HoldProvider struct{}
+type task10HoldProvider struct {
+	started chan struct{}
+}
 
-func (task10HoldProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+func (p task10HoldProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
 	out := make(chan agent.StreamEvent)
 	errs := make(chan error, 1)
 	go func() {
 		defer close(out)
 		defer close(errs)
+		close(p.started)
 		<-ctx.Done()
 		errs <- ctx.Err()
 	}()
@@ -27,8 +30,9 @@ func (task10HoldProvider) Stream(ctx context.Context, _ agent.Request) (<-chan a
 // TestDelegateToolStartsWorkerEmitsArtifactAndCancels covers the parent-facing
 // delegate/message tools across the full worker lifecycle.
 func TestDelegateToolStartsWorkerEmitsArtifactAndCancels(t *testing.T) {
+	providerStarted := make(chan struct{})
 	manager := newTestManager(t, func(Profile, string) (WorkerDeps, error) {
-		return WorkerDeps{Runtime: agent.Runtime{Provider: task10HoldProvider{}}}, nil
+		return WorkerDeps{Runtime: agent.Runtime{Provider: task10HoldProvider{started: providerStarted}}}, nil
 	}, map[string]Profile{"worker": {Description: "worker"}}, 1)
 
 	tool := &DelegateTool{Manager: manager}
@@ -61,6 +65,11 @@ func TestDelegateToolStartsWorkerEmitsArtifactAndCancels(t *testing.T) {
 	worker, ok := manager.Worker(payload.AgentID)
 	if !ok || manager.Active() != 1 {
 		t.Fatalf("worker lookup = %v active=%d", ok, manager.Active())
+	}
+	select {
+	case <-providerStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker provider did not start")
 	}
 
 	message := &MessageTool{Manager: manager, Parent: true, Sender: "parent"}
