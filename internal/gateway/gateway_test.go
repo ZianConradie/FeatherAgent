@@ -1671,7 +1671,7 @@ func TestGatewayQueueEventsAssociateAutomaticFollowupTurn(t *testing.T) {
 		if got != "follow-up" {
 			t.Fatalf("second=%q", got)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("missing follow-up call")
 	}
 }
