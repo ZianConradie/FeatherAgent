@@ -52,3 +52,9 @@ The tag-only final artifact job was skipped on both branch runs. Its four-platfo
 ## Timing-sensitive test finding
 
 A local race run under concurrent Rust and Go builds exposed a five-second timeout in `TestWebSocketOversizedEventSetsRecoveryRequiredAndStops`; the recovery behavior was correct, but serializing the oversized payload exceeded the fixed window. The test now waits for subscription completion, retains a 30-second watchdog for hangs, and removes a fixed 500 ms sleep after completion. The focused race test passed locally in 6.9 seconds. Local `go mod verify`, vet, build, full race suite and complete test suite passed. Frontend checks and all 103 tests passed locally; the cold local Cargo release build took 11m under contention and the warm build took 0.54s, so those workstation timings are not compared with hosted runners.
+
+## Pull request cache scope and queue effects
+
+The final PR run [51537349541](https://github.com/ZianConradie/FeatherAgent/actions/runs/51537349541) passed all jobs in 9m20s. Its queue was only 3–4 seconds per job, but the `macOS AMD64` RTK build took 6m57s. The cache action logged a miss: the PR merge ref could not read the cache written by the preceding branch-push run. It saved a cache in the PR scope for subsequent runs. This cold PR event is distinct from the warm branch-push measurement above.
+
+The documentation push run [51537308651](https://github.com/ZianConradie/FeatherAgent/actions/runs/51537308651) passed in 7m03s. Its macOS ARM64 job queued for 5m04s, while its native execution took 1m59s. The other jobs queued for 3–6 seconds. This shows why workflow wall time and per-runner execution time are tracked separately.
