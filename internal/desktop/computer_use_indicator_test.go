@@ -1,0 +1,107 @@
+package desktop
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func waitIndicatorState(t *testing.T, path string, wantActive bool) waylandIndicatorState {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			var state waylandIndicatorState
+			if json.Unmarshal(data, &state) == nil && state.Active == wantActive {
+				return state
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("indicator state did not become active=%t", wantActive)
+	return waylandIndicatorState{}
+}
+
+func TestWaylandIndicatorStateIsEphemeralAndHidesScreenshot(t *testing.T) {
+	runtimeDir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	t.Setenv("XDG_SESSION_TYPE", "wayland")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-test")
+	t.Setenv("XDG_CURRENT_DESKTOP", "GNOME")
+
+	i := newComputerUseIndicator(nil, func() error { return nil })
+	i.set(computerUseCall{Session: "session-1", CallID: "call-1", Action: "screenshot", Hidden: true})
+	statePath := filepath.Join(runtimeDir, "featheragent", "computer-use-indicator", "state.json")
+	state := waitIndicatorState(t, statePath, true)
+	if !state.Hidden || state.Action != "screenshot" {
+		t.Fatalf("screenshot state = %+v, want hidden screenshot", state)
+	}
+	if state.StopToken == "" {
+		t.Fatal("active indicator did not create an emergency-stop token")
+	}
+	info, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("state file permissions = %o, want 600", info.Mode().Perm())
+	}
+	i.remove("session-1", "call-1")
+	state = waitIndicatorState(t, statePath, false)
+	if state.StopToken != "" {
+		t.Fatal("inactive state retained its stop token")
+	}
+	i.close()
+}
+
+func TestWaylandIndicatorEmergencyStopTokenStopsActiveSession(t *testing.T) {
+	runtimeDir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	t.Setenv("XDG_SESSION_TYPE", "wayland")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-test")
+	t.Setenv("XDG_CURRENT_DESKTOP", "GNOME")
+
+	stopped := make(chan struct{}, 1)
+	var i *computerUseIndicator
+	i = newComputerUseIndicator(nil, func() error {
+		ids := i.activeSessions()
+		if len(ids) != 1 || ids[0] != "session-2" {
+			return os.ErrInvalid
+		}
+		i.clearSession("session-2")
+		stopped <- struct{}{}
+		return nil
+	})
+	i.set(computerUseCall{Session: "session-2", CallID: "call-2", Action: "click", X: 12, Y: 20})
+	statePath := filepath.Join(runtimeDir, "featheragent", "computer-use-indicator", "state.json")
+	state := waitIndicatorState(t, statePath, true)
+	stopPath := filepath.Join(filepath.Dir(statePath), "stop.json")
+	writeStopRequest := func(token string) {
+		t.Helper()
+		data := []byte(`{"token":"` + token + `"}`)
+		tmp := stopPath + ".tmp"
+		if err := os.WriteFile(tmp, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, stopPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeStopRequest("wrong")
+	select {
+	case <-stopped:
+		t.Fatal("invalid stop token stopped Computer Use")
+	case <-time.After(150 * time.Millisecond):
+	}
+	writeStopRequest(state.StopToken)
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("valid emergency-stop token was not handled")
+	}
+	waitIndicatorState(t, statePath, false)
+	i.close()
+}

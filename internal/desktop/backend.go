@@ -20,15 +20,16 @@ import (
 )
 
 type Backend struct {
-	store     *sessions.Store
-	mu        sync.Mutex
-	app       *application.App
-	api       client.API
-	active    string
-	openSeq   uint64
-	sub       *client.Subscription
-	cancel    context.CancelFunc
-	terminals map[string]*personalTerminal
+	store                *sessions.Store
+	mu                   sync.Mutex
+	app                  *application.App
+	api                  client.API
+	active               string
+	openSeq              uint64
+	sub                  *client.Subscription
+	cancel               context.CancelFunc
+	terminals            map[string]*personalTerminal
+	computerUseIndicator *computerUseIndicator
 }
 type ViewState struct {
 	Connected    bool                   `json:"connected"`
@@ -661,9 +662,11 @@ func (b *Backend) pump(ctx context.Context, id string, s *client.Subscription) {
 				return
 			}
 			if !ok {
+				b.clearComputerUseIndicator(id)
 				b.recover(ctx, id, s)
 				return
 			}
+			b.handleComputerUseEvent(id, ev.Event)
 
 			b.emit("desktop:event", ev)
 
@@ -674,6 +677,7 @@ func (b *Backend) pump(ctx context.Context, id string, s *client.Subscription) {
 				if err == nil && b.isCurrentSubscription(id, s) {
 					b.emit("desktop:interactions", x)
 				}
+				b.clearComputerUseIndicator(id)
 			}
 		}
 	}
@@ -818,7 +822,28 @@ func (b *Backend) EmergencyStopComputerUse(id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("session ID is required")
 	}
-	return b.api.EmergencyStopComputerUse(context.Background(), id)
+	err := b.api.EmergencyStopComputerUse(context.Background(), id)
+	if err == nil {
+		b.clearComputerUseIndicator(id)
+	}
+	return err
+}
+
+// EmergencyStopActiveComputerUse is exposed to the small system-wide Stop
+// window. It stops only sessions currently represented by this indicator.
+func (b *Backend) EmergencyStopActiveComputerUse() error {
+	b.mu.Lock()
+	indicator := b.computerUseIndicator
+	b.mu.Unlock()
+	if indicator == nil {
+		return errors.New("Computer Use is not active")
+	}
+	ids := indicator.activeSessions()
+	var result error
+	for _, id := range ids {
+		result = errors.Join(result, b.EmergencyStopComputerUse(id))
+	}
+	return result
 }
 func (b *Backend) Respond(id string, answers []string) error {
 	b.mu.Lock()
@@ -840,6 +865,13 @@ func (b *Backend) Respond(id string, answers []string) error {
 }
 func (b *Backend) Close() {
 	b.detach()
+	b.mu.Lock()
+	indicator := b.computerUseIndicator
+	b.computerUseIndicator = nil
+	b.mu.Unlock()
+	if indicator != nil {
+		indicator.close()
+	}
 	b.mu.Lock()
 	ids := make([]string, 0, len(b.terminals))
 	for id := range b.terminals {

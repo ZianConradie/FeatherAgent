@@ -1,0 +1,13 @@
+html, body, #indicator-root { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
+.computer-use-overlay-page, .computer-use-stop-page { pointer-events: none; user-select: none; }
+.computer-use-screen-tint { position: fixed; inset: 0; background: rgba(35, 111, 255, .055); pointer-events: none; }
+.computer-use-cursor { position: fixed; width: 18px; height: 18px; margin: -3px 0 0 -3px; border-radius: 50%; background: #2583ff; border: 3px solid #f7fbff; box-shadow: 0 1px 6px rgba(0, 33, 99, .85); pointer-events: none; display: none; }
+.computer-use-click-pulse { position: fixed; width: 36px; height: 36px; border-radius: 50%; border: 2px solid #f7fbff; background: rgba(48, 140, 255, .55); opacity: 0; transform: scale(.7); pointer-events: none; display: none; }
+.computer-use-click-pulse.animate { display: block; animation: computer-use-click 430ms ease-out forwards; }
+@keyframes computer-use-click { 0% { opacity: .9; transform: scale(.7); } 100% { opacity: 0; transform: scale(1.9); } }
+.computer-use-stop-page { pointer-events: auto; }
+.computer-use-stop-pill { box-sizing: border-box; width: 100%; height: 100%; display: flex; align-items: center; gap: 12px; padding: 6px 10px 6px 14px; border-radius: 18px; border: 2px solid #f7fbff; background: rgba(20, 91, 201, .96); color: #f7fbff; box-shadow: 0 2px 12px rgba(0, 24, 74, .48); font: 600 13px system-ui, sans-serif; pointer-events: auto; }
+.computer-use-stop-status { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.computer-use-stop-pill button { border: 1px solid #fff; border-radius: 12px; padding: 5px 11px; background: #fff; color: #06356f; font: 700 13px system-ui, sans-serif; cursor: pointer; }
+.computer-use-stop-pill button:focus-visible { outline: 3px solid #ffe66d; outline-offset: 2px; }
+.computer-use-stop-pill button:disabled { opacity: .8; cursor: wait; }
