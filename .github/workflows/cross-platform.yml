@@ -317,6 +317,20 @@ jobs:
             *) exit 1 ;;
           esac
           python packaging/qualification/upgrade.py "$TARGET" "$archive" --old-version v0.7.1
+      - name: Verify native upgrade from published v0.7.2
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.goos }}-${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            linux-amd64) archive="$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz" ;;
+            windows-amd64) archive="$RUNNER_TEMP/Final Windows Artifact/FeatherAgent-windows-amd64.zip" ;;
+            darwin-*) archive="$RUNNER_TEMP/Feather Agent Distribution/featheragent-${TARGET}.zip" ;;
+            *) exit 1 ;;
+          esac
+          python packaging/qualification/upgrade.py "$TARGET" "$archive" --old-version v0.7.2
       - name: Verify formatting
         shell: bash
         run: |
@@ -337,7 +351,7 @@ jobs:
         run: go test -count=1 ./...
 
       - name: Stage verified tagged distribution
-        if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.7.2') }}
+        if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.8.0') }}
         shell: bash
         env:
           TARGET: ${{ matrix.goos }}-${{ matrix.goarch }}
@@ -360,10 +374,10 @@ jobs:
           Path(archive + ".sha256").write_text(f"{digest}  {archive}\n", encoding="ascii")
           PY
       - name: Upload verified tagged distribution
-        if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.7.2') }}
+        if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.8.0') }}
         uses: actions/upload-artifact@v4
         with:
-          name: release-v0.7.2-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: release-v0.8.0-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ runner.temp }}/release-assets/*
           if-no-files-found: error
           retention-days: 14

@@ -13,7 +13,7 @@ pkg="$work/featheragent"
 file "$pkg/bin/featheragent" | grep -q 'x86-64'
 file "$pkg/bin/feather-rtk" | grep -q 'x86-64'
 test -f "$pkg/share/ddgs/ddgs_bridge.py" -a -f "$pkg/LICENSE-rtk" -a -f "$pkg/FeatherAgent-SKILL.md"
-test -f "$pkg/README.md" -a -f "$pkg/SERVICE.md" -a -f "$pkg/PROTOCOL.md" -a -f "$pkg/RELEASE_NOTES_v0.7.2.md"
+test -f "$pkg/README.md" -a -f "$pkg/SERVICE.md" -a -f "$pkg/PROTOCOL.md" -a -f "$pkg/RELEASE_NOTES_v0.8.0.md"
 test -f "$pkg/THIRD_PARTY_NOTICES.md" -a -f "$pkg/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md" -a -f "$pkg/share/licenses/featherbrowser/LICENSE"
 test -f "$pkg/share/licenses/featherbrowser/licenses/BurntSushi-toml-COPYING.txt"
 test -x "$pkg/uninstall.sh"
@@ -24,7 +24,7 @@ export FEATHERAGENT_CONFIG_HOME="$user"
 cd "$work"
 bash "$pkg/install.sh"
 "$FEATHERAGENT_PREFIX/bin/featheragent" --help >/dev/null
-test "$("$FEATHERAGENT_PREFIX/bin/featheragent" --version)" = "v0.7.2"
+test "$("$FEATHERAGENT_PREFIX/bin/featheragent" --version)" = "v0.8.0"
 "$FEATHERAGENT_PREFIX/bin/featheragent" --demo --help >/dev/null
 ! ldd "$FEATHERAGENT_PREFIX/lib/featheragent/bin/featheragent" | grep -q 'not found'
 test -f "$FEATHERAGENT_PREFIX/lib/featheragent/THIRD_PARTY_NOTICES.md" -a -f "$FEATHERAGENT_PREFIX/lib/featheragent/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md"

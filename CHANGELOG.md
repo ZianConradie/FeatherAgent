@@ -2,6 +2,22 @@
 
 All notable changes for FeatherAgent are documented here.
 
+## v0.8.0 — Native Project Instructions
+
+See RELEASE_NOTES_v0.8.0.md for upgrade notes, compatibility, platform support and limitations.
+
+### Added
+- Native root and nested FEATHER.md and AGENTS.md discovery, scoped context refresh and active-file inspection across TUI, GUI and headless execution.
+- Explicit precedence for user instructions, nested/root guidance and FEATHER.md over AGENTS.md in the same directory.
+- Regression coverage for discovery, scope, refresh, resumed sessions, symlink isolation and permission enforcement.
+
+### Changed
+- Application and frontend metadata aligned to v0.8.0. Existing gateway protocol v1 and configuration/session compatibility are preserved.
+
+### Verification and limitations
+- See RELEASE_QUALIFICATION_V0.8.0.md for qualification, upgrade and native CI evidence.
+- Platform status is unchanged from v0.7.2. No live-provider validation is claimed.
+
 ## v0.7.2 — Tool Discovery and Pane Lifecycle
 
 See [RELEASE_NOTES_v0.7.2.md](RELEASE_NOTES_v0.7.2.md).
