@@ -24,6 +24,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/tiktoken-go/tokenizer v0.10.0
 	github.com/wailsapp/wails/v3 v3.0.0
+	github.com/zalando/go-keyring v0.2.9
 	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 	gopkg.in/yaml.v3 v3.0.1
@@ -42,6 +43,7 @@ require (
 	github.com/clipperhouse/stringish v0.1.1 // indirect
 	github.com/clipperhouse/uax29/v2 v2.5.0 // indirect
 	github.com/coder/websocket v1.8.14 // indirect
+	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/dlclark/regexp2 v1.11.5 // indirect
 	github.com/dlclark/regexp2/v2 v2.5.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect

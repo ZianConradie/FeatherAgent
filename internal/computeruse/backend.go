@@ -68,6 +68,26 @@ type Backend interface {
 	Close() error
 }
 
+// PersistentAuthorizationBackend exposes OS-managed persistent consent without
+// weakening FeatherAgent's per-action permission checks. Implementations must
+// store restore credentials only in an OS credential store.
+type PersistentAuthorizationBackend interface {
+	Authorization(context.Context) (AuthorizationState, error)
+	SetPersistentAuthorization(context.Context, bool) (AuthorizationState, error)
+}
+
+type EmergencyStopBackend interface{ EmergencyStop() error }
+
+type AuthorizationState struct {
+	Supported            bool   `json:"supported"`
+	Enabled              bool   `json:"enabled"`
+	TokenSaved           bool   `json:"token_saved"`
+	Active               bool   `json:"active"`
+	Revocable            bool   `json:"revocable"`
+	OSRevocationRequired bool   `json:"os_revocation_required,omitempty"`
+	Message              string `json:"message,omitempty"`
+}
+
 type nativeLifecycle struct {
 	ctx     context.Context
 	cancel  context.CancelFunc

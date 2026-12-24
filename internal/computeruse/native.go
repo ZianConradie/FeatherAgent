@@ -39,6 +39,13 @@ func (n Native) Close() error {
 	}
 	return nil
 }
+func (n Native) EmergencyStop() error {
+	n.lifecycle.stop()
+	if emergency, ok := n.wayland.(EmergencyStopBackend); ok {
+		return emergency.EmergencyStop()
+	}
+	return n.Close()
+}
 
 func (n Native) Displays(ctx context.Context) ([]Display, error) {
 	ctx, done, err := n.lifecycle.operationContext(ctx)

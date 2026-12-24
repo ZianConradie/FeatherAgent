@@ -80,3 +80,33 @@ func TestComputerUseSchemaDocumentsKeyboardNames(t *testing.T) {
 		}
 	}
 }
+
+type persistentComputerMock struct {
+	*computeruse.Mock
+	state computeruse.AuthorizationState
+}
+
+func (m *persistentComputerMock) Authorization(context.Context) (computeruse.AuthorizationState, error) {
+	return m.state, nil
+}
+func (m *persistentComputerMock) SetPersistentAuthorization(_ context.Context, enabled bool) (computeruse.AuthorizationState, error) {
+	m.state.Enabled = enabled
+	m.state.TokenSaved = false
+	return m.state, nil
+}
+
+func TestComputerUseAuthorizationControlIsRegisteredAndScoped(t *testing.T) {
+	base := &computeruse.Mock{DisplaysList: []computeruse.Display{{ID: "main", Bounds: image.Rect(0, 0, 100, 80), Scale: 1, Primary: true}}}
+	backend := &persistentComputerMock{Mock: base, state: computeruse.AuthorizationState{Supported: true, Revocable: true}}
+	tool := &ComputerUseTool{Backend: backend}
+	if _, imageContent, err := tool.ExecuteWithImage(context.Background(), json.RawMessage(`{"action":"authorization","authorization":"grant"}`)); err != nil || imageContent != nil || !backend.state.Enabled {
+		t.Fatalf("grant state=%+v image=%v err=%v", backend.state, imageContent, err)
+	}
+	status, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"authorization","authorization":"status"}`))
+	if err != nil || !strings.Contains(status, `"enabled":true`) {
+		t.Fatalf("status=%q err=%v", status, err)
+	}
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"authorization","authorization":"revoke"}`)); err != nil || backend.state.Enabled {
+		t.Fatalf("revoke state=%+v err=%v", backend.state, err)
+	}
+}

@@ -81,6 +81,25 @@ func TestConcurrentSessionsAndSameProjectIsolation(t *testing.T) {
 		t.Fatal("session histories were not isolated")
 	}
 }
+
+func TestEmergencyStopComputerUseCallsOnlyBackendStopHook(t *testing.T) {
+	g, dir := testGateway(t)
+	created, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := g.sessions[created.Session.ID]
+	called := false
+	e.mu.Lock()
+	e.session.Agent.EmergencyStopComputerUse = func() error { called = true; return nil }
+	e.mu.Unlock()
+	if err := g.EmergencyStopComputerUse(created.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("runtime emergency stop hook was not called")
+	}
+}
 func TestCompetingTurnRejected(t *testing.T) {
 	g, dir := testGateway(t)
 	sess, err := g.Create(context.Background(), dir)

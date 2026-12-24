@@ -814,6 +814,12 @@ func (b *Backend) Cancel() error {
 	}
 	return b.api.Cancel(context.Background(), id)
 }
+func (b *Backend) EmergencyStopComputerUse(id string) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("session ID is required")
+	}
+	return b.api.EmergencyStopComputerUse(context.Background(), id)
+}
 func (b *Backend) Respond(id string, answers []string) error {
 	b.mu.Lock()
 	session := b.active

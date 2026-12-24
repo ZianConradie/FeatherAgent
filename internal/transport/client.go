@@ -429,6 +429,9 @@ func (n *NetworkClient) one(c context.Context, op, id string, a rpcArgs, out any
 func (n *NetworkClient) Cancel(c context.Context, id string) error {
 	return n.one(c, "cancel", id, rpcArgs{}, nil)
 }
+func (n *NetworkClient) EmergencyStopComputerUse(c context.Context, id string) error {
+	return n.one(c, "computer_use_emergency_stop", id, rpcArgs{}, nil)
+}
 func (n *NetworkClient) Queue(c context.Context, id, text string) error {
 	return n.one(c, "queue", id, rpcArgs{Input: text}, nil)
 }

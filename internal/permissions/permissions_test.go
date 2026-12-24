@@ -133,6 +133,18 @@ func TestPlanModeAllowsReadsAndBlocksSideEffects(t *testing.T) {
 	}
 }
 
+func TestPersistentComputerUseAuthorizationDoesNotBypassPermissionModes(t *testing.T) {
+	manager := New(ModePlan)
+	for _, args := range []string{`{"action":"authorization","authorization":"status"}`, `{"action":"authorization","authorization":"revoke"}`} {
+		if decision := authorize(t, manager, request("computer_use", args)); !decision.Allowed {
+			t.Fatalf("read/revoke authorization action denied in plan mode: %+v", decision)
+		}
+	}
+	if decision := authorize(t, manager, request("computer_use", `{"action":"authorization","authorization":"grant"}`)); decision.Allowed {
+		t.Fatal("persistent authorization grant bypassed the configured permission mode")
+	}
+}
+
 func TestWebToolClassificationUsesDeterministicSafetyRules(t *testing.T) {
 	// Malformed JSON is deterministically rejected rather than treated as
 	// read-only or deferred.

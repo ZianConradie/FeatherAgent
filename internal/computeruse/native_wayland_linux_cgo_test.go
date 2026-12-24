@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/godbus/dbus/v5"
+	keyring "github.com/zalando/go-keyring"
 )
 
 func TestLiveWaylandPortalCapabilities(t *testing.T) {
@@ -94,6 +95,49 @@ func TestWaylandPersistentAuthorizationCapabilityTracksPortalVersion(t *testing.
 	}
 }
 
+func TestPortalRestoreTokenSurvivesBackendRestartInOSCredentialStore(t *testing.T) {
+	keyring.MockInit()
+	t.Cleanup(keyring.MockRestore)
+	if !securePortalStoreAvailable() {
+		t.Fatal("mock OS credential store should be available")
+	}
+	if err := keyring.Set(portalKeyringService, portalKeyringEnabled, "enabled"); err != nil {
+		t.Fatal(err)
+	}
+	const token = "portal-restore-token-test-value"
+	if err := savePortalRestoreToken(token); err != nil {
+		t.Fatal(err)
+	}
+	// A new backend instance has no in-memory token and must recover the
+	// single-use portal token from the OS credential store.
+	newBackend := newNativeWaylandBackend().(*portalWayland)
+	if newBackend.restoreToken != "" {
+		t.Fatal("new backend unexpectedly had an in-memory token")
+	}
+	if !persistentPortalAuthorizationEnabled() {
+		t.Fatal("persistent preference did not survive backend restart")
+	}
+	got, err := takePortalRestoreToken()
+	if err != nil || got != token {
+		t.Fatalf("restored token=%q err=%v", got, err)
+	}
+	if _, err := keyring.Get(portalKeyringService, portalKeyringToken); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("single-use token remained in credential store: %v", err)
+	}
+	if err := savePortalRestoreToken(token); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearPortalPersistentAuthorization(); err != nil {
+		t.Fatal(err)
+	}
+	if persistentPortalAuthorizationEnabled() {
+		t.Fatal("persistent authorization remained enabled after revoke")
+	}
+	if _, err := keyring.Get(portalKeyringService, portalKeyringToken); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("restore token remained after revoke: %v", err)
+	}
+}
+
 func TestPortalFrameWaitHonorsCancellation(t *testing.T) {
 	s := &portalDesktopSession{frames: make(chan struct{}, 1), done: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -137,7 +181,7 @@ func TestEnsurePortalSessionReturnsSameAuthorizedSession(t *testing.T) {
 
 func TestWaylandEmergencyStopLatchesAndClosesSession(t *testing.T) {
 	p := newNativeWaylandBackend().(*portalWayland)
-	if err := p.Close(); err != nil {
+	if err := p.EmergencyStop(); err != nil {
 		t.Fatalf("Close error=%v", err)
 	}
 	if _, err := p.ensureSession(context.Background()); err == nil || err.Error() != "Wayland computer-use session is stopped" {

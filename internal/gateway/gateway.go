@@ -608,6 +608,29 @@ func (g *Gateway) Cancel(id string) error {
 	return nil
 }
 
+// EmergencyStopComputerUse closes the session's native desktop-control
+// backend without cancelling unrelated agent work or changing permission mode.
+func (g *Gateway) EmergencyStopComputerUse(id string) error {
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return ErrClosed
+	}
+	e := g.sessions[id]
+	if e == nil {
+		g.mu.Unlock()
+		return ErrNotFound
+	}
+	e.mu.Lock()
+	g.mu.Unlock()
+	stop := e.session.Agent.EmergencyStopComputerUse
+	e.mu.Unlock()
+	if stop == nil {
+		return errors.New("computer-use emergency stop is unavailable for this runtime")
+	}
+	return stop()
+}
+
 func (g *Gateway) CloseSession(id string) error {
 	g.mu.Lock()
 	e := g.sessions[id]

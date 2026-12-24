@@ -13,7 +13,8 @@ func Evaluate(request agent.PermissionRequest) (safe bool, reason string, known 
 	switch request.ToolName {
 	case "computer_use":
 		var input struct {
-			Action string `json:"action"`
+			Action        string `json:"action"`
+			Authorization string `json:"authorization"`
 		}
 		if err := json.Unmarshal(request.Arguments, &input); err != nil {
 			return false, "computer_use arguments could not be parsed", true
@@ -23,6 +24,9 @@ func Evaluate(request agent.PermissionRequest) (safe bool, reason string, known 
 		}
 		if input.Action == "capabilities" || input.Action == "displays" {
 			return true, "computer_use only reports desktop capabilities or display geometry", true
+		}
+		if input.Action == "authorization" && (input.Authorization == "" || input.Authorization == "status" || input.Authorization == "revoke") {
+			return true, "computer_use only inspects or reduces stored desktop authorization", true
 		}
 		if input.Action == "screenshot" {
 			return false, "computer_use captures sensitive desktop content and sends it to the configured model", true

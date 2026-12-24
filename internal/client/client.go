@@ -161,6 +161,7 @@ type API interface {
 	Close(context.Context, string) error
 	Start(context.Context, string, string) (Turn, error)
 	Cancel(context.Context, string) error
+	EmergencyStopComputerUse(context.Context, string) error
 	Queue(context.Context, string, string) error
 	PauseQueue(context.Context, string) error
 	ResumeQueue(context.Context, string) error
@@ -262,6 +263,12 @@ func (a *GatewayAdapter) Cancel(c context.Context, id string) error {
 		return e
 	}
 	return a.Gateway.Cancel(id)
+}
+func (a *GatewayAdapter) EmergencyStopComputerUse(c context.Context, id string) error {
+	if err := c.Err(); err != nil {
+		return err
+	}
+	return a.Gateway.EmergencyStopComputerUse(id)
 }
 func (a *GatewayAdapter) Queue(c context.Context, id, input string) error {
 	if e := c.Err(); e != nil {

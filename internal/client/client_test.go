@@ -23,17 +23,18 @@ type fakeAPI struct {
 	respond   func(context.Context, string, string, string, []string) error
 }
 
-func (f fakeAPI) Create(context.Context, string) (Session, error)     { return Session{}, nil }
-func (f fakeAPI) Resume(context.Context, string) (Session, error)     { return Session{}, nil }
-func (f fakeAPI) List(context.Context) ([]Session, error)             { return nil, nil }
-func (f fakeAPI) Close(context.Context, string) error                 { return nil }
-func (f fakeAPI) Start(context.Context, string, string) (Turn, error) { return Turn{}, nil }
-func (f fakeAPI) Cancel(context.Context, string) error                { return nil }
-func (f fakeAPI) Queue(context.Context, string, string) error         { return nil }
-func (f fakeAPI) PauseQueue(context.Context, string) error            { return nil }
-func (f fakeAPI) ResumeQueue(context.Context, string) error           { return nil }
-func (f fakeAPI) ClearQueue(context.Context, string) error            { return nil }
-func (f fakeAPI) Steer(context.Context, string, string) error         { return nil }
+func (f fakeAPI) Create(context.Context, string) (Session, error)        { return Session{}, nil }
+func (f fakeAPI) Resume(context.Context, string) (Session, error)        { return Session{}, nil }
+func (f fakeAPI) List(context.Context) ([]Session, error)                { return nil, nil }
+func (f fakeAPI) Close(context.Context, string) error                    { return nil }
+func (f fakeAPI) Start(context.Context, string, string) (Turn, error)    { return Turn{}, nil }
+func (f fakeAPI) Cancel(context.Context, string) error                   { return nil }
+func (f fakeAPI) EmergencyStopComputerUse(context.Context, string) error { return nil }
+func (f fakeAPI) Queue(context.Context, string, string) error            { return nil }
+func (f fakeAPI) PauseQueue(context.Context, string) error               { return nil }
+func (f fakeAPI) ResumeQueue(context.Context, string) error              { return nil }
+func (f fakeAPI) ClearQueue(context.Context, string) error               { return nil }
+func (f fakeAPI) Steer(context.Context, string, string) error            { return nil }
 func (f fakeAPI) Subscribe(c context.Context, s string, n uint64) (*Subscription, error) {
 	return f.subscribe(c, s, n)
 }

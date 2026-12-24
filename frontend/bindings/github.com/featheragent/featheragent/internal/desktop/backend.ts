@@ -39,6 +39,10 @@ export function Config(): $CancellablePromise<client$0.Config> {
     });
 }
 
+export function EmergencyStopComputerUse(id: string): $CancellablePromise<void> {
+    return $Call.ByID(2440310649, id);
+}
+
 export function GoalStatus(): $CancellablePromise<client$0.Goal | null> {
     return $Call.ByID(3690168531).then(($result: any) => {
         return $$createType2($result);

@@ -18,20 +18,24 @@ import (
 
 	"github.com/featheragent/featheragent/internal/computeruse/pipewire"
 	"github.com/godbus/dbus/v5"
+	keyring "github.com/zalando/go-keyring"
 )
 
 const (
-	portalDesktopName = "org.freedesktop.portal.Desktop"
-	portalDesktopPath = dbus.ObjectPath("/org/freedesktop/portal/desktop")
-	portalRemote      = "org.freedesktop.portal.RemoteDesktop"
-	portalScreenCast  = "org.freedesktop.portal.ScreenCast"
-	portalRequest     = "org.freedesktop.portal.Request"
-	portalSession     = "org.freedesktop.portal.Session"
-	portalMonitor     = uint32(1)
-	portalWindow      = uint32(2)
-	portalKeyboard    = uint32(1)
-	portalPointer     = uint32(2)
-	maxPortalFrame    = 32 << 20
+	portalDesktopName    = "org.freedesktop.portal.Desktop"
+	portalDesktopPath    = dbus.ObjectPath("/org/freedesktop/portal/desktop")
+	portalRemote         = "org.freedesktop.portal.RemoteDesktop"
+	portalScreenCast     = "org.freedesktop.portal.ScreenCast"
+	portalRequest        = "org.freedesktop.portal.Request"
+	portalSession        = "org.freedesktop.portal.Session"
+	portalMonitor        = uint32(1)
+	portalWindow         = uint32(2)
+	portalKeyboard       = uint32(1)
+	portalPointer        = uint32(2)
+	maxPortalFrame       = 32 << 20
+	portalKeyringService = "FeatherAgent Wayland Desktop Authorization"
+	portalKeyringEnabled = "persistent-consent-enabled"
+	portalKeyringToken   = "remote-desktop-restore-token"
 )
 
 var portalTokenID atomic.Uint64
@@ -92,7 +96,7 @@ func (p *portalWayland) Capabilities(ctx context.Context) (Capabilities, error) 
 	caps.Mouse = full && deviceTypes&portalPointer != 0
 	caps.Keyboard = full && deviceTypes&portalKeyboard != 0
 	caps.SessionReuse = full
-	caps.PersistentAuthorization = remoteDesktopSupportsPersistence(remoteVersion, remoteVersionErr)
+	caps.PersistentAuthorization = remoteDesktopSupportsPersistence(remoteVersion, remoteVersionErr) && securePortalStoreAvailable()
 	caps.Supported = caps.Screenshot || caps.Mouse || caps.Keyboard
 	p.mu.Lock()
 	if p.active != nil && !p.active.closed.Load() {
@@ -124,6 +128,8 @@ func (p *portalWayland) Capabilities(ctx context.Context) (Capabilities, error) 
 		caps.Limitations = append(caps.Limitations, "RemoteDesktop portal persistence capability unavailable: "+remoteVersionErr.Error())
 	} else if remoteVersion < 2 {
 		caps.Limitations = append(caps.Limitations, "RemoteDesktop portal does not support persistent authorization")
+	} else if !securePortalStoreAvailable() {
+		caps.Limitations = append(caps.Limitations, "OS credential store is unavailable, so persistent portal restore tokens cannot be saved securely")
 	}
 	if stopped {
 		caps.Supported = false
@@ -137,6 +143,113 @@ func (p *portalWayland) Capabilities(ctx context.Context) (Capabilities, error) 
 
 func remoteDesktopSupportsPersistence(version uint32, err error) bool {
 	return err == nil && version >= 2
+}
+
+func securePortalStoreAvailable() bool {
+	_, err := keyring.Get(portalKeyringService, portalKeyringEnabled)
+	return err == nil || errors.Is(err, keyring.ErrNotFound)
+}
+
+func persistentPortalAuthorizationEnabled() bool {
+	value, err := keyring.Get(portalKeyringService, portalKeyringEnabled)
+	return err == nil && value == "enabled"
+}
+
+func takePortalRestoreToken() (string, error) {
+	token, err := keyring.Get(portalKeyringService, portalKeyringToken)
+	if err != nil {
+		return "", err
+	}
+	if err := keyring.Delete(portalKeyringService, portalKeyringToken); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+func savePortalRestoreToken(token string) error {
+	if token == "" {
+		return nil
+	}
+	return keyring.Set(portalKeyringService, portalKeyringToken, token)
+}
+
+func clearPortalPersistentAuthorization() error {
+	var errs []error
+	for _, name := range []string{portalKeyringEnabled, portalKeyringToken} {
+		if err := keyring.Delete(portalKeyringService, name); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (p *portalWayland) Authorization(ctx context.Context) (AuthorizationState, error) {
+	if err := ctx.Err(); err != nil {
+		return AuthorizationState{}, err
+	}
+	version, versionErr := portalUintProperty(ctx, portalRemote, "version")
+	state := AuthorizationState{Supported: remoteDesktopSupportsPersistence(version, versionErr), Revocable: true, OSRevocationRequired: true}
+	if !state.Supported {
+		state.Message = "This compositor does not expose RemoteDesktop v2 persistent authorization."
+		return state, nil
+	}
+	enabled, err := keyring.Get(portalKeyringService, portalKeyringEnabled)
+	if err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		state.Message = "The OS credential store is unavailable. Persistent authorization remains disabled."
+		return state, fmt.Errorf("read persistent authorization setting from OS credential store: %w", err)
+	}
+	state.Enabled = enabled == "enabled"
+	_, tokenErr := keyring.Get(portalKeyringService, portalKeyringToken)
+	state.TokenSaved = tokenErr == nil
+	p.mu.Lock()
+	state.Active = p.active != nil && !p.active.closed.Load()
+	p.mu.Unlock()
+	if state.Enabled {
+		state.Message = "Persistent authorization is enabled. The OS portal still controls consent and may request it again if the grant is revoked or cannot be restored."
+	} else {
+		state.Message = "Persistent authorization is disabled. Use grant to request OS-managed persistence on the next portal session."
+	}
+	return state, nil
+}
+
+func (p *portalWayland) SetPersistentAuthorization(ctx context.Context, enabled bool) (AuthorizationState, error) {
+	if err := ctx.Err(); err != nil {
+		return AuthorizationState{}, err
+	}
+	version, versionErr := portalUintProperty(ctx, portalRemote, "version")
+	if !remoteDesktopSupportsPersistence(version, versionErr) {
+		return AuthorizationState{Supported: false, Revocable: true, OSRevocationRequired: true, Message: "This compositor does not expose RemoteDesktop v2 persistent authorization."}, nil
+	}
+	if enabled {
+		if err := keyring.Set(portalKeyringService, portalKeyringEnabled, "enabled"); err != nil {
+			return AuthorizationState{}, fmt.Errorf("save persistent authorization preference in OS credential store: %w", err)
+		}
+		p.mu.Lock()
+		p.restoreToken = ""
+		active := p.active
+		p.active = nil
+		p.mu.Unlock()
+		if active != nil {
+			if err := active.close(true); err != nil {
+				return AuthorizationState{}, err
+			}
+		}
+	} else {
+		if err := clearPortalPersistentAuthorization(); err != nil {
+			return AuthorizationState{}, fmt.Errorf("clear persistent authorization from OS credential store: %w", err)
+		}
+		p.mu.Lock()
+		p.restoreToken = ""
+		s := p.active
+		p.active = nil
+		p.mu.Unlock()
+		if s != nil {
+			if err := s.close(true); err != nil {
+				return AuthorizationState{}, err
+			}
+		}
+	}
+	return p.Authorization(ctx)
 }
 
 func (p *portalWayland) Displays(ctx context.Context) ([]Display, error) {
@@ -338,10 +451,7 @@ func (p *portalWayland) operationContext(ctx context.Context) (context.Context, 
 }
 
 func (p *portalWayland) Close() error {
-	p.stop()
 	p.mu.Lock()
-	p.stopped = true
-	p.restoreToken = ""
 	s := p.active
 	p.active = nil
 	p.mu.Unlock()
@@ -349,6 +459,22 @@ func (p *portalWayland) Close() error {
 		return nil
 	}
 	return s.close(true)
+}
+
+func (p *portalWayland) EmergencyStop() error {
+	p.stop()
+	p.mu.Lock()
+	p.stopped = true
+	p.restoreToken = ""
+	s := p.active
+	p.active = nil
+	p.mu.Unlock()
+	if s != nil {
+		if err := s.close(true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (p *portalWayland) ensureSession(ctx context.Context) (*portalDesktopSession, error) {
@@ -374,7 +500,18 @@ func (p *portalWayland) ensureSession(ctx context.Context) (*portalDesktopSessio
 	defer func() { stopRoot(); cancel() }()
 	restoreToken := p.restoreToken
 	p.restoreToken = ""
-	started, err := p.startSession(root, restoreToken)
+	persistent := false
+	if persistentPortalAuthorizationEnabled() {
+		persistent = true
+		if restoreToken == "" {
+			if stored, tokenErr := takePortalRestoreToken(); tokenErr == nil {
+				restoreToken = stored
+				// Portal restore tokens are single-use, so remove the old token
+				// before handing it to the portal. Start returns its replacement.
+			}
+		}
+	}
+	started, err := p.startSession(root, restoreToken, persistent)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +526,7 @@ func (p *portalWayland) reusableAvailable(ctx context.Context) bool {
 	return sourceErr == nil && deviceErr == nil && pipewire.IsAvailable() && sourceTypes&portalMonitor != 0 && deviceTypes&(portalKeyboard|portalPointer) != 0
 }
 
-func (p *portalWayland) startSession(ctx context.Context, restoreToken string) (*portalDesktopSession, error) {
+func (p *portalWayland) startSession(ctx context.Context, restoreToken string, persistent bool) (*portalDesktopSession, error) {
 	// The portal associates a Session with the D-Bus connection that created it.
 	// Keep one connection for CreateSession, configuration, Start and the
 	// PipeWire remote. Closing the connection after each request makes later
@@ -430,7 +567,11 @@ func (p *portalWayland) startSession(ctx context.Context, restoreToken string) (
 		"types":        dbus.MakeVariant(availableDevices & (portalKeyboard | portalPointer)),
 	}
 	if version, versionErr := portalUintProperty(ctx, portalRemote, "version"); versionErr == nil && version >= 2 {
-		selectDevices["persist_mode"] = dbus.MakeVariant(uint32(2))
+		persistMode := uint32(0)
+		if persistent {
+			persistMode = 2
+		}
+		selectDevices["persist_mode"] = dbus.MakeVariant(persistMode)
 	}
 	if restoreToken != "" {
 		selectDevices["restore_token"] = dbus.MakeVariant(restoreToken)
@@ -463,6 +604,14 @@ func (p *portalWayland) startSession(ctx context.Context, restoreToken string) (
 	if !ok || devices&(portalPointer|portalKeyboard) == 0 {
 		value, present := started["devices"]
 		return nil, fmt.Errorf("Wayland portal did not grant pointer or keyboard access (devices_present=%t devices_type=%T devices_mask=0x%x)", present, value.Value(), devices)
+	}
+	restore, _ := started["restore_token"].Value().(string)
+	if persistent && restore != "" {
+		// Store the replacement token as soon as Start returns it. Later PipeWire
+		// setup can fail independently, and the portal token is already single-use.
+		if err := savePortalRestoreToken(restore); err != nil {
+			return nil, fmt.Errorf("store portal restore token in OS credential store: %w", err)
+		}
 	}
 	streams, ok := portalStreams(started["streams"].Value())
 	if !ok || len(streams) != 1 {
@@ -514,9 +663,7 @@ func (p *portalWayland) startSession(ctx context.Context, restoreToken string) (
 		display: Display{ID: "wayland-portal-0", Bounds: image.Rect(int(stream.position.X), int(stream.position.Y), int(stream.position.X+stream.size.X), int(stream.position.Y+stream.size.Y)), Scale: float64(format.Width) / float64(stream.size.X), Primary: true},
 		frames:  make(chan struct{}, 1), done: make(chan struct{}),
 	}
-	if restore, ok := started["restore_token"].Value().(string); ok {
-		s.restoreToken = restore
-	}
+	s.restoreToken = restore
 	if err = s.watchClose(); err != nil {
 		_ = pw.Close()
 		return nil, err

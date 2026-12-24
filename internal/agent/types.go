@@ -453,6 +453,9 @@ type Runtime struct {
 	ResetInstructions   func()
 	RetryBase           time.Duration
 	Close               func() error
+	// EmergencyStopComputerUse is a narrow, permission-independent stop hook
+	// for the active native desktop backend. It does not cancel other tools.
+	EmergencyStopComputerUse func() error
 	// OnTurnEnd removes tools registered dynamically during the turn.
 	OnTurnEnd func()
 	// MCP holds an optional integration manager for interface overlays.

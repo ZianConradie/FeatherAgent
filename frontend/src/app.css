@@ -353,3 +353,61 @@ html, body, #app {
 .transcript-loading,.transcript-error{padding:0 12px;font-size:10px;color:var(--muted)}.transcript-error{color:var(--red)}.transcript-summary{padding:6px 12px;font:9px var(--mono);letter-spacing:.05em;color:var(--accent);cursor:pointer;user-select:none}.transcript-match{display:block;width:100%;text-align:left;border:none;background:transparent;padding:5px 12px 5px 16px;cursor:pointer;font-size:10px;color:var(--muted);border-left:2px solid transparent}.transcript-match:hover{background:var(--surface);color:var(--text);border-left-color:var(--accent)}.match-session{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;max-width:100%}.match-type{font:8px var(--mono);color:var(--amber);margin-right:4px}.match-snippet{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:9px;color:var(--muted)}
 .session{min-height:48px;align-items:flex-start;padding:7px 6px}.session-dot{flex:none;margin-top:5px}.session-copy{display:flex;flex-direction:column;min-width:0;gap:3px;flex:1}.session-title{font-size:11px;font-weight:600;color:var(--text)}.session-copy small{font:8px/1.3 var(--mono);color:var(--muted);white-space:normal;overflow-wrap:anywhere}.usage-panel{position:absolute;z-index:20;right:12px;top:45px;width:min(380px,calc(100% - 24px));padding:14px;background:var(--pane);border:1px solid var(--border);border-radius:8px;box-shadow:0 12px 32px #0008;color:var(--text);font-size:12px}.usage-panel header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}.usage-panel header div{display:flex;flex-direction:column;gap:4px}.usage-panel header strong{font-size:15px}.usage-panel header small,.usage-grid small{color:var(--muted)}.usage-panel button{background:none;border:0;color:var(--muted);font-size:18px}.usage-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.usage-grid>div{padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--app);display:flex;flex-direction:column;gap:5px}.usage-grid strong{font:600 15px var(--mono)}.context-utilization{display:grid;grid-template-columns:1fr auto;gap:5px 10px;margin:6px 0 8px;color:var(--muted);font:9px var(--mono)}.context-utilization strong{color:var(--text)}.context-track{grid-column:1/3;height:4px;border-radius:4px;background:var(--surface);overflow:hidden}.context-track span{display:block;height:100%;background:var(--accent)}
 .load-older{display:block;margin:0 auto 16px;padding:6px 12px;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--accent);font-size:11px}.load-older:disabled{opacity:.55;cursor:wait}
+
+/* Passive in-app Computer Use signal. It is hidden during screenshot capture and
+   never receives pointer input. Wayland does not permit a general desktop overlay. */
+.workspace.computer-use-active::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    pointer-events: none;
+    background: rgba(52, 143, 255, 0.035);
+}
+.computer-use-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 3px 7px;
+    border: 1px solid rgba(75, 155, 255, 0.55);
+    border-radius: 999px;
+    background: rgba(37, 93, 157, 0.2);
+    color: #b9d9ff;
+    font-size: 10px;
+    white-space: nowrap;
+}
+.computer-use-dot {
+    width: 7px;
+    height: 7px;
+    flex: none;
+    border-radius: 50%;
+    outline: 1px solid #c6e1ff;
+    background: #398cff;
+    animation: computer-use-pulse 1.25s ease-in-out infinite;
+}
+.computer-use-dot.capturing { background: #8fc4ff; }
+.computer-use-indicator button {
+    min-width: 40px;
+    border: 1px solid rgba(174, 207, 255, 0.65);
+    border-radius: 999px;
+    padding: 2px 8px;
+    background: #18395d;
+    color: #fff;
+    font-size: 10px;
+}
+.computer-use-indicator button:hover,
+.computer-use-indicator button:focus-visible {
+    outline: 2px solid #d4e7ff;
+    outline-offset: 1px;
+}
+.computer-use-indicator button:disabled { opacity: .55; }
+@keyframes computer-use-pulse {
+    50% { box-shadow: 0 0 0 4px rgba(69, 148, 255, .22); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .computer-use-dot { animation: none; }
+}
+.computer-use-dot.clicking { animation: computer-use-click .22s ease-out 1; }
+@keyframes computer-use-click {
+    50% { transform: scale(1.65); box-shadow: 0 0 0 6px rgba(117, 184, 255, .3); }
+}

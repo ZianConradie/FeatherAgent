@@ -344,6 +344,9 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		// inject the Context Engine into live provider request assembly.
 		archiveSession := archive.OpenSession(archiveRoot(store, workingDir), sessionID)
 		computerBackend := computeruse.NewNative()
+		if emergency, ok := computerBackend.(computeruse.EmergencyStopBackend); ok {
+			runtime.EmergencyStopComputerUse = emergency.EmergencyStop
+		}
 		previousClose := runtime.Close
 		runtime.Close = func() error {
 			var previousErr error
