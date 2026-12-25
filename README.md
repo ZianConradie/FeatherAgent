@@ -49,6 +49,12 @@ It provides multiple interfaces, a modular tool system and support for extending
 - Skills for extending agent capabilities.
 - Session persistence and management.
 
+### Computer Use
+
+The `computer_use` tool can inspect desktop capabilities, capture screenshots, and perform approved mouse and keyboard actions through native platform backends. Screenshots are kept in memory and delivered to compatible multimodal providers without being stored in session history. Sensitive desktop actions continue to use FeatherAgent's permission checks, and operating-system consent remains in force.
+
+Wayland support depends on the compositor's XDG ScreenCast and RemoteDesktop portal support. On GNOME, an optional user-installed Shell extension provides the system-wide activity indicator and emergency Stop control. The Windows and macOS backends passed native automated qualification, but interactive Computer Use acceptance has not been completed on those platforms. See [Computer Use limitations](COMPUTER_USE.md) and [cross-platform status](CROSS_PLATFORM.md).
+
 ### FeatherBrowser
 
 Starting with v0.7.0, FeatherAgent integrates FeatherBrowser, its companion browser engine.

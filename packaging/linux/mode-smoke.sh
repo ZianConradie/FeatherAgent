@@ -55,7 +55,7 @@ install_mode() {
   test -f "$pkg/README.md"
   test -f "$pkg/SERVICE.md"
   test -f "$pkg/PROTOCOL.md"
-  test -f "$pkg/RELEASE_NOTES_v0.8.0.md"
+  test -f "$pkg/RELEASE_NOTES_v0.9.0.md"
   test -f "$pkg/INSTALL.md"
   test -f "$pkg/THIRD_PARTY_NOTICES.md"
   test -f "$pkg/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md"
@@ -78,14 +78,14 @@ install_mode() {
   test -f "$prefix/lib/featheragent/README.md"
   test -f "$prefix/lib/featheragent/SERVICE.md"
   test -f "$prefix/lib/featheragent/PROTOCOL.md"
-  test -f "$prefix/lib/featheragent/RELEASE_NOTES_v0.8.0.md"
+  test -f "$prefix/lib/featheragent/RELEASE_NOTES_v0.9.0.md"
   test -x "$prefix/lib/featheragent/uninstall.sh"
   test -f "$prefix/lib/featheragent/THIRD_PARTY_NOTICES.md"
   test -f "$prefix/lib/featheragent/share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md"
   test -f "$prefix/lib/featheragent/share/licenses/featherbrowser/licenses/BurntSushi-toml-COPYING.txt"
 
   test "$(env HOME="$root/home" FEATHERAGENT_CONFIG_HOME="$root/user data" \
-    "$prefix/bin/featheragent" --version)" = "v0.8.0"
+    "$prefix/bin/featheragent" --version)" = "v0.9.0"
   env HOME="$root/home" FEATHERAGENT_CONFIG_HOME="$root/user data" \
     "$prefix/bin/featheragent" --help >/dev/null 2>&1
   ! ldd "$prefix/lib/featheragent/bin/featheragent" | grep -q 'not found'

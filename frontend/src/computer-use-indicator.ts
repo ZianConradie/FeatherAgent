@@ -19,7 +19,7 @@ if (mode === 'stop') {
   pill.className = 'computer-use-stop-pill'
   const status = document.createElement('span')
   status.className = 'computer-use-stop-status'
-  status.textContent = 'FeatherAgent is controlling this screen'
+  status.textContent = 'FeatherAgent active'
   const button = document.createElement('button')
   button.type = 'button'
   button.textContent = 'Stop'

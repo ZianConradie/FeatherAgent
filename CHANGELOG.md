@@ -2,6 +2,21 @@
 
 All notable changes for FeatherAgent are documented here.
 
+## v0.9.0 — Computer Use
+
+See [RELEASE_NOTES_v0.9.0.md](RELEASE_NOTES_v0.9.0.md) for platform support, limitations and upgrade notes.
+
+### Added
+- Native Computer Use backends for Linux X11, Linux Wayland portals, Windows and macOS, with screenshot, display, pointer, keyboard, permission and emergency-stop support.
+- Reusable Wayland ScreenCast/RemoteDesktop sessions with optional OS-managed restore-token persistence, plus an optional system-wide GNOME Shell activity indicator.
+- In-memory screenshot delivery to compatible multimodal models without persistence in session history.
+
+### Fixed
+- The desktop GUI now creates its initial session before submitting a message from a fresh workspace, and resolves that session inside the isolated project directory.
+
+### Verification and limitations
+- See [RELEASE_QUALIFICATION_V0.9.0.md](RELEASE_QUALIFICATION_V0.9.0.md) for final evidence. Windows and macOS Computer Use interaction remains unverified manually. The final live GUI Send check remains unverified.
+
 ## v0.8.0 — Native Project Instructions
 
 See RELEASE_NOTES_v0.8.0.md for upgrade notes, compatibility, platform support and limitations.
