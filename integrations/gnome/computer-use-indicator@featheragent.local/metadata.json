@@ -1,0 +1,7 @@
+{
+  "uuid": "computer-use-indicator@featheragent.local",
+  "name": "FeatherAgent Computer Use Indicator",
+  "description": "Shows a transient screen tint and emergency stop control while FeatherAgent uses the desktop.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "version": 1
+}

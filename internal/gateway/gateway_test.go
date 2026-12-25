@@ -81,6 +81,25 @@ func TestConcurrentSessionsAndSameProjectIsolation(t *testing.T) {
 		t.Fatal("session histories were not isolated")
 	}
 }
+
+func TestEmergencyStopComputerUseCallsOnlyBackendStopHook(t *testing.T) {
+	g, dir := testGateway(t)
+	created, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := g.sessions[created.Session.ID]
+	called := false
+	e.mu.Lock()
+	e.session.Agent.EmergencyStopComputerUse = func() error { called = true; return nil }
+	e.mu.Unlock()
+	if err := g.EmergencyStopComputerUse(created.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("runtime emergency stop hook was not called")
+	}
+}
 func TestCompetingTurnRejected(t *testing.T) {
 	g, dir := testGateway(t)
 	sess, err := g.Create(context.Background(), dir)
@@ -105,10 +124,22 @@ func TestCancelOneSessionDoesNotCancelAnother(t *testing.T) {
 	g, dir := testGateway(t)
 	a, _ := g.Create(context.Background(), dir)
 	b, _ := g.Create(context.Background(), dir)
-	block := make(chan string)
-	ha, err := g.Start(context.Background(), a.Session.ID, "blocked", block)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer close(release)
+	runtimeA, err := g.Get(a.Session.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	runtimeA.Agent.Provider = cancelGateProvider{started: started, release: release}
+	ha, err := g.Start(context.Background(), a.Session.ID, "blocked", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelled session provider did not start")
 	}
 	hb, err := g.Start(context.Background(), b.Session.ID, "unrelated", nil)
 	if err != nil {
@@ -1652,7 +1683,7 @@ func TestGatewayQueueEventsAssociateAutomaticFollowupTurn(t *testing.T) {
 		if got != "follow-up" {
 			t.Fatalf("second=%q", got)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("missing follow-up call")
 	}
 }

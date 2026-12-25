@@ -1,14 +1,14 @@
 # Cross-platform compatibility tracker
 
-## Current status — v0.8.0
+## Current status — v0.9.0
 
-- **Linux AMD64 — supported.** Native automated qualification passed, including Linux package build/install/upgrade/uninstall and mode smoke checks, plus the v0.6.0 maintainer-reported manual Linux TUI/desktop qualification on Arch Linux GNOME/Wayland. Native CI re-verifies the Linux target for v0.8.0.
-- **Windows AMD64 — supported (promoted from beta in v0.6.1).** Native automated qualification is retained in v0.7.1, along with the v0.6.1 maintainer-reported interactive Windows TUI, gateway, desktop GUI, headless and uninstall qualification on Windows 11 Pro AMD64 on December 21, 2026. The Windows installer requires a process-scoped `RemoteSigned` execution policy (or an approved equivalent).
-- **macOS AMD64 and ARM64 — experimental.** Native automated builds and tests pass, but interactive manual macOS qualification remains unavailable. macOS stays experimental.
-- **v0.8.0** adds native root/nested FEATHER.md and AGENTS.md project instructions, refresh, precedence and inspection across interfaces.
+- **Linux AMD64 — supported.** Native automated qualification includes Linux package installation, upgrade and X11 fixture checks. GNOME Wayland portal capture, authorized input, persistent authorization across Gateway restart and the system-wide indicator were exercised on a controlled Arch Linux fixture. A live GUI Send check after the latest fix remains unverified.
+- **Windows AMD64 — supported.** Native tests and packaging checks pass. Computer Use uses native Windows APIs, but interactive Computer Use acceptance has not been completed on Windows 11. The installer requires a process-scoped `RemoteSigned` execution policy (or an approved equivalent).
+- **macOS AMD64 and ARM64 — experimental.** Native compilation and automated tests pass. Interactive Computer Use acceptance remains unverified, and the macOS app packages are unsigned. Screen Recording and Accessibility permissions may be required.
+- **v0.9.0** adds the native `computer_use` tool, multimodal screenshot delivery, authorization-aware Wayland portal sessions, optional GNOME activity indicator and first-message initialization in fresh GUI workspaces.
 - **v0.7.1** fixes Issue #7 by making MCP integration discovery lazy on demand through `load_tool`, removing automatic MCP index injection from ordinary system prompts, filtering disabled integrations, and protecting against concurrent loading and disable-during-load races. v0.7.2 also includes Issue #8 tool pane lifecycle fixes across the terminal and desktop.
 - **v0.7.0** embeds FeatherBrowser v0.1.0 (`internal/featherbrowser/`, upstream commit `9ec6349`) as the runtime web backend with seven web tools; no separate FeatherBrowser installation or Python is required. See [docs/featherbrowser-integration.md](docs/featherbrowser-integration.md).
-- No live-provider validation or live DDGS search validation is claimed. See [RELEASE_QUALIFICATION_V0.8.0.md](RELEASE_QUALIFICATION_V0.8.0.md), [RELEASE_NOTES_v0.8.0.md](RELEASE_NOTES_v0.8.0.md), [RELEASE_QUALIFICATION_V0.7.2.md](RELEASE_QUALIFICATION_V0.7.2.md), [RELEASE_NOTES_v0.7.2.md](RELEASE_NOTES_v0.7.2.md), [RELEASE_QUALIFICATION_V0.7.1.md](RELEASE_QUALIFICATION_V0.7.1.md), [RELEASE_NOTES_v0.7.1.md](RELEASE_NOTES_v0.7.1.md), [RELEASE_QUALIFICATION_V0.7.0.md](RELEASE_QUALIFICATION_V0.7.0.md), [RELEASE_NOTES_v0.7.0.md](RELEASE_NOTES_v0.7.0.md) and [CHANGELOG.md](CHANGELOG.md). The sections below are historical milestone records; earlier beta/experimental wording describes the qualification state at that time.
+- Computer Use qualification and remaining limitations are in [RELEASE_QUALIFICATION_V0.9.0.md](RELEASE_QUALIFICATION_V0.9.0.md) and [COMPUTER_USE.md](COMPUTER_USE.md). Historical release status remains in the earlier qualification documents and changelog.
 
 ---
 

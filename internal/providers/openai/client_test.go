@@ -396,3 +396,19 @@ func TestStreamRejectsInvalidPrompt(t *testing.T) {
 		t.Fatal("policy rejection must not be retryable")
 	}
 }
+
+func TestWireMessagesDeliverImagesOnlyToMultimodalProvider(t *testing.T) {
+	message := agent.Message{Role: "user", Content: "inspect this", Images: []agent.ImageContent{{MIMEType: "image/jpeg", Data: []byte{1, 2, 3}}}}
+	wire := wireMessages([]agent.Message{message})
+	parts, ok := wire[0].Content.([]wireContentPart)
+	if !ok || len(parts) != 2 || parts[1].ImageURL == nil || !strings.HasPrefix(parts[1].ImageURL.URL, "data:image/jpeg;base64,") {
+		t.Fatalf("wire image content = %#v", wire[0].Content)
+	}
+	persisted, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(persisted), "AQID") {
+		t.Fatalf("image bytes were persisted: %s", persisted)
+	}
+}

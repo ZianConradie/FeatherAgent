@@ -73,6 +73,8 @@ func (s *Server) dispatch(r *http.Request, q envelope) (any, error) {
 		return map[string]string{"operation_id": q.ID}, e
 	case "cancel":
 		return nil, s.API.Cancel(c, a.Session)
+	case "computer_use_emergency_stop":
+		return nil, s.API.EmergencyStopComputerUse(c, a.Session)
 	case "queue":
 		return nil, s.API.Queue(c, a.Session, a.Input)
 	case "pause_queue":

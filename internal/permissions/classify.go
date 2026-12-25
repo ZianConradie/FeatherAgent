@@ -11,6 +11,27 @@ import (
 // operation cannot be assessed without a classifier or a human.
 func Evaluate(request agent.PermissionRequest) (safe bool, reason string, known bool) {
 	switch request.ToolName {
+	case "computer_use":
+		var input struct {
+			Action        string `json:"action"`
+			Authorization string `json:"authorization"`
+		}
+		if err := json.Unmarshal(request.Arguments, &input); err != nil {
+			return false, "computer_use arguments could not be parsed", true
+		}
+		if input.Action == "stop" {
+			return true, "computer_use emergency stop only terminates the desktop session", true
+		}
+		if input.Action == "capabilities" || input.Action == "displays" {
+			return true, "computer_use only reports desktop capabilities or display geometry", true
+		}
+		if input.Action == "authorization" && (input.Authorization == "" || input.Authorization == "status" || input.Authorization == "revoke") {
+			return true, "computer_use only inspects or reduces stored desktop authorization", true
+		}
+		if input.Action == "screenshot" {
+			return false, "computer_use captures sensitive desktop content and sends it to the configured model", true
+		}
+		return false, "computer_use interacts with the desktop and may affect external state", true
 	case "read_file":
 		return true, "read_file only inspects a protected text file", true
 	case "session_search":

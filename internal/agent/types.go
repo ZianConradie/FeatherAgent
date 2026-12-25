@@ -15,6 +15,14 @@ type Message struct {
 	Content    string     `json:"content,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
+	// Images are turn-local visual context. They are deliberately omitted from
+	// JSON persistence, gateway snapshots and session archives.
+	Images []ImageContent `json:"-"`
+}
+
+type ImageContent struct {
+	MIMEType string
+	Data     []byte
 }
 
 type ToolCall struct {
@@ -243,6 +251,12 @@ type EventTool interface {
 	ExecuteWithEvents(context.Context, json.RawMessage, func(ToolEvent) bool) (string, error)
 }
 
+// ImageTool returns a bounded image as ephemeral context for a multimodal
+// provider. The runtime does not persist the image in session history.
+type ImageTool interface {
+	ExecuteWithImage(context.Context, json.RawMessage) (string, *ImageContent, error)
+}
+
 // StatefulTool is implemented by tools whose identical arguments can observe
 // changing external state, such as the contents of a file about to be read.
 // Repeated-call protection keys such calls on their identity instead of their
@@ -439,6 +453,9 @@ type Runtime struct {
 	ResetInstructions   func()
 	RetryBase           time.Duration
 	Close               func() error
+	// EmergencyStopComputerUse is a narrow, permission-independent stop hook
+	// for the active native desktop backend. It does not cancel other tools.
+	EmergencyStopComputerUse func() error
 	// OnTurnEnd removes tools registered dynamically during the turn.
 	OnTurnEnd func()
 	// MCP holds an optional integration manager for interface overlays.

@@ -81,7 +81,7 @@ func (r *Runtime) streamOnce(ctx context.Context, messages []Message, tools []To
 	request := Request{
 		Model:           r.Model,
 		Effort:          r.Effort,
-		Messages:        messages,
+		Messages:        providerMessageSnapshot(messages),
 		Tools:           tools,
 		MaxOutputTokens: r.MaxOutputTokens,
 	}
@@ -204,6 +204,24 @@ func (r *Runtime) streamOnce(ctx context.Context, messages []Message, tools []To
 		return "", nil, &RetryableError{Err: errors.New("provider stream ended without a completed response")}
 	}
 	return response, calls, nil
+}
+
+// providerMessageSnapshot isolates the provider from later runtime history
+// cleanup. Images are large and ephemeral, so only the message slice and image
+// byte buffers need independent copies; ordinary text/tool data is immutable.
+func providerMessageSnapshot(messages []Message) []Message {
+	out := append([]Message(nil), messages...)
+	for i := range out {
+		if len(out[i].Images) == 0 {
+			continue
+		}
+		images := make([]ImageContent, len(out[i].Images))
+		for j, image := range out[i].Images {
+			images[j] = ImageContent{MIMEType: image.MIMEType, Data: append([]byte(nil), image.Data...)}
+		}
+		out[i].Images = images
+	}
+	return out
 }
 
 func (r *Runtime) shouldCompact(messages []Message, tools []ToolSpec) bool {

@@ -14,6 +14,7 @@ import (
 	"github.com/featheragent/featheragent/internal/archive"
 	"github.com/featheragent/featheragent/internal/cacheeconomics"
 	"github.com/featheragent/featheragent/internal/compaction"
+	"github.com/featheragent/featheragent/internal/computeruse"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/contextengine"
 	"github.com/featheragent/featheragent/internal/interaction"
@@ -342,8 +343,22 @@ func build(workingDir, sessionID string, live, interactive bool, store *sessions
 		// Share the single authoritative archive instance for this session and
 		// inject the Context Engine into live provider request assembly.
 		archiveSession := archive.OpenSession(archiveRoot(store, workingDir), sessionID)
+		computerBackend := computeruse.NewNative()
+		if emergency, ok := computerBackend.(computeruse.EmergencyStopBackend); ok {
+			runtime.EmergencyStopComputerUse = emergency.EmergencyStop
+		}
+		previousClose := runtime.Close
+		runtime.Close = func() error {
+			var previousErr error
+			if previousClose != nil {
+				previousErr = previousClose()
+			}
+			return errors.Join(computerBackend.Close(), previousErr)
+		}
+		ownedClose = runtime.Close
 		if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 			FS: filesystem, WorkDir: workingDir, Skills: skillManager, Clarifications: clarifications,
+			ComputerUse:  computerBackend,
 			Browser:      fbTools,
 			ApproveSkill: approveSkill, Todo: todo,
 			ArchiveSession: archiveSession, CurrentSessionID: sessionID,
@@ -739,6 +754,7 @@ func buildSubagentManager(cfg config.Config, workDir, sessionID string, interact
 		}
 		if err := tools.RegisterMilestone7(registry, tools.Milestone7Tools{
 			FS: childFS, WorkDir: workDir, Skills: skillManager, Clarifications: childClarifications,
+			ComputerUse:  computeruse.NewNative(),
 			Browser:      fbTools,
 			ApproveSkill: approveSkill, Todo: todo,
 			ArchiveSession: archiveSession, CurrentSessionID: id,

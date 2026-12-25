@@ -55,3 +55,13 @@ FeatherBrowser web tools. Those packages remain under their own licenses.
 FeatherAgent's own Go module dependencies are pinned in `go.mod` and
 `go.sum`; each module remains under its upstream license. The embedded
 FeatherBrowser notices above cover the copied runtime's dependency set.
+
+## Native Computer Use
+
+| Component | License | Use |
+|---|---|---|
+| `github.com/kbinani/screenshot` | MIT | Native display enumeration and screenshot capture on Linux X11, Windows and macOS. |
+| `github.com/jezek/xgb` | BSD-3-Clause | Linux X11 display input through the XTEST extension. |
+| `github.com/lxn/win` | MIT | Windows native input event structures and `SendInput`. |
+| `github.com/godbus/dbus/v5` | BSD-3-Clause | Linux desktop screenshot portal requests on Wayland. |
+| PipeWire capture client portions in `internal/computeruse/pipewire/` | MIT | Linux ScreenCast portal stream decoding through the PipeWire C ABI. Derived from `github.com/alexballas/screencast` revision `a6d8f21af3bf7040d3eb9fa797de1f6efeb6f45c`; see the included `LICENSE` and `THIRD_PARTY_NOTICE`. |

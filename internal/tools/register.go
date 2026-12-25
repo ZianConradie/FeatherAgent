@@ -3,6 +3,7 @@ package tools
 import (
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/archive"
+	"github.com/featheragent/featheragent/internal/computeruse"
 	"github.com/featheragent/featheragent/internal/interaction"
 	"github.com/featheragent/featheragent/internal/rtk"
 	"github.com/featheragent/featheragent/internal/skills"
@@ -71,7 +72,8 @@ type Milestone7Tools struct {
 	// independently owned session/agent checklist.
 	Todo *TodoTool
 	// Recall provides historical record retrieval from the session archive.
-	Recall *RecallTool
+	Recall      *RecallTool
+	ComputerUse computeruse.Backend
 	// ArchiveSession provides persistent session archive storage.
 	ArchiveSession *archive.ArchiveSession
 	// CurrentSessionID is the ID of the current session for access control.
@@ -91,6 +93,7 @@ func RegisterMilestone7(registry *agent.Registry, options Milestone7Tools) error
 		}
 	}
 	for _, tool := range []agent.Tool{
+		&ComputerUseTool{Backend: options.ComputerUse},
 		&WebSearchTool{Browser: options.Browser},
 		&WebExtractTool{Browser: options.Browser},
 		&WebFetchTool{Browser: options.Browser},

@@ -27,7 +27,7 @@ jobs:
       - name: Install Linux graphical build and runtime dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev libsecret-1-dev libgraphene-1.0-dev libvulkan-dev libvulkan1
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev libsecret-1-dev libgraphene-1.0-dev libvulkan-dev libvulkan1 libpipewire-0.3-dev xvfb
       - uses: actions/setup-node@v4
         with:
           node-version: '26'
@@ -93,7 +93,7 @@ jobs:
         if: ${{ matrix.goos == 'linux' }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev libsecret-1-dev libgraphene-1.0-dev libvulkan-dev libvulkan1
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev libsecret-1-dev libgraphene-1.0-dev libvulkan-dev libvulkan1 libpipewire-0.3-dev xvfb
       - name: Targeted Milestone 3 shell tests
         if: ${{ always() }}
         run: go test -count=1 ./internal/tools -run 'Test(Shell|PowerShell|Foreground(Cancellation|Timeout)StopsChildProcess|Terminal(HarmlessCommand|FailureIncludesOutput|CancellationAndBackgroundProcessActions|BackgroundStdinEOF|ProcessManagerRejectsUnknownActions|ForegroundProcessOutputLimit)|ProcessDocumentedActionsAndHandoff|TerminalKeepsCompleteOutputBeyondModelLimit)$' -v
@@ -377,13 +377,27 @@ jobs:
             *) exit 1 ;;
           esac
           python packaging/qualification/upgrade.py "$TARGET" "$archive" --old-version v0.7.2
+      - name: Verify native upgrade from published v0.8.0
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.goos }}-${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            linux-amd64) archive="$RUNNER_TEMP/package-out/featheragent-linux-amd64.tar.gz" ;;
+            windows-amd64) archive="$RUNNER_TEMP/Final Windows Artifact/FeatherAgent-windows-amd64.zip" ;;
+            darwin-*) archive="$RUNNER_TEMP/Feather Agent Distribution/featheragent-${TARGET}.zip" ;;
+            *) exit 1 ;;
+          esac
+          python packaging/qualification/upgrade.py "$TARGET" "$archive" --old-version v0.8.0
       - name: Race tests on native platform
         run: go test -race -count=1 ./...
       - name: Run complete Go test suite on native platform
         if: ${{ always() }}
         run: go test -count=1 ./...
       - name: Stage verified tagged release candidate
-        if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.8.0') }}
+        if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.9.0') }}
         shell: bash
         env:
           TARGET: ${{ matrix.goos }}-${{ matrix.goarch }}
@@ -406,24 +420,24 @@ jobs:
           Path(archive + ".sha256").write_text(f"{digest}  {archive}\n", encoding="ascii")
           PY
       - name: Upload qualified native release candidate
-        if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.8.0') }}
+        if: ${{ success() && startsWith(github.ref, 'refs/tags/v0.9.0') }}
         uses: actions/upload-artifact@v4
         with:
-          name: release-candidate-v0.8.0-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: release-candidate-v0.9.0-${{ matrix.goos }}-${{ matrix.goarch }}
           path: ${{ runner.temp }}/release-assets/*
           if-no-files-found: error
           retention-days: 14
 
   release-artifacts:
     name: Verify and publish tagged artifacts
-    if: ${{ startsWith(github.ref, 'refs/tags/v0.8.0') }}
+    if: ${{ startsWith(github.ref, 'refs/tags/v0.9.0') }}
     needs: [quality, test]
     runs-on: ubuntu-24.04
     steps:
       - name: Download qualified native candidates
         uses: actions/download-artifact@v4
         with:
-          pattern: release-candidate-v0.8.0-*
+          pattern: release-candidate-v0.9.0-*
           path: ${{ runner.temp }}/release-candidates
       - name: Verify complete platform set and archive checksums
         shell: bash
@@ -437,10 +451,10 @@ jobs:
 
           root = Path(os.environ["CANDIDATES"])
           expected = {
-              "release-candidate-v0.8.0-linux-amd64": "featheragent-linux-amd64.tar.gz",
-              "release-candidate-v0.8.0-windows-amd64": "FeatherAgent-windows-amd64.zip",
-              "release-candidate-v0.8.0-darwin-amd64": "featheragent-darwin-amd64.zip",
-              "release-candidate-v0.8.0-darwin-arm64": "featheragent-darwin-arm64.zip",
+              "release-candidate-v0.9.0-linux-amd64": "featheragent-linux-amd64.tar.gz",
+              "release-candidate-v0.9.0-windows-amd64": "FeatherAgent-windows-amd64.zip",
+              "release-candidate-v0.9.0-darwin-amd64": "featheragent-darwin-amd64.zip",
+              "release-candidate-v0.9.0-darwin-arm64": "featheragent-darwin-arm64.zip",
           }
           actual = {
               path.relative_to(root).as_posix()
@@ -466,28 +480,28 @@ jobs:
       - name: Upload verified Linux AMD64 distribution
         uses: actions/upload-artifact@v4
         with:
-          name: release-v0.8.0-linux-amd64
-          path: ${{ runner.temp }}/release-candidates/release-candidate-v0.8.0-linux-amd64/*
+          name: release-v0.9.0-linux-amd64
+          path: ${{ runner.temp }}/release-candidates/release-candidate-v0.9.0-linux-amd64/*
           if-no-files-found: error
           retention-days: 14
       - name: Upload verified Windows AMD64 distribution
         uses: actions/upload-artifact@v4
         with:
-          name: release-v0.8.0-windows-amd64
-          path: ${{ runner.temp }}/release-candidates/release-candidate-v0.8.0-windows-amd64/*
+          name: release-v0.9.0-windows-amd64
+          path: ${{ runner.temp }}/release-candidates/release-candidate-v0.9.0-windows-amd64/*
           if-no-files-found: error
           retention-days: 14
       - name: Upload verified macOS AMD64 distribution
         uses: actions/upload-artifact@v4
         with:
-          name: release-v0.8.0-darwin-amd64
-          path: ${{ runner.temp }}/release-candidates/release-candidate-v0.8.0-darwin-amd64/*
+          name: release-v0.9.0-darwin-amd64
+          path: ${{ runner.temp }}/release-candidates/release-candidate-v0.9.0-darwin-amd64/*
           if-no-files-found: error
           retention-days: 14
       - name: Upload verified macOS ARM64 distribution
         uses: actions/upload-artifact@v4
         with:
-          name: release-v0.8.0-darwin-arm64
-          path: ${{ runner.temp }}/release-candidates/release-candidate-v0.8.0-darwin-arm64/*
+          name: release-v0.9.0-darwin-arm64
+          path: ${{ runner.temp }}/release-candidates/release-candidate-v0.9.0-darwin-arm64/*
           if-no-files-found: error
           retention-days: 14

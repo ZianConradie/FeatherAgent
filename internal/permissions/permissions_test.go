@@ -51,6 +51,8 @@ func TestBypassAllowsSideEffects(t *testing.T) {
 	manager := New(ModeBypass)
 	for _, req := range []agent.PermissionRequest{
 		request("write_file", `{"path":"a","content":"b"}`),
+		request("computer_use", `{"action":"click","x":10,"y":10}`),
+		request("computer_use", `{"action":"screenshot"}`),
 		request("terminal", `{"command":"rm -rf build"}`),
 		request("unknown_tool", `{}`),
 	} {
@@ -65,6 +67,7 @@ func TestPlanModeAllowsReadsAndBlocksSideEffects(t *testing.T) {
 
 	allowed := []agent.PermissionRequest{
 		request("read_file", `{"path":"README.md"}`),
+		request("computer_use", `{"action":"displays"}`),
 		request("session_search", `{"query":"needle","scope":"current"}`),
 		request("process", `{"action":"list"}`),
 		request("process", `{"action":"log","process_id":"p-1"}`),
@@ -127,6 +130,18 @@ func TestPlanModeAllowsReadsAndBlocksSideEffects(t *testing.T) {
 		if decision := authorize(t, manager, req); decision.Allowed {
 			t.Fatalf("plan allowed side-effecting %s %s", req.ToolName, req.Arguments)
 		}
+	}
+}
+
+func TestPersistentComputerUseAuthorizationDoesNotBypassPermissionModes(t *testing.T) {
+	manager := New(ModePlan)
+	for _, args := range []string{`{"action":"authorization","authorization":"status"}`, `{"action":"authorization","authorization":"revoke"}`} {
+		if decision := authorize(t, manager, request("computer_use", args)); !decision.Allowed {
+			t.Fatalf("read/revoke authorization action denied in plan mode: %+v", decision)
+		}
+	}
+	if decision := authorize(t, manager, request("computer_use", `{"action":"authorization","authorization":"grant"}`)); decision.Allowed {
+		t.Fatal("persistent authorization grant bypassed the configured permission mode")
 	}
 }
 
@@ -212,6 +227,21 @@ func TestManualModeRequiresApproval(t *testing.T) {
 	}
 }
 
+func TestEmergencyComputerUseStopNeedsNoApproval(t *testing.T) {
+	for _, mode := range []Mode{ModeManual, ModeAuto, ModePlan} {
+		manager := New(mode)
+		decision, err := manager.Authorize(context.Background(), request("computer_use", `{"action":"stop"}`))
+		if err != nil || !decision.Allowed {
+			t.Fatalf("mode %s emergency stop decision=%+v err=%v", mode, decision, err)
+		}
+	}
+	manager := New(ModeManual)
+	decision, err := manager.Authorize(context.Background(), request("computer_use", `{"action":"click","x":4,"y":5}`))
+	if err != nil || decision.Allowed {
+		t.Fatalf("desktop action without approval decision=%+v err=%v", decision, err)
+	}
+}
+
 func TestAutoModeUsesDeterministicChecksThenClassifier(t *testing.T) {
 	manager := New(ModeAuto)
 	classifier := &stubClassifier{safe: true}
@@ -233,6 +263,12 @@ func TestAutoModeUsesDeterministicChecksThenClassifier(t *testing.T) {
 	}
 	if classifier.calls != 0 || prompter.calls != 1 {
 		t.Fatalf("auto routing: classifier=%d prompter=%d", classifier.calls, prompter.calls)
+	}
+	if decision := authorize(t, manager, request("computer_use", `{"action":"screenshot"}`)); decision.Allowed {
+		t.Fatal("auto mode captured a screenshot without explicit approval")
+	}
+	if classifier.calls != 0 || prompter.calls != 2 {
+		t.Fatalf("screenshot approval routing: classifier=%d prompter=%d", classifier.calls, prompter.calls)
 	}
 
 	// Unknown operations consult the classifier.

@@ -39,7 +39,14 @@ Status below reflects the README and `OVERNIGHT_REPORT.md`, plus the regression 
 
 ## Milestone 9 — Embedded FeatherBrowser integration
 
-**Status: complete and released as v0.7.0 (release qualification in `RELEASE_QUALIFICATION_V0.7.0.md`); v0.7.1 adds the Issue #7 lazy MCP discovery fix (release qualification in `RELEASE_QUALIFICATION_V0.7.1.md`), and v0.7.2 fixes Issue #8 tool pane lifecycle handling. v0.8.0 completes Issue #9 native scoped FEATHER.md and AGENTS.md project instructions.** v0.7.0 aligns the application/frontend version, retains the v0.6.1 Windows qualification/security fixes, exposes all documented extract/browse/crawl tool arguments in the model-facing schemas, bounds browse changed/removed lists and recall search/revision output, and ships the Linux uninstaller. Automated native CI evidence is recorded in `RELEASE_QUALIFICATION_V0.7.0.md` and `docs/featherbrowser-integration.md`.
+**Status: complete through v0.9.0.** v0.7.0 integrates FeatherBrowser; v0.7.1 adds the Issue #7 lazy MCP discovery fix; v0.7.2 fixes Issue #8 tool-pane lifecycle handling; v0.8.0 adds Issue #9 scoped project instructions; and v0.9.0 adds Issue #2 native Computer Use (see `RELEASE_QUALIFICATION_V0.9.0.md`).
+
+## Milestone 11 — Native Computer Use
+
+- Added a replaceable backend interface and integrated the `computer_use` tool into the registered runtime with capability discovery, screenshots, display bounds, pointer/keyboard actions, coordinate checks, cancellation and emergency stop.
+- Added Linux X11, XDG Wayland portal/PipeWire, Windows and macOS backends. Screenshots are delivered in memory to multimodal providers and are excluded from persisted session history.
+- Added opt-in OS-managed Wayland portal restore-token storage and an optional GNOME system-wide indicator with a Stop control. Native OS permissions and compositor consent remain authoritative.
+- Fixed fresh-workspace GUI message submission and session directory resolution. Local tests and native CI pass; Windows/macOS Computer Use interaction and the latest live GUI Send check remain unverified.
 
 
 - FeatherBrowser v0.1.0 components were copied and adapted into `internal/featherbrowser/` at upstream commit `9ec6349e716a1b5a1adfb219870771b936076278`; provenance and local changes are recorded in `internal/featherbrowser/UPSTREAM.md`. Users do not install FeatherBrowser separately.
