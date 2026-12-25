@@ -183,7 +183,24 @@
  function stripPrivate(value:any):any{if(Array.isArray(value))return value.map(stripPrivate);if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([key])=>key!=='_name'&&key!=='_id').map(([key,item])=>[key,stripPrivate(item)]));return value}
  function settingsChanged(){return !!settingsDraft&&JSON.stringify(stripPrivate(settingsDraft))!==JSON.stringify(stripPrivate(settingsSaved))}
  async function saveSettings(){if(!settingsDraft)return;try{const patch:any={};for(const key of ['providers','models','subagents','mcp'])if(JSON.stringify(stripPrivate(settingsDraft[key]))!==JSON.stringify(stripPrivate(settingsSaved[key])))patch[key==='mcp'?'MCP':key[0].toUpperCase()+key.slice(1)]=settingsDraft[key];for(const key of ['permissions','rtk','context','budget','web','cache'])if(JSON.stringify(settingsDraft[key])!==JSON.stringify(settingsSaved[key]))patch[key[0].toUpperCase()+key.slice(1)]=settingsDraft[key];if(Number(settingsDraft.max_panes)!==Number(settingsSaved.max_panes))patch.MaxPanes=Number(settingsDraft.max_panes)||0;if(Number(settingsDraft.subagent_concurrency)!==Number(settingsSaved.subagent_concurrency))patch.SubagentConcurrency=Number(settingsDraft.subagent_concurrency)||0;const goalDraft=settingsDraft.goal||{};const goalSaved=settingsSaved.goal||{judge_model:'',max_rounds:0};const goalFields:Record<string,any>={};const goalJudge=String(goalDraft.judge_model??'').trim();const savedGoalJudge=String(goalSaved.judge_model??'').trim();if(goalJudge!==savedGoalJudge)goalFields['goal.judge_model']=goalJudge;const goalRounds=Number(goalDraft.max_rounds??0);const savedGoalRounds=Number(goalSaved.max_rounds??0);if(goalRounds!==savedGoalRounds)goalFields['goal.max_rounds']=goalRounds;if(Object.keys(goalFields).length)patch.Fields={...(patch.Fields||{}),...goalFields};for(const key of ['providers','subagents','mcp'])if(patch[key==='mcp'?'MCP':key[0].toUpperCase()+key.slice(1)]){const collection=patch[key==='mcp'?'MCP':key[0].toUpperCase()+key.slice(1)];for(const [oldName,value] of Object.entries(collection) as [string,any][]){const newName=(value as any)._name||oldName;delete (value as any)._name;if(newName!==oldName){delete collection[oldName];collection[newName]=value}}}await Desktop.UpdateManagedConfig(settingsScope,patch);await loadSettings()}catch(e){settingsError=String(e)}}
- async function send(){const text=input.trim();if(text.startsWith('/')){await runSlash(text);return}completionHandled=false;if(!text||!current)return;const sid=current.ID;cancelling=false;workspace.clearTools();paneOrder=workspace.panes.map(p=>p.id);publishPanes();relayout();input='';messages=[...messages,{role:'user',content:text},{role:'assistant',content:''}];busy=true;try{await Desktop.Send(text);if(current?.ID===sid)scroll()}catch(e){if(current?.ID!==sid)return;const message=String(e);error=message;if(/active turn|already/i.test(message))busy=true;else if(!activeTurn)busy=false}}
+ async function send(){
+  let text=input.trim();
+  if(text.startsWith('/')){await runSlash(text);return}
+  if(!text)return;
+  if(!current){
+   try{
+    const created=await Desktop.NewSession('.');
+    await open(created.ID);
+    text=input.trim();
+    if(!text)return;
+   }catch(e){error=`Could not start a conversation: ${String(e)}`;return}
+  }
+  const sid=current?.ID;
+  if(!sid){error='Could not open a conversation. Your message is still here, so you can retry.';return}
+  completionHandled=false;cancelling=false;workspace.clearTools();paneOrder=workspace.panes.map(p=>p.id);publishPanes();relayout();input='';messages=[...messages,{role:'user',content:text},{role:'assistant',content:''}];busy=true;
+  try{await Desktop.Send(text);if(current?.ID===sid)scroll()}
+  catch(e){if(current?.ID!==sid)return;const message=String(e);error=message;if(/active turn|already/i.test(message))busy=true;else if(!activeTurn)busy=false}
+ }
  async function cancel(){
   if(cancelling)return;
   const sid=current?.ID;

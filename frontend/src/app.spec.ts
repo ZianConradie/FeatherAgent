@@ -210,6 +210,17 @@ describe('desktop conversation interactions',()=>{
   emit('desktop:event',{SessionID:'alpha',Sequence:3,Event:{Type:'tool.completed',ToolName:'shell',Call:{id:'shell-1',name:'shell'},Output:'done'}}); await tick();
   expect(screen.getAllByText('done')[0]).toBeTruthy();
  });
+ it('creates the first session when Send is pressed in a fresh workspace',async()=>{
+  api.Sessions.mockResolvedValue([]);
+  api.OpenSession.mockResolvedValue(state(session('new')));
+  render(App);
+  await waitFor(()=>expect(api.Sessions).toHaveBeenCalled());
+  const input=screen.getByPlaceholderText('Message FeatherAgent…');
+  await fireEvent.input(input,{target:{value:'Reply with GUI submission confirmed.'}});
+  await fireEvent.click(screen.getByText('Send'));
+  await waitFor(()=>expect(api.NewSession).toHaveBeenCalledWith('.'));
+  await waitFor(()=>expect(api.Send).toHaveBeenCalledWith('Reply with GUI submission confirmed.'));
+ });
  it('submits permission and clarification responses',async()=>{
   api.Sessions.mockResolvedValue([session('alpha')]); render(App); await screen.findByText('alpha');
   api.PendingInteractions.mockResolvedValue([{ID:'perm',Kind:'approval',Reason:'Run command?'},{ID:'clar',Kind:'clarification',Questions:[{Question:'Choose',Options:['one','two']}]}]); emit('desktop:event',{SessionID:'alpha',Sequence:1,Event:{Type:'interaction.requested'}}); await tick(); await tick();
