@@ -101,6 +101,23 @@ func TestBackendCreateStreamAndResume(t *testing.T) {
 		t.Fatalf("sessions %v %v", sessions, e)
 	}
 }
+
+func TestNewSessionResolvesRelativeDirectoryAgainstDesktopProcess(t *testing.T) {
+	b, _, done := setupBackend(t)
+	defer done()
+
+	workingDir, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := b.NewSession(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.WorkingDir != workingDir {
+		t.Fatalf("session working directory = %q, want desktop process directory %q", session.WorkingDir, workingDir)
+	}
+}
 func TestBackendSwitchingSessions(t *testing.T) {
 	b, _, done := setupBackend(t)
 	defer done()

@@ -124,10 +124,22 @@ func TestCancelOneSessionDoesNotCancelAnother(t *testing.T) {
 	g, dir := testGateway(t)
 	a, _ := g.Create(context.Background(), dir)
 	b, _ := g.Create(context.Background(), dir)
-	block := make(chan string)
-	ha, err := g.Start(context.Background(), a.Session.ID, "blocked", block)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	defer close(release)
+	runtimeA, err := g.Get(a.Session.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	runtimeA.Agent.Provider = cancelGateProvider{started: started, release: release}
+	ha, err := g.Start(context.Background(), a.Session.ID, "blocked", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelled session provider did not start")
 	}
 	hb, err := g.Start(context.Background(), b.Session.ID, "unrelated", nil)
 	if err != nil {

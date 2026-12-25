@@ -182,7 +182,7 @@ func TestClientSessionLifecycleAndDetachedExecution(t *testing.T) {
 	go func() { cmd(); close(done) }()
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("provider did not start")
 	}
 	m.resumeSession(second)

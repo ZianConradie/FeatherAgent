@@ -536,8 +536,16 @@ func (b *Backend) RenameSession(id, title string) error {
 	return b.api.Rename(context.Background(), id, title)
 }
 func (b *Backend) NewSession(dir string) (client.Session, error) {
+	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		dir = "."
+	}
+	if !filepath.IsAbs(dir) {
+		workingDir, err := os.Getwd()
+		if err != nil {
+			return client.Session{}, fmt.Errorf("resolve session working directory: %w", err)
+		}
+		dir = filepath.Join(workingDir, dir)
 	}
 	s, e := b.api.Create(context.Background(), dir)
 	if e == nil {
