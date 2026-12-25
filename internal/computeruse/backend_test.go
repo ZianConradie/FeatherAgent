@@ -5,8 +5,62 @@ import (
 	"errors"
 	"image"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+type persistentWaylandMock struct {
+	*Mock
+	state   AuthorizationState
+	setCall *bool
+}
+
+func (m *persistentWaylandMock) Authorization(ctx context.Context) (AuthorizationState, error) {
+	if err := ctx.Err(); err != nil {
+		return AuthorizationState{}, err
+	}
+	return m.state, nil
+}
+
+func (m *persistentWaylandMock) SetPersistentAuthorization(ctx context.Context, enabled bool) (AuthorizationState, error) {
+	if err := ctx.Err(); err != nil {
+		return AuthorizationState{}, err
+	}
+	*m.setCall = enabled
+	m.state.Enabled = enabled
+	return m.state, nil
+}
+
+func TestNativeForwardsPersistentAuthorizationToWaylandBackend(t *testing.T) {
+	enabled := false
+	wayland := &persistentWaylandMock{Mock: &Mock{}, state: AuthorizationState{Supported: true, Revocable: true}, setCall: &enabled}
+	native := Native{wayland: wayland, lifecycle: newNativeLifecycle()}
+
+	state, err := native.Authorization(context.Background())
+	if err != nil || !state.Supported || state.Enabled {
+		t.Fatalf("initial authorization state=%+v err=%v", state, err)
+	}
+	state, err = native.SetPersistentAuthorization(context.Background(), true)
+	if err != nil || !state.Enabled || !*wayland.setCall {
+		t.Fatalf("enabled authorization state=%+v setCall=%t err=%v", state, *wayland.setCall, err)
+	}
+	state, err = native.SetPersistentAuthorization(context.Background(), false)
+	if err != nil || state.Enabled || *wayland.setCall {
+		t.Fatalf("revoked authorization state=%+v setCall=%t err=%v", state, *wayland.setCall, err)
+	}
+}
+
+func TestNativeReportsPersistentAuthorizationUnsupportedOnOtherBackends(t *testing.T) {
+	native := Native{wayland: &Mock{}}
+	state, err := native.Authorization(context.Background())
+	if err != nil || state.Supported || !strings.Contains(state.Message, "unsupported") {
+		t.Fatalf("unsupported state=%+v err=%v", state, err)
+	}
+	state, err = native.SetPersistentAuthorization(context.Background(), true)
+	if err != nil || state.Supported || !strings.Contains(state.Message, "unsupported") {
+		t.Fatalf("unsupported set state=%+v err=%v", state, err)
+	}
+}
 
 func TestNormalizeKeyNameAliases(t *testing.T) {
 	cases := map[string]string{"SUPER": "super", "Ctrl": "ctrl", "CONTROL": "ctrl", "option": "alt", "ALTGR": "rightalt", "CMD": "super", "right-control": "rightctrl", "Arrow_Left": "left", "PgDn": "pagedown", "space bar": "space", "Esc": "escape", "Dot": "period"}

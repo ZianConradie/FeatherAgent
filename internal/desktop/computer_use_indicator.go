@@ -34,6 +34,7 @@ type computerUseIndicator struct {
 	app       *application.App
 	stopAllFn func() error
 	calls     map[string]computerUseCall
+	completed map[string]bool
 	full      map[string]application.Window
 	bounds    map[string]application.Rect
 	stop      application.Window
@@ -42,8 +43,10 @@ type computerUseIndicator struct {
 	watchOnce sync.Once
 }
 
+const computerUseFeedbackLifetime = 3 * time.Second
+
 func newComputerUseIndicator(app *application.App, stopAll func() error) *computerUseIndicator {
-	return &computerUseIndicator{app: app, stopAllFn: stopAll, calls: map[string]computerUseCall{}, full: map[string]application.Window{}, bounds: map[string]application.Rect{}}
+	return &computerUseIndicator{app: app, stopAllFn: stopAll, calls: map[string]computerUseCall{}, completed: map[string]bool{}, full: map[string]application.Window{}, bounds: map[string]application.Rect{}}
 }
 
 func (b *Backend) clearComputerUseIndicator(session string) {
@@ -52,6 +55,15 @@ func (b *Backend) clearComputerUseIndicator(session string) {
 	b.mu.Unlock()
 	if indicator != nil {
 		indicator.clearSession(session)
+	}
+}
+
+func (b *Backend) finishComputerUseTurn(session string) {
+	b.mu.Lock()
+	indicator := b.computerUseIndicator
+	b.mu.Unlock()
+	if indicator != nil {
+		indicator.finishSession(session)
 	}
 }
 
@@ -83,7 +95,9 @@ func (b *Backend) handleComputerUseEvent(session string, ev agent.Event) {
 			return
 		}
 		i.set(computerUseCall{Session: session, CallID: call.ID, Action: args.Action, Display: args.Display, X: args.X, Y: args.Y, ToX: args.ToX, ToY: args.ToY, Hidden: args.Action == "screenshot", Click: args.Action == "click"})
-	case "tool.completed", "tool.failed":
+	case "tool.completed":
+		i.complete(session, call.ID)
+	case "tool.failed":
 		i.remove(session, call.ID)
 	}
 }
@@ -103,7 +117,15 @@ func (i *computerUseIndicator) set(call computerUseCall) {
 		i.mu.Unlock()
 		return
 	}
-	i.calls[call.Session+"\x00"+call.CallID] = call
+	for key, current := range i.calls {
+		if current.Session == call.Session && i.completed[key] {
+			delete(i.calls, key)
+			delete(i.completed, key)
+		}
+	}
+	key := call.Session + "\x00" + call.CallID
+	i.calls[key] = call
+	delete(i.completed, key)
 	visible := !call.Hidden
 	if visible {
 		i.showWindowsLocked()
@@ -127,7 +149,9 @@ func (i *computerUseIndicator) set(call computerUseCall) {
 
 func (i *computerUseIndicator) remove(session, callID string) {
 	i.mu.Lock()
-	delete(i.calls, session+"\x00"+callID)
+	key := session + "\x00" + callID
+	delete(i.calls, key)
+	delete(i.completed, key)
 	active := i.latestLocked()
 	if active == nil {
 		i.hideWindowsLocked()
@@ -151,6 +175,28 @@ func (i *computerUseIndicator) remove(session, callID string) {
 	}
 }
 
+// complete leaves a short feedback window after successful visible actions.
+// The GNOME Shell extension polls runtime state, and a portal click often
+// completes faster than its 100 ms polling interval. Retaining the action for
+// a short, bounded interval lets the user see the cursor, tint, and click
+// animation while preserving immediate cleanup for failures and cancellation.
+func (i *computerUseIndicator) complete(session, callID string) {
+	i.mu.Lock()
+	key := session + "\x00" + callID
+	call, ok := i.calls[key]
+	if ok && !call.Hidden && !i.closed {
+		i.completed[key] = true
+	}
+	i.mu.Unlock()
+	if !ok || call.Hidden {
+		i.remove(session, callID)
+		return
+	}
+	time.AfterFunc(computerUseFeedbackLifetime, func() {
+		i.remove(session, callID)
+	})
+}
+
 func (i *computerUseIndicator) latestLocked() *computerUseCall {
 	var out *computerUseCall
 	for _, call := range i.calls {
@@ -166,6 +212,39 @@ func (i *computerUseIndicator) clearSession(session string) {
 	i.mu.Lock()
 	for key, call := range i.calls {
 		if call.Session == session {
+			delete(i.calls, key)
+			delete(i.completed, key)
+		}
+	}
+	active := i.latestLocked()
+	if active == nil || active.Hidden {
+		i.hideWindowsLocked()
+	} else {
+		i.showWindowsLocked()
+		for _, w := range i.full {
+			w.Show()
+		}
+		if i.stop != nil {
+			i.stop.Show()
+		}
+		i.updateWindowsLocked(*active)
+	}
+	i.mu.Unlock()
+	if active == nil {
+		_ = i.writeWaylandState(nil)
+	} else {
+		_ = i.writeWaylandState(active)
+	}
+}
+
+// finishSession clears any unfinished calls while leaving successful visible
+// actions for their bounded feedback interval. A completed agent turn often
+// follows a very short native action, so clearing all indicator state on the
+// turn event would prevent GNOME Shell from ever displaying that feedback.
+func (i *computerUseIndicator) finishSession(session string) {
+	i.mu.Lock()
+	for key, call := range i.calls {
+		if call.Session == session && !i.completed[key] {
 			delete(i.calls, key)
 		}
 	}
@@ -302,6 +381,7 @@ func (i *computerUseIndicator) close() {
 		i.stop.Close()
 	}
 	i.calls = map[string]computerUseCall{}
+	i.completed = map[string]bool{}
 	i.mu.Unlock()
 	_ = i.writeWaylandState(nil)
 }

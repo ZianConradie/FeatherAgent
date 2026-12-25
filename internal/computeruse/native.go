@@ -47,6 +47,43 @@ func (n Native) EmergencyStop() error {
 	return n.Close()
 }
 
+// Authorization forwards persistent-consent management from the replaceable
+// native platform backend while keeping it inside this runtime's cancellation
+// and emergency-stop lifecycle.
+func (n Native) Authorization(ctx context.Context) (AuthorizationState, error) {
+	ctx, done, err := n.lifecycle.operationContext(ctx)
+	if err != nil {
+		return AuthorizationState{Revocable: true, Message: err.Error()}, err
+	}
+	defer done()
+	if err := ctx.Err(); err != nil {
+		return AuthorizationState{}, err
+	}
+	backend, ok := n.wayland.(PersistentAuthorizationBackend)
+	if !ok {
+		return AuthorizationState{Revocable: true, Message: "persistent desktop authorization management is unsupported on this backend"}, nil
+	}
+	return backend.Authorization(ctx)
+}
+
+// SetPersistentAuthorization requests OS-managed persistence through the
+// native backend. It never creates or accepts compositor consent on its own.
+func (n Native) SetPersistentAuthorization(ctx context.Context, enabled bool) (AuthorizationState, error) {
+	ctx, done, err := n.lifecycle.operationContext(ctx)
+	if err != nil {
+		return AuthorizationState{Revocable: true, Message: err.Error()}, err
+	}
+	defer done()
+	if err := ctx.Err(); err != nil {
+		return AuthorizationState{}, err
+	}
+	backend, ok := n.wayland.(PersistentAuthorizationBackend)
+	if !ok {
+		return AuthorizationState{Revocable: true, Message: "persistent desktop authorization management is unsupported on this backend"}, nil
+	}
+	return backend.SetPersistentAuthorization(ctx, enabled)
+}
+
 func (n Native) Displays(ctx context.Context) ([]Display, error) {
 	ctx, done, err := n.lifecycle.operationContext(ctx)
 	if err != nil {

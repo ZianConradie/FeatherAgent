@@ -11,7 +11,7 @@ import (
 
 func waitIndicatorState(t *testing.T, path string, wantActive bool) waylandIndicatorState {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(path)
 		if err == nil {
@@ -59,6 +59,37 @@ func TestWaylandIndicatorStateIsEphemeralAndHidesScreenshot(t *testing.T) {
 		t.Fatal("inactive state retained its stop token")
 	}
 	i.close()
+}
+
+func TestWaylandIndicatorKeepsVisibleActionLongEnoughForShellPolling(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Wayland indicator state is Linux-specific")
+	}
+	runtimeDir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	t.Setenv("XDG_SESSION_TYPE", "wayland")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-test")
+	t.Setenv("XDG_CURRENT_DESKTOP", "GNOME")
+
+	i := newComputerUseIndicator(nil, func() error { return nil })
+	defer i.close()
+	i.set(computerUseCall{Session: "session-feedback", CallID: "call-click", Action: "click", X: 960, Y: 540, Click: true})
+	statePath := filepath.Join(runtimeDir, "featheragent", "computer-use-indicator", "state.json")
+	state := waitIndicatorState(t, statePath, true)
+	if state.Action != "click" || !state.Click || state.X != 960 || state.Y != 540 {
+		t.Fatalf("click state = %+v", state)
+	}
+	i.complete("session-feedback", "call-click")
+	i.finishSession("session-feedback")
+	time.Sleep(150 * time.Millisecond)
+	state = waitIndicatorState(t, statePath, true)
+	if state.Action != "click" || !state.Click {
+		t.Fatalf("visible feedback was not retained: %+v", state)
+	}
+	state = waitIndicatorState(t, statePath, false)
+	if state.StopToken != "" {
+		t.Fatal("inactive indicator retained its emergency-stop token")
+	}
 }
 
 func TestWaylandIndicatorEmergencyStopTokenStopsActiveSession(t *testing.T) {

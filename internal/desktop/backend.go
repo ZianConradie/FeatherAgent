@@ -677,7 +677,11 @@ func (b *Backend) pump(ctx context.Context, id string, s *client.Subscription) {
 				if err == nil && b.isCurrentSubscription(id, s) {
 					b.emit("desktop:interactions", x)
 				}
-				b.clearComputerUseIndicator(id)
+				if ev.Event.Type == "agent.completed" {
+					b.finishComputerUseTurn(id)
+				} else {
+					b.clearComputerUseIndicator(id)
+				}
 			}
 		}
 	}

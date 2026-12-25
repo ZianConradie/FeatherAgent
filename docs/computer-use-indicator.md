@@ -1,6 +1,6 @@
 # Computer Use activity indicator
 
-FeatherAgent shows a blue screen tint, an outlined blue agent cursor, click feedback, and an emergency stop control while an authorized `computer_use` action is running. The tint and cursor are hidden while a screenshot is being captured so they do not affect model interpretation. The indicator is removed when the action or turn ends, is cancelled, loses its authorization, or the desktop backend closes.
+FeatherAgent shows a blue screen tint, an outlined blue agent cursor, click feedback, and an emergency stop control while an authorized `computer_use` action is running. The tint and cursor are hidden while a screenshot is being captured so they do not affect model interpretation. Successful visible actions retain the indicator for up to 3 seconds so GNOME Shell can render the click animation and the user can see the state even when a portal call completes quickly. Failures, cancellation, authorization loss, and backend shutdown clear it immediately.
 
 ## Platform behavior
 
