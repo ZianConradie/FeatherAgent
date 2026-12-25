@@ -57,6 +57,31 @@ func TestComputerUseCapabilitiesAndFailure(t *testing.T) {
 	}
 }
 
+func TestComputerUseBoundsTypedTextSize(t *testing.T) {
+	tool, mock := fixtureComputerTool()
+	maxText, err := json.Marshal(map[string]any{"action": "type", "text": strings.Repeat("x", maxComputerUseTextBytes)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tool.Execute(context.Background(), maxText); err != nil || len(mock.Actions) != 1 {
+		t.Fatalf("max-size text err=%v actions=%d", err, len(mock.Actions))
+	}
+	largeText, err := json.Marshal(map[string]any{"action": "type", "text": strings.Repeat("x", maxComputerUseTextBytes+1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = tool.Execute(context.Background(), largeText)
+	if err == nil || !strings.Contains(err.Error(), "512 bytes") {
+		t.Fatalf("oversized text error=%v", err)
+	}
+	if len(mock.Actions) != 1 {
+		t.Fatalf("oversized text changed action count: %d", len(mock.Actions))
+	}
+	if _, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"type","text":"short fixture marker"}`)); err != nil || len(mock.Actions) != 2 {
+		t.Fatalf("short text err=%v actions=%d", err, len(mock.Actions))
+	}
+}
+
 func TestComputerUseStopTerminatesBackend(t *testing.T) {
 	tool, mock := fixtureComputerTool()
 	result, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"stop"}`))
@@ -73,6 +98,10 @@ func TestComputerUseSchemaDocumentsKeyboardNames(t *testing.T) {
 	}
 	properties := schema["properties"].(map[string]any)
 	keys := properties["keys"].(map[string]any)
+	text := properties["text"].(map[string]any)
+	if text["maxLength"] != float64(maxComputerUseTextBytes) {
+		t.Fatalf("text schema maxLength=%v, want %d", text["maxLength"], maxComputerUseTextBytes)
+	}
 	description := keys["description"].(string)
 	for _, required := range []string{"CTRL/CONTROL", "SUPER/META/CMD/WIN", "F1-F12", "[CTRL,A]", "punctuation names"} {
 		if !strings.Contains(description, required) {

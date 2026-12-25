@@ -42,7 +42,7 @@ export default class FeatherAgentIndicator extends Extension {
         });
         this._stop = new St.Button({
             style_class: 'featheragent-computer-use-stop',
-            label: 'FeatherAgent is controlling this screen · Stop',
+            label: 'Stop',
             reactive: true,
             can_focus: true,
             track_hover: true,
@@ -93,8 +93,8 @@ export default class FeatherAgentIndicator extends Extension {
         const [width, height] = global.stage.get_size();
         this._tint.set_position(0, 0);
         this._tint.set_size(width, height);
-        this._stop.set_position(Math.max(8, Math.floor((width - 290) / 2)), 10);
-        this._stop.set_size(290, 42);
+        this._stop.set_position(Math.max(8, Math.floor((width - 150) / 2)), 10);
+        this._stop.set_size(150, 42);
     }
 
     _poll() {
