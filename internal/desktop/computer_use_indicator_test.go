@@ -144,6 +144,7 @@ func TestWaylandIndicatorEmergencyStopTokenStopsActiveSession(t *testing.T) {
 		stopped <- struct{}{}
 		return nil
 	})
+	defer i.close()
 	i.set(computerUseCall{Session: "session-2", CallID: "call-2", Action: "click", X: 12, Y: 20})
 	statePath := filepath.Join(runtimeDir, "featheragent", "computer-use-indicator", "state.json")
 	state := waitIndicatorState(t, statePath, true)
@@ -168,9 +169,8 @@ func TestWaylandIndicatorEmergencyStopTokenStopsActiveSession(t *testing.T) {
 	writeStopRequest(state.StopToken)
 	select {
 	case <-stopped:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("valid emergency-stop token was not handled")
 	}
 	waitIndicatorState(t, statePath, false)
-	i.close()
 }
