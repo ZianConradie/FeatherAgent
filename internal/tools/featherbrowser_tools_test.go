@@ -1309,6 +1309,13 @@ func TestFBAllSevenToolSchemasExposeSupportedArguments(t *testing.T) {
 		if spec.Name != name {
 			t.Errorf("spec name = %q, want %q", spec.Name, name)
 		}
+		if name == "web_browse" {
+			for _, guidance := range []string{"one-call ephemeral", "stable session name", "omit url", "ref remains current"} {
+				if !strings.Contains(spec.Description, guidance) {
+					t.Errorf("web_browse description missing session guidance %q", guidance)
+				}
+			}
+		}
 		var schema struct {
 			Type       string                     `json:"type"`
 			Properties map[string]json.RawMessage `json:"properties"`

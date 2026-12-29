@@ -578,7 +578,7 @@ type WebBrowseTool struct {
 func (t *WebBrowseTool) Spec() agent.ToolSpec {
 	return agent.ToolSpec{
 		Name:        "web_browse",
-		Description: "Browse a public page in an isolated session (HTTP or Chromium); click/type/select need approval.",
+		Description: "Browse a public page in an isolated HTTP or Chromium session. Omit session for a one-call ephemeral session, or use a stable session name across calls. For actions using an element ref from an existing session, omit url so the page is not reloaded and the ref remains current. click/type/select need approval.",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"},"session":{"type":"string"},"close_session":{"type":"boolean"},"engine":{"type":"string"},"max_chars":{"type":"integer"},"response_format":{"type":"string","enum":["compact","json"]},"screenshot":{"type":"boolean"},"actions":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","enum":["back","forward","wait","scroll","click","type","select"]},"ref":{"type":"string"},"value":{"type":"string"},"allow_submit":{"type":"boolean"},"submit_url":{"type":"string"}},"required":["type"]}}}}`),
 	}
 }
