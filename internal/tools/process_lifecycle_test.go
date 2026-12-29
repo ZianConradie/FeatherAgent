@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/featheragent/featheragent/internal/agent"
 )
@@ -240,6 +243,28 @@ func waitForTestFile(t *testing.T, path string, timeout time.Duration) {
 	}
 }
 
+func waitForTestFileOrProcess(t *testing.T, path string, timeout time.Duration, result <-chan error) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Fatalf("command ended before creating %s: %v", path, err)
+			}
+			t.Fatalf("command completed before creating %s", path)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", path)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // foregroundChildCommand starts a descendant that records its startup, waits,
 // then writes a completion marker. The outer shell waits for the descendant, so
 // cancellation must terminate the process tree to prevent the marker.
@@ -248,14 +273,17 @@ func foregroundChildCommand(t *testing.T, root, marker, started string, delayMS 
 	if runtime.GOOS != "windows" {
 		return fmt.Sprintf("sh -c 'touch %q; sleep %.2f; touch %q' & wait", started, float64(delayMS)/1000, marker)
 	}
-	script := filepath.Join(root, "foreground-child.ps1")
 	escape := func(value string) string { return strings.ReplaceAll(value, "'", "''") }
 	content := fmt.Sprintf("Set-Content -LiteralPath '%s' -Value x\nStart-Sleep -Milliseconds %d\nSet-Content -LiteralPath '%s' -Value x\n",
 		escape(started), delayMS, escape(marker))
-	if err := os.WriteFile(script, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
+	words := utf16.Encode([]rune(content))
+	encoded := make([]byte, len(words)*2)
+	for index, word := range words {
+		binary.LittleEndian.PutUint16(encoded[index*2:], word)
 	}
-	return fmt.Sprintf(`$child = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoLogo -NoProfile -ExecutionPolicy Bypass -File "%s"' -PassThru -WindowStyle Hidden; Wait-Process -Id $child.Id`, escape(script))
+	encodedCommand := base64.StdEncoding.EncodeToString(encoded)
+	shell := escape(configuredShell())
+	return fmt.Sprintf(`$child = Start-Process -FilePath '%s' -ArgumentList '-NoLogo -NoProfile -EncodedCommand %s' -PassThru -WindowStyle Hidden; Wait-Process -Id $child.Id`, shell, encodedCommand)
 }
 
 func TestForegroundCancellationStopsChildProcess(t *testing.T) {
@@ -276,7 +304,7 @@ func TestForegroundCancellationStopsChildProcess(t *testing.T) {
 		_, err := terminal.Execute(ctx, json.RawMessage(fmt.Sprintf(`{"command":%q}`, command)))
 		result <- err
 	}()
-	waitForTestFile(t, started, 5*time.Second)
+	waitForTestFileOrProcess(t, started, 5*time.Second, result)
 	cancel()
 	if err := <-result; err == nil {
 		t.Fatal("cancelled foreground command succeeded")
@@ -305,7 +333,7 @@ func TestForegroundTimeoutStopsChildProcess(t *testing.T) {
 		_, err := terminal.Execute(context.Background(), args)
 		result <- err
 	}()
-	waitForTestFile(t, started, 1800*time.Millisecond)
+	waitForTestFileOrProcess(t, started, 1800*time.Millisecond, result)
 	if err := <-result; err == nil {
 		t.Fatal("timed out foreground command succeeded")
 	}
