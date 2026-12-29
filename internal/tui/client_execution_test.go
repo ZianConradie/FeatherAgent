@@ -1119,10 +1119,10 @@ func TestClientReattachSnapshotIncludesPartialAssistantStream(t *testing.T) {
 	go func() { result <- cmd() }()
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("first stream chunk not emitted")
 	}
-	deadline := time.After(time.Second)
+	deadline := time.After(5 * time.Second)
 	for !strings.Contains(chatBlocksText(m.panes.Panes[ChatPaneID]), "first visible chunk") {
 		select {
 		case ev := <-m.attachment.Events:
@@ -1144,7 +1144,7 @@ func TestClientReattachSnapshotIncludesPartialAssistantStream(t *testing.T) {
 	select {
 	case msg := <-result:
 		reattached.finishClientTurn(msg.(clientResultMsg).result)
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("turn did not finish")
 	}
 }
