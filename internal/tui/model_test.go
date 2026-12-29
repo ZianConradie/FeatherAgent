@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/client"
+	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/tools"
 	"github.com/featheragent/featheragent/internal/tui/layout"
@@ -681,6 +682,37 @@ func TestClientWorkerInteractionsQueueAndFocusIsolation(t *testing.T) {
 	m.applyClientSnapshot(client.Snapshot{Interactions: []client.Interaction{approval, clarification}})
 	if len(m.clientPendingByAgent["worker-a"]) != 1 || len(m.clientPendingByAgent["worker-b"]) != 1 {
 		t.Fatal("snapshot did not restore pending workers")
+	}
+}
+
+func TestClientPermissionInteractionDecodesGatewayJSONFields(t *testing.T) {
+	model := New(nil)
+	model.width, model.height = 100, 30
+	model.executionSession = "session-permission"
+	payload, err := json.Marshal(gateway.Interaction{
+		ID:        "session-permission/turn-1/1",
+		SessionID: "session-permission",
+		TurnID:    "turn-1",
+		Kind:      gateway.InteractionApproval,
+		ToolName:  "write_file",
+		Reason:    "manual mode requires approval for every tool call",
+		Arguments: `{"path":"calc.go","content":"package calc"}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.consumeClientEvent(client.Event{
+		SessionID: "session-permission",
+		Sequence:  1,
+		Event:     agent.Event{Type: agent.EventInteractionRequested, Data: payload},
+	})
+	if model.approval == nil || model.approval.Info.ToolName != "write_file" {
+		t.Fatalf("approval details were lost during gateway event decoding: %+v", model.approval)
+	}
+	for _, want := range []string{"write_file", "manual mode requires approval", `"path":"calc.go"`, `"content":"package calc"`} {
+		if !strings.Contains(model.overlay, want) {
+			t.Errorf("permission overlay missing %q: %s", want, model.overlay)
+		}
 	}
 }
 

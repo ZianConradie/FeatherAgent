@@ -832,10 +832,17 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 	}
 	if ev.Type == agent.EventInteractionRequested {
 		var wire struct {
-			ID, SessionID, TurnID, AgentID, Kind, ToolName, Reason, Arguments string
-			Questions                                                         []struct {
-				Question string
-				Choices  []string
+			ID        string `json:"id"`
+			SessionID string `json:"session_id"`
+			TurnID    string `json:"turn_id"`
+			AgentID   string `json:"agent_id"`
+			Kind      string `json:"kind"`
+			ToolName  string `json:"tool_name"`
+			Reason    string `json:"reason"`
+			Arguments string `json:"arguments"`
+			Questions []struct {
+				Question string   `json:"question"`
+				Choices  []string `json:"choices"`
 			}
 		}
 		if json.Unmarshal(ev.Data, &wire) == nil {
