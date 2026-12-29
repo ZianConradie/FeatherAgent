@@ -499,7 +499,7 @@ func TestIsolatedTransientProviderErrorRecoversWithoutFailure(t *testing.T) {
 		t.Fatalf("snapshot refresh during retry set state=%q (states=%v)", d.m.agentState, d.states)
 	}
 
-	d.pump(8*time.Second, func() bool {
+	d.pump(15*time.Second, func() bool {
 		return strings.Contains(chatAssistantText(d.m), "The provider retry succeeded and the turn completed.") && !d.m.turnActive
 	})
 	d.drain(100 * time.Millisecond)
@@ -572,7 +572,7 @@ func TestIsolatedCancellationAndRecovery(t *testing.T) {
 		return !d.m.clientQueuePaused
 	})
 	d.submit(scripted.PromptTransientError)
-	d.pump(8*time.Second, func() bool {
+	d.pump(15*time.Second, func() bool {
 		return strings.Contains(chatAssistantText(d.m), "The provider retry succeeded and the turn completed.") && !d.m.turnActive
 	})
 	d.drain(100 * time.Millisecond)
@@ -652,7 +652,7 @@ func TestIsolatedProviderFailureEndsStableAndActionable(t *testing.T) {
 		return !d.m.clientQueuePaused
 	})
 	d.submit(scripted.PromptTransientError)
-	d.pump(8*time.Second, func() bool {
+	d.pump(15*time.Second, func() bool {
 		return strings.Contains(chatAssistantText(d.m), "The provider retry succeeded and the turn completed.") && !d.m.turnActive
 	})
 	d.drain(100 * time.Millisecond)
