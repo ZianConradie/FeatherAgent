@@ -180,7 +180,7 @@ jobs:
           # Users extract the ZIP and invoke the installer from its FeatherAgent
           # subdirectory. The installer locates the parent ZIP automatically.
           $artifactPackage = Join-Path $artifactDir 'FeatherAgent'
-          foreach ($script in @('install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1')) { if (-not (Test-Path (Join-Path $artifactPackage $script))) { throw "Final archive missing $script" } }
+          foreach ($file in @('featheragent.png','featheragent.ico','install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1')) { if (-not (Test-Path (Join-Path $artifactPackage $file))) { throw "Final archive missing $file" } }
           $windowsPowerShell = Get-Command powershell.exe -ErrorAction Stop
           $powerShellCore = Get-Command pwsh.exe -ErrorAction Stop
           foreach ($engine in @(@{Name='Windows PowerShell 5.1'; Path=$windowsPowerShell.Source}, @{Name='PowerShell Core'; Path=$powerShellCore.Source})) {
@@ -227,6 +227,12 @@ jobs:
             }
           } finally { [Environment]::SetEnvironmentVariable('Path',$originalUserPath,'User') }
           if (-not (Test-Path (Join-Path $install 'featheragent.exe'))) { throw 'Installer did not install launcher' }
+          $shortcutDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'FeatherAgent'
+          $shortcutPath = Join-Path $shortcutDir 'FeatherAgent.lnk'
+          if (-not (Test-Path -LiteralPath $shortcutPath)) { throw 'Installer did not create the Start menu shortcut' }
+          $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
+          if ($shortcut.TargetPath -ine (Join-Path $install 'featheragent.exe') -or $shortcut.Arguments -ne 'desktop') { throw 'Start menu shortcut does not launch the installed desktop app' }
+          if ($shortcut.IconLocation -notmatch [regex]::Escape((Join-Path $install 'featheragent.ico'))) { throw 'Start menu shortcut does not use the FeatherAgent icon' }
           if (-not (Test-Path (Join-Path $install 'feather-rtk.exe'))) { throw 'RTK companion missing' }
           if (-not (Test-Path (Join-Path $install 'integrations/ddgs/ddgs_bridge.py'))) { throw 'DDGS files missing' }
           if (-not (Test-Path (Join-Path $install 'THIRD_PARTY_NOTICES.md'))) { throw 'Third-party notices missing' }
@@ -236,6 +242,7 @@ jobs:
           Set-Content -LiteralPath (Join-Path $install '.featheragent') -Value 'preserve-session'
           $userPath = [Environment]::GetEnvironmentVariable('Path','User')
           & (Join-Path $artifactPackage 'install.ps1') -Archive $artifactZip -InstallDir $install -NoPath
+          if (-not (Test-Path -LiteralPath $shortcutPath)) { throw 'Upgrade removed the Start menu shortcut' }
           if ((Get-Content (Join-Path $install 'credentials.json')) -ne 'preserve-me') { throw 'Upgrade lost credentials' }
           if ((Get-Content (Join-Path $install '.featheragent')) -ne 'preserve-session') { throw 'Upgrade lost session data' }
           $user = Join-Path $env:RUNNER_TEMP 'Feather Agent User Data'
@@ -247,6 +254,7 @@ jobs:
           if ([Environment]::GetEnvironmentVariable('Path','User') -ne $userPath) { throw 'NoPath upgrade modified the user PATH entry' }
           & (Join-Path $install 'uninstall.ps1') -InstallDir $install
           if (Test-Path $install) { throw 'Uninstaller left installation directory' }
+          if (Test-Path -LiteralPath $shortcutPath) { throw 'Uninstaller left the Start menu shortcut' }
           Remove-Item $out,$install -Recurse -Force -ErrorAction SilentlyContinue
       - name: Build and test native macOS distribution
         if: ${{ matrix.goos == 'darwin' }}

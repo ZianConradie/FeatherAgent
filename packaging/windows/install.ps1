@@ -30,6 +30,9 @@ try {
   Expand-Archive -LiteralPath $Archive -DestinationPath $stage -Force
   $payload = Join-Path $stage 'FeatherAgent'
   if (-not (Test-Path -LiteralPath (Join-Path $payload 'featheragent.exe'))) { throw 'ZIP is missing FeatherAgent/featheragent.exe' }
+  foreach ($icon in @('featheragent.png','featheragent.ico')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $payload $icon) -PathType Leaf)) { throw "ZIP is missing FeatherAgent/$icon" }
+  }
   foreach ($script in @('install.ps1','uninstall.ps1')) {
     if (-not (Test-Path -LiteralPath (Join-Path $payload $script))) { throw "ZIP is missing FeatherAgent/$script" }
   }
@@ -69,6 +72,22 @@ if (-not $NoPath) {
     # Update this PowerShell process too so child-process tests and immediate use see it.
     $env:Path = (@($env:Path -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) + $bin) -join ';'
   }
+}
+try {
+  $programs = [Environment]::GetFolderPath('Programs')
+  $shortcutDir = Join-Path $programs 'FeatherAgent'
+  New-Item -ItemType Directory -Force -Path $shortcutDir | Out-Null
+  $shortcutPath = Join-Path $shortcutDir 'FeatherAgent.lnk'
+  $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
+  $shortcut.TargetPath = Join-Path $InstallDir 'featheragent.exe'
+  $shortcut.Arguments = 'desktop'
+  $shortcut.WorkingDirectory = $InstallDir
+  $shortcut.IconLocation = (Join-Path $InstallDir 'featheragent.ico') + ',0'
+  $shortcut.Description = 'Launch the FeatherAgent desktop application'
+  $shortcut.Save()
+  Write-Host "Start menu shortcut: $shortcutPath"
+} catch {
+  Write-Warning "Could not create the FeatherAgent Start menu shortcut: $($_.Exception.Message)"
 }
 Write-Host "FeatherAgent installed to: $InstallDir"
 $webview2Keys = @(
