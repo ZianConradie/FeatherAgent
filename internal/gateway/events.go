@@ -124,20 +124,21 @@ const (
 )
 
 type Snapshot struct {
-	ActiveTurnID   string            `json:"active_turn_id,omitempty"`
-	ExecutionState ExecutionState    `json:"execution_state"`
-	MCP            []mcp.Status      `json:"mcp,omitempty"`
-	ContextUsage   ContextUsage      `json:"context_usage"`
-	Subagents      []SubagentView    `json:"subagents,omitempty"`
-	Configuration  *ConfigView       `json:"configuration,omitempty"`
-	Interactions   []Interaction     `json:"interactions,omitempty"`
-	Session        sessions.Metadata `json:"session"`
-	Messages       []agent.Message   `json:"messages"`
-	Sequence       uint64            `json:"sequence"`
-	Queue          QueueState        `json:"queue"`
-	SideQuestions  []SideQuestion    `json:"side_questions,omitempty"`
-	Goal           *GoalView         `json:"goal,omitempty"`
-	Todo           *tools.TodoState  `json:"todo,omitempty"`
+	ActiveTurnID     string            `json:"active_turn_id,omitempty"`
+	ExecutionState   ExecutionState    `json:"execution_state"`
+	ActiveStreamText string            `json:"active_stream_text,omitempty"`
+	MCP              []mcp.Status      `json:"mcp,omitempty"`
+	ContextUsage     ContextUsage      `json:"context_usage"`
+	Subagents        []SubagentView    `json:"subagents,omitempty"`
+	Configuration    *ConfigView       `json:"configuration,omitempty"`
+	Interactions     []Interaction     `json:"interactions,omitempty"`
+	Session          sessions.Metadata `json:"session"`
+	Messages         []agent.Message   `json:"messages"`
+	Sequence         uint64            `json:"sequence"`
+	Queue            QueueState        `json:"queue"`
+	SideQuestions    []SideQuestion    `json:"side_questions,omitempty"`
+	Goal             *GoalView         `json:"goal,omitempty"`
+	Todo             *tools.TodoState  `json:"todo,omitempty"`
 }
 
 type SideQuestion struct {

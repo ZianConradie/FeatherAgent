@@ -995,7 +995,7 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 			p.renderCache = nil
 			m.chatAssistantClosed = false
 
-			m.restoreClientHistoryRecords(p, history)
+			m.restoreClientHistoryRecords(p, trimHistoryToSnapshotStream(history, snapshot))
 			if m.chatFollow {
 				p.Scroll = -1
 			}
@@ -1033,6 +1033,64 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 	for _, item := range snapshot.Interactions {
 		m.showClientInteraction(item)
 	}
+}
+
+// trimHistoryToSnapshotStream removes text records that were persisted before
+// their corresponding gateway event advanced the snapshot sequence. A history
+// read can race that publish, so the same delta may otherwise appear in both
+// the restored transcript and the stream that follows this snapshot.
+func trimHistoryToSnapshotStream(records []client.HistoryRecord, snapshot client.Snapshot) []client.HistoryRecord {
+	if snapshot.ExecutionState != gateway.ExecutionRunning || snapshot.ActiveTurnID == "" {
+		return records
+	}
+	streamPrefix := snapshot.ActiveStreamText
+	if streamPrefix == "" {
+		return records
+	}
+	turnKey := ""
+	for _, record := range records {
+		if record.Type == "user_message" {
+			turnKey = record.ID
+		}
+	}
+	if turnKey == "" {
+		return records
+	}
+	start := 0
+	for i, record := range records {
+		if record.TurnID == turnKey && (record.Type == "response_reset" || record.Type == "tool_calls") {
+			start = i + 1
+		}
+	}
+	var persisted strings.Builder
+	for _, record := range records[start:] {
+		if record.TurnID == turnKey && record.Type == "assistant_delta" {
+			persisted.WriteString(record.Content)
+		}
+	}
+	if persisted.Len() <= len(streamPrefix) || !strings.HasPrefix(persisted.String(), streamPrefix) {
+		return records
+	}
+
+	remaining := len(streamPrefix)
+	trimmed := make([]client.HistoryRecord, 0, len(records))
+	for i, record := range records {
+		if i < start || record.TurnID != turnKey || record.Type != "assistant_delta" {
+			trimmed = append(trimmed, record)
+			continue
+		}
+		if remaining >= len(record.Content) {
+			remaining -= len(record.Content)
+			trimmed = append(trimmed, record)
+			continue
+		}
+		if remaining > 0 {
+			record.Content = record.Content[:remaining]
+			trimmed = append(trimmed, record)
+			remaining = 0
+		}
+	}
+	return trimmed
 }
 
 func (m *Model) showClientInteraction(item client.Interaction) {

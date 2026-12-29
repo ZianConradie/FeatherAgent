@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/client"
+	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/harness/gatewayenv"
 	"github.com/featheragent/featheragent/internal/harness/scripted"
 	"github.com/featheragent/featheragent/internal/tui/layout"
@@ -469,6 +470,41 @@ func TestIsolatedStatusFlashLifecycle(t *testing.T) {
 		if id != ChatPaneID && pane.Status == PaneRunning {
 			t.Fatalf("peer restored tool pane %s as RUNNING: %v", id, paneIDs(peer.panes.Panes))
 		}
+	}
+}
+
+func TestSnapshotRestoreDoesNotReplayPersistedUnpublishedDelta(t *testing.T) {
+	const turnKey = "history-turn-2"
+	records := []client.HistoryRecord{
+		{ID: "history-turn-1", Type: "user_message", Content: "earlier question"},
+		{Type: "assistant_delta", TurnID: "history-turn-1", Content: "earlier answer"},
+		{Type: "turn_completed", TurnID: "history-turn-1"},
+		{ID: turnKey, Type: "user_message", Content: "current question"},
+		{Type: "assistant_delta", TurnID: turnKey, Content: "prior tool round"},
+		{Type: "tool_calls", TurnID: turnKey},
+		{Type: "assistant_delta", TurnID: turnKey, Content: "visible "},
+		{Type: "assistant_delta", TurnID: turnKey, Content: "prefix"},
+		{Type: "assistant_delta", TurnID: turnKey, Content: " pending delta"},
+	}
+	snapshot := client.Snapshot{
+		ActiveTurnID:     "gateway-turn-2",
+		ExecutionState:   gateway.ExecutionRunning,
+		ActiveStreamText: "visible prefix",
+		Sequence:         12,
+		Messages:         []client.Message{{Role: "assistant", Content: "visible prefix"}},
+	}
+
+	trimmed := trimHistoryToSnapshotStream(records, snapshot)
+	m := New(nil)
+	m.restoreClientHistoryRecords(m.panes.Panes[ChatPaneID], trimmed)
+	m.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: " pending delta"})
+
+	text := chatAssistantText(m)
+	if strings.Count(text, "pending delta") != 1 {
+		t.Fatalf("snapshot replay duplicated a persisted delta: %q", text)
+	}
+	if !strings.Contains(text, "earlier answer") || !strings.Contains(text, "visible prefix") {
+		t.Fatalf("snapshot replay dropped committed assistant text: %q", text)
 	}
 }
 

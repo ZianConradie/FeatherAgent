@@ -923,6 +923,80 @@ type barrierProvider struct {
 	failure error
 }
 
+type activePrefixProvider struct {
+	started chan<- struct{}
+	release <-chan struct{}
+}
+
+func (p activePrefixProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	events := make(chan agent.StreamEvent, 2)
+	errors := make(chan error)
+	go func() {
+		defer close(events)
+		defer close(errors)
+		events <- agent.StreamEvent{TextDelta: "published prefix"}
+		select {
+		case p.started <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return
+		}
+		events <- agent.StreamEvent{Finish: true}
+	}()
+	return events, errors
+}
+
+func TestGatewaySnapshotCapturesPublishedActiveStreamPrefix(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	s.Agent.Provider = activePrefixProvider{started: started, release: release}
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	h, err := g.Start(context.Background(), s.Session.ID, "hold stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case event := <-sub.Events:
+			if event.Event.Type != agent.EventTextDelta {
+				continue
+			}
+			if event.Event.Text != "published prefix" {
+				t.Fatalf("published text=%q", event.Event.Text)
+			}
+			goto published
+		case <-deadline:
+			t.Fatal("timed out waiting for the published stream prefix")
+		}
+	}
+
+published:
+	snapshot, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapshot.Close()
+	if snapshot.Snapshot.ExecutionState != ExecutionRunning || snapshot.Snapshot.ActiveStreamText != "published prefix" {
+		t.Fatalf("active snapshot stream=%q state=%q", snapshot.Snapshot.ActiveStreamText, snapshot.Snapshot.ExecutionState)
+	}
+	close(release)
+	if result := await(t, h); result.Err != nil {
+		t.Fatalf("held stream result: %v", result.Err)
+	}
+}
+
 func (p barrierProvider) Stream(ctx context.Context, r agent.Request) (<-chan agent.StreamEvent, <-chan error) {
 	var prompt string
 	for i := len(r.Messages) - 1; i >= 0; i-- {

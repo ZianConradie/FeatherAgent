@@ -1016,6 +1016,7 @@ func (g *Gateway) subscribe(id string, after uint64, presentation bool) (*Subscr
 	if e.active != nil {
 		snapshot.ActiveTurnID = e.active.id
 		snapshot.ExecutionState = ExecutionRunning
+		snapshot.ActiveStreamText = redactText(e.active.streamText.String(), rd)
 		if e.active.cancelling {
 			snapshot.ExecutionState = ExecutionCancelling
 		}
@@ -1109,16 +1110,19 @@ func (g *Gateway) unsubscribe(e *entry, id uint64) {
 }
 func (e *entry) publish(turnID string, event agent.Event, capacity int) {
 	pub := redactEvent(event, e.redact)
-	if event.Type == agent.EventContextSnapshot {
-		e.session.UpdateAgentHistory(event.Messages)
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if event.Type == agent.EventContextSnapshot {
+		// Keep context and the stream prefix in the same snapshot generation.
+		// The prefix is per provider round because prior rounds are already in
+		// the context snapshot.
+		e.session.UpdateAgentHistory(event.Messages)
+	}
 	if e.active != nil && e.active.id == turnID {
 		switch event.Type {
 		case agent.EventTextDelta:
 			e.active.streamText.WriteString(event.Text)
-		case agent.EventResponseReset:
+		case agent.EventResponseReset, agent.EventContextSnapshot:
 			e.active.streamText.Reset()
 		}
 	}
