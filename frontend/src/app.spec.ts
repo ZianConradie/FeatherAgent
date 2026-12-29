@@ -150,6 +150,14 @@ describe('desktop conversation interactions',()=>{
   expect(screen.getByText('earlier context')).toBeTruthy();
   expect(screen.getByText('later reply')).toBeTruthy();
   expect(screen.getByText('Load older messages')).toBeTruthy();
+  expect(screen.getByText('Showing a limited history window around the search result.')).toBeTruthy();
+  api.NewestHistoryPage.mockResolvedValue({Records:[{Type:'user_message',Content:'latest message'}],Offset:0,Total:12000,HasMore:true});
+  await fireEvent.click(screen.getByRole('button',{name:'Return to latest messages'}));
+  await waitFor(()=>expect(api.OpenSession).toHaveBeenCalledTimes(3));
+  await fireEvent.click(screen.getByRole('button',{name:'Return to latest messages'}));
+  await waitFor(()=>expect(api.NewestHistoryPage).toHaveBeenCalledWith(500));
+  expect(await screen.findByText('latest message')).toBeTruthy();
+  expect(screen.queryByText('Showing a limited history window around the search result.')).toBeNull();
  });
  it('shows transcript search errors and clears results when the query is emptied',async()=>{
   const alpha=session('alpha');

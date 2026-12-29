@@ -415,3 +415,4 @@ html, body, #app {
 }
 
 .approval-tool{display:block;margin-top:6px;color:var(--text)}.approval-arguments{max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;padding:7px;background:#0d1318;border:1px solid var(--border);border-radius:4px;color:#cbd7df;font:11px/1.4 var(--mono)}
+.transcript-context{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 12px;margin:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-alt);color:var(--muted);font-size:12px}.transcript-context button{white-space:nowrap}
