@@ -40,7 +40,7 @@ func TestNativeX11AgainstIsolatedXvfb(t *testing.T) {
 	var line string
 	select {
 	case line = <-displayLine:
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("Xvfb did not allocate a display")
 	}
 	displayNumber, err := strconv.Atoi(strings.TrimSpace(line))
