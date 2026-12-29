@@ -133,6 +133,18 @@ func (g *Gateway) Create(ctx context.Context, dir string) (*sessions.Runtime, er
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Validate the live provider/model configuration before persisting a new
+	// session record. Otherwise a first-run configuration error leaves a failed
+	// entry in the session list even though no usable runtime was created.
+	if g.live {
+		cfg, err := config.Load(dir)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := runtimebuild.ConfiguredRuntime(cfg); err != nil {
+			return nil, err
+		}
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.closed {

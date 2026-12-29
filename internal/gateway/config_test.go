@@ -5,10 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/featheragent/featheragent/internal/config"
+	"github.com/featheragent/featheragent/internal/sessions"
 )
 
 func TestConfigSessionOverridesAndIsolation(t *testing.T) {
@@ -81,6 +83,10 @@ func TestConfigRejectsUpdateDuringActiveTurn(t *testing.T) {
 	case <-h.Result:
 	case <-time.After(time.Second):
 		t.Fatal("turn stuck")
+	}
+	// A completed cancellation must release the project-wide config guard.
+	if err := g.UpdateConfig(context.Background(), s.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &v}}); err != nil {
+		t.Fatalf("configuration remained blocked after turn cancellation: %v", err)
 	}
 }
 func TestConfigSharedUpdateBroadcastAndPersists(t *testing.T) {
@@ -349,3 +355,28 @@ func TestConfigViewExposesLayerAndEffectiveValuesAndBroadcasts(t *testing.T) {
 	}
 }
 func ptrInt(v int) *int { return &v }
+
+func TestLiveCreateRejectsMissingMainProfileWithoutPersistingFailedSession(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(root, "config"))
+	store := sessions.NewStore(filepath.Join(root, "sessions"))
+	g, err := New(Options{Store: store, Live: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Shutdown()
+	if _, err := g.Create(context.Background(), project); err == nil || !strings.Contains(err.Error(), "models.main") {
+		t.Fatalf("missing profile error = %v", err)
+	}
+	listed, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 0 {
+		t.Fatalf("failed first-run session was persisted: %+v", listed)
+	}
+}

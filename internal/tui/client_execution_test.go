@@ -1156,3 +1156,54 @@ func chatBlocksText(p *Pane) string {
 	}
 	return b.String()
 }
+
+func TestClientRejectedStartPreservesPromptWithoutAcceptingIt(t *testing.T) {
+	m, api, g, id := clientModelFixture(t)
+	runtime, err := g.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	runtime.Agent.Provider = tuiClientProvider{text: "held", started: started, release: release}
+	turn, err := api.Start(context.Background(), id, "already active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = api.Cancel(context.Background(), id)
+		close(release)
+		for range turn.Events {
+		}
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("held turn did not start")
+	}
+	m.input.SetValue("follow-up after failure")
+	if cmd := m.startClientTurn("follow-up after failure"); cmd != nil {
+		t.Fatal("gateway-rejected start returned a turn command")
+	}
+	if m.input.Value() != "follow-up after failure" {
+		t.Fatalf("rejected prompt lost: %q", m.input.Value())
+	}
+	if chatHasMessage(m.panes.Panes[ChatPaneID], "user", "follow-up after failure") {
+		t.Fatal("rejected prompt appeared as an accepted transcript message")
+	}
+	if !strings.Contains(m.status, "active turn") {
+		t.Fatalf("rejection was not explained: %q", m.status)
+	}
+}
+
+func chatHasMessage(p *Pane, role, text string) bool {
+	if p == nil {
+		return false
+	}
+	for _, block := range p.Blocks {
+		if block.Role == role && strings.Contains(block.Content, text) {
+			return true
+		}
+	}
+	return false
+}
