@@ -86,6 +86,7 @@ type turn struct {
 	id         string
 	cancel     context.CancelFunc
 	cancelling bool
+	finishing  bool
 	done       chan struct{}
 	goal       bool
 	streamText strings.Builder
@@ -1120,6 +1121,11 @@ func (e *entry) publish(turnID string, event agent.Event, capacity int) {
 	}
 	if e.active != nil && e.active.id == turnID {
 		switch event.Type {
+		case agent.EventCompleted, agent.EventCancelled, agent.EventFailed:
+			// Clients treat terminal events as completion and may submit
+			// configuration updates immediately. Keep those updates waiting
+			// through the gateway's final state transition below.
+			e.active.finishing = true
 		case agent.EventTextDelta:
 			e.active.streamText.WriteString(event.Text)
 		case agent.EventResponseReset, agent.EventContextSnapshot:

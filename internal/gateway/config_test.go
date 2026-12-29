@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/sessions"
 )
@@ -90,6 +91,79 @@ func TestConfigRejectsUpdateDuringActiveTurn(t *testing.T) {
 	// A completed cancellation must release the project-wide config guard.
 	if err := g.UpdateConfig(context.Background(), s.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &v}}); err != nil {
 		t.Fatalf("configuration remained blocked after turn cancellation: %v", err)
+	}
+}
+
+func TestConfigWaitsForTerminalTurnFinalization(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := g.sessions[s.Session.ID]
+	active := &turn{id: "finishing-turn", done: make(chan struct{})}
+	entry.mu.Lock()
+	entry.active = active
+	entry.mu.Unlock()
+
+	entry.publish(active.id, agent.Event{Type: agent.EventCompleted, Text: "done"}, g.replayLimit)
+	entry.mu.Lock()
+	finishing := entry.active == active && active.finishing
+	entry.mu.Unlock()
+	if !finishing {
+		t.Fatal("terminal event did not mark the active turn as finalizing")
+	}
+
+	maxPanes := 2
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	err = g.UpdateConfig(ctx, s.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &maxPanes}})
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("config update did not wait for terminal cleanup, error=%v", err)
+	}
+
+	entry.mu.Lock()
+	entry.active = nil
+	entry.mu.Unlock()
+	close(active.done)
+	if err := g.UpdateConfig(context.Background(), s.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &maxPanes}}); err != nil {
+		t.Fatalf("config update after terminal cleanup: %v", err)
+	}
+}
+
+func TestProjectConfigWaitsForFinishingSiblingTurn(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	activeSession, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updateSession, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := g.sessions[activeSession.Session.ID]
+	active := &turn{id: "finishing-sibling-turn", done: make(chan struct{})}
+	entry.mu.Lock()
+	entry.active = active
+	entry.mu.Unlock()
+	entry.publish(active.id, agent.Event{Type: agent.EventCompleted, Text: "done"}, g.replayLimit)
+
+	maxPanes := 2
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	err = g.UpdateConfig(ctx, updateSession.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &maxPanes}})
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("project config did not wait for finishing sibling, error=%v", err)
+	}
+
+	entry.mu.Lock()
+	entry.active = nil
+	entry.mu.Unlock()
+	close(active.done)
+	if err := g.UpdateConfig(context.Background(), updateSession.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &maxPanes}}); err != nil {
+		t.Fatalf("project config after sibling cleanup: %v", err)
 	}
 }
 

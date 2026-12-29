@@ -153,6 +153,16 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 		return ErrNotFound
 	}
 	e.mu.Lock()
+	for e.active != nil && e.active.finishing && e.active.done != nil {
+		done := e.active.done
+		e.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		e.mu.Lock()
+	}
 	if e.active != nil {
 		e.mu.Unlock()
 		return fmt.Errorf("%w in session %s", ErrConfigBusy, id)
@@ -215,18 +225,33 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 	sort.Slice(targets, func(i, j int) bool {
 		return targets[i].session.Session.ID < targets[j].session.Session.ID
 	})
-	for _, target := range targets {
-		target.mu.Lock()
-		if target.active != nil {
-			blockingID := target.session.Session.ID
-			target.mu.Unlock()
-			for _, locked := range targets {
-				if locked == target {
-					break
-				}
-				locked.mu.Unlock()
+	for {
+		var finishing <-chan struct{}
+		var blockingID string
+		for i, target := range targets {
+			target.mu.Lock()
+			if target.active == nil {
+				continue
 			}
+			blockingID = target.session.Session.ID
+			if target.active.finishing {
+				finishing = target.active.done
+			}
+			for j := i; j >= 0; j-- {
+				targets[j].mu.Unlock()
+			}
+			break
+		}
+		if blockingID == "" {
+			break // all target locks are held for the transaction below
+		}
+		if finishing == nil {
 			return fmt.Errorf("%w in session %s", ErrConfigBusy, blockingID)
+		}
+		select {
+		case <-finishing:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
 	defer func() {
