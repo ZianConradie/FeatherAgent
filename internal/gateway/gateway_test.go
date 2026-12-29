@@ -477,6 +477,11 @@ func TestPendingApprovalPublishesToolArguments(t *testing.T) {
 	if pending[0].ToolName != "write_file" || pending[0].Arguments != args {
 		t.Fatalf("approval details were lost: %+v", pending[0])
 	}
+	e.mu.Lock()
+	delete(e.pending, pending[0].ID)
+	delete(e.interactionHistory, pending[0].ID)
+	e.active = nil
+	e.mu.Unlock()
 }
 
 func TestInteractionReconnectAndScopeIsolation(t *testing.T) {
