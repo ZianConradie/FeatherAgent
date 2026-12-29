@@ -11,7 +11,8 @@ permissions:
 # Keep only the newest run for a branch/PR. Release tags use their own group and
 # are never cancelled by pushes to the source branch.
 concurrency:
-  group: feather-ci-${{ github.workflow }}-${{ github.ref }}
+  # Push and pull-request events for the same source branch share one matrix.
+  group: feather-ci-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
