@@ -827,14 +827,14 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 	}
 	if ev.Type == agent.EventInteractionRequested {
 		var wire struct {
-			ID, SessionID, TurnID, AgentID, Kind, ToolName, Reason string
-			Questions                                              []struct {
+			ID, SessionID, TurnID, AgentID, Kind, ToolName, Reason, Arguments string
+			Questions                                                         []struct {
 				Question string
 				Choices  []string
 			}
 		}
 		if json.Unmarshal(ev.Data, &wire) == nil {
-			item := client.Interaction{ID: wire.ID, SessionID: wire.SessionID, TurnID: wire.TurnID, AgentID: wire.AgentID, Kind: wire.Kind, ToolName: wire.ToolName, Reason: wire.Reason}
+			item := client.Interaction{ID: wire.ID, SessionID: wire.SessionID, TurnID: wire.TurnID, AgentID: wire.AgentID, Kind: wire.Kind, ToolName: wire.ToolName, Reason: wire.Reason, Arguments: wire.Arguments}
 			for _, q := range wire.Questions {
 				item.Questions = append(item.Questions, client.Question{Question: q.Question, Options: q.Choices})
 			}
@@ -1047,7 +1047,7 @@ func (m *Model) presentClientInteraction(item client.Interaction) {
 	m.pendingClientInteraction = &item
 	switch item.Kind {
 	case string(gateway.InteractionApproval):
-		approval := &permissions.Approval{Info: permissions.ApprovalInfo{ToolName: item.ToolName, Reason: item.Reason}}
+		approval := &permissions.Approval{Info: permissions.ApprovalInfo{ToolName: item.ToolName, Arguments: item.Arguments, Reason: item.Reason}}
 		m.approval = approval
 		m.overlay = approvalOverlay(approval, 0)
 		m.approvalChoice = 0

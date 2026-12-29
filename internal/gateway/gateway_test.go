@@ -412,7 +412,7 @@ func TestInteractionConcurrentResponsesAreExactlyOnce(t *testing.T) {
 	e.active = turn
 	e.mu.Unlock()
 	manager.Broker().SetPendingHandler(func(a *permissions.Approval) {
-		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, nil, a, nil)
+		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, a.Info.Arguments, nil, a, nil)
 	})
 	done := make(chan struct{})
 	go func() {
@@ -457,6 +457,26 @@ func TestInteractionConcurrentResponsesAreExactlyOnce(t *testing.T) {
 	e.mu.Lock()
 	e.active = nil
 	e.mu.Unlock()
+}
+
+func TestPendingApprovalPublishesToolArguments(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	e := g.sessions[s.Session.ID]
+	turn := &turn{id: "approval-details", done: make(chan struct{})}
+	e.mu.Lock()
+	e.active = turn
+	e.mu.Unlock()
+	args := `{"path":"notes/fixture.txt","content":"synthetic"}`
+	a := &permissions.Approval{Info: permissions.ApprovalInfo{ToolName: "write_file", Arguments: args, Reason: "manual mode requires approval"}}
+	g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, a.Info.Arguments, nil, a, nil)
+	pending, err := g.PendingInteractions(s.Session.ID)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending interactions = %v, %v", pending, err)
+	}
+	if pending[0].ToolName != "write_file" || pending[0].Arguments != args {
+		t.Fatalf("approval details were lost: %+v", pending[0])
+	}
 }
 
 func TestInteractionReconnectAndScopeIsolation(t *testing.T) {
@@ -573,7 +593,7 @@ func TestClarificationInteractionAndSubagentIdentity(t *testing.T) {
 	e.active = turn
 	e.mu.Unlock()
 	b.SetPendingHandler(func(c *interaction.Request) {
-		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionClarification, "", "", c.Questions, nil, c)
+		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionClarification, "", "", "", c.Questions, nil, c)
 	})
 	done := make(chan struct{})
 	go func() {
@@ -1822,7 +1842,7 @@ func TestGatewayClientBoundaryRedactsSyntheticCredentials(t *testing.T) {
 	approvalManager := permissions.New(permissions.ModeManual)
 	approvalManager.SetPrompter(approvalManager.Broker())
 	approvalManager.Broker().SetPendingHandler(func(a *permissions.Approval) {
-		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, nil, a, nil)
+		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, a.Info.Arguments, nil, a, nil)
 	})
 	approvalDone := make(chan struct{})
 	go func() {
@@ -1985,7 +2005,7 @@ func TestClarificationRedactionPreservesQuestionsAndChoices(t *testing.T) {
 			t.Fatal("clarification request not queued")
 		}
 	}
-	g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionClarification, "", "", questions, nil, request)
+	g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionClarification, "", "", "", questions, nil, request)
 	pending, err := g.PendingInteractions(s.Session.ID)
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("pending=%+v err=%v", pending, err)

@@ -411,3 +411,5 @@ html, body, #app {
 @keyframes computer-use-click {
     50% { transform: scale(1.65); box-shadow: 0 0 0 6px rgba(117, 184, 255, .3); }
 }
+
+.approval-tool{display:block;margin-top:6px;color:var(--text)}.approval-arguments{max-height:160px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 0;padding:7px;background:#0d1318;border:1px solid var(--border);border-radius:4px;color:#cbd7df;font:11px/1.4 var(--mono)}

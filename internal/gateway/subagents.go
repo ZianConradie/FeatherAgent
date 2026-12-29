@@ -98,14 +98,14 @@ func (g *Gateway) attachWorker(e *entry, m *subagents.Manager, w *subagents.Work
 	if w.Permissions != nil {
 		w.Permissions.Broker().SetPendingHandler(func(a *permissions.Approval) {
 			if a != nil {
-				g.registerInteraction(e, e.session.Session.ID, "subagent-"+w.ID, w.ID, InteractionApproval, a.Info.ToolName, redactText(a.Info.Reason, e.redact), nil, a, nil)
+				g.registerInteraction(e, e.session.Session.ID, "subagent-"+w.ID, w.ID, InteractionApproval, a.Info.ToolName, redactText(a.Info.Reason, e.redact), redactText(a.Info.Arguments, e.redact), nil, a, nil)
 			}
 		})
 	}
 	if w.Clarifications != nil {
 		w.Clarifications.SetPendingHandler(func(c *interaction.Request) {
 			if c != nil {
-				g.registerInteraction(e, e.session.Session.ID, "subagent-"+w.ID, w.ID, InteractionClarification, "", "", c.Questions, nil, c)
+				g.registerInteraction(e, e.session.Session.ID, "subagent-"+w.ID, w.ID, InteractionClarification, "", "", "", c.Questions, nil, c)
 			}
 		})
 	}

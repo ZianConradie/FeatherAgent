@@ -52,7 +52,7 @@ func (g *Gateway) activeTurn(session string) (*entry, *turn, error) {
 	}
 	return e, e.active, nil
 }
-func (g *Gateway) registerInteraction(e *entry, session, turnID, agentID string, kind InteractionKind, tool, reason string, questions []interaction.Question, a *permissions.Approval, c *interaction.Request) *pendingInteraction {
+func (g *Gateway) registerInteraction(e *entry, session, turnID, agentID string, kind InteractionKind, tool, reason, arguments string, questions []interaction.Question, a *permissions.Approval, c *interaction.Request) *pendingInteraction {
 	e.mu.Lock()
 	t := e.active
 	e.mu.Unlock()
@@ -65,13 +65,14 @@ func (g *Gateway) registerInteraction(e *entry, session, turnID, agentID string,
 	id := g.nextInteraction.Add(1)
 	if a != nil {
 		reason = a.Info.Reason
+		arguments = a.Info.Arguments
 	}
 	copyQuestions := make([]interaction.Question, len(questions))
 	for i, q := range questions {
 		copyQuestions[i] = q
 		copyQuestions[i].Choices = append([]string(nil), q.Choices...)
 	}
-	item := &pendingInteraction{public: Interaction{ID: interactionID(session, turnID, id), SessionID: session, TurnID: turnID, AgentID: agentID, Kind: kind, ToolName: tool, Reason: reason, Questions: copyQuestions, CreatedAt: time.Now().UTC()}, approval: a, clarification: c}
+	item := &pendingInteraction{public: Interaction{ID: interactionID(session, turnID, id), SessionID: session, TurnID: turnID, AgentID: agentID, Kind: kind, ToolName: tool, Reason: reason, Arguments: arguments, Questions: copyQuestions, CreatedAt: time.Now().UTC()}, approval: a, clarification: c}
 	e.mu.Lock()
 	if e.active != t || e.closing {
 		e.mu.Unlock()
@@ -231,7 +232,7 @@ func attachInteractionHandlers(g *Gateway, e *entry, t *turn) {
 			if a == nil {
 				return
 			}
-			g.registerInteraction(e, id, t.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, nil, a, nil)
+			g.registerInteraction(e, id, t.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, redactText(a.Info.Arguments, e.redact), nil, a, nil)
 		})
 	}
 	if e.session.Clarifications != nil {
@@ -239,7 +240,7 @@ func attachInteractionHandlers(g *Gateway, e *entry, t *turn) {
 			if c == nil {
 				return
 			}
-			g.registerInteraction(e, id, t.id, "", InteractionClarification, "", "", c.Questions, nil, c)
+			g.registerInteraction(e, id, t.id, "", InteractionClarification, "", "", "", c.Questions, nil, c)
 		})
 	}
 	if m, ok := e.session.Subagents.(*subagents.Manager); ok && m != nil {
@@ -298,14 +299,14 @@ func (g *Gateway) attachWorkerInteractions(e *entry, t *turn, worker *subagents.
 	if worker.Permissions != nil {
 		worker.Permissions.Broker().SetPendingHandler(func(a *permissions.Approval) {
 			if a != nil {
-				g.registerInteraction(e, id, t.id, worker.ID, InteractionApproval, a.Info.ToolName, a.Info.Reason, nil, a, nil)
+				g.registerInteraction(e, id, t.id, worker.ID, InteractionApproval, a.Info.ToolName, a.Info.Reason, a.Info.Arguments, nil, a, nil)
 			}
 		})
 	}
 	if worker.Clarifications != nil {
 		worker.Clarifications.SetPendingHandler(func(c *interaction.Request) {
 			if c != nil {
-				g.registerInteraction(e, id, t.id, worker.ID, InteractionClarification, "", "", c.Questions, nil, c)
+				g.registerInteraction(e, id, t.id, worker.ID, InteractionClarification, "", "", "", c.Questions, nil, c)
 			}
 		})
 	}

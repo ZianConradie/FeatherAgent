@@ -44,6 +44,7 @@ type Question struct {
 }
 type Interaction struct {
 	ID, SessionID, TurnID, AgentID, Kind, ToolName, Reason string
+	Arguments                                              string
 	Questions                                              []Question
 	CreatedAt                                              time.Time
 }
@@ -498,7 +499,7 @@ func cloneIntegrationMap(x map[string]config.Integration) map[string]config.Inte
 	return y
 }
 func convertInteraction(i gateway.Interaction) Interaction {
-	o := Interaction{ID: i.ID, SessionID: i.SessionID, TurnID: i.TurnID, AgentID: i.AgentID, Kind: string(i.Kind), ToolName: i.ToolName, Reason: i.Reason, CreatedAt: i.CreatedAt}
+	o := Interaction{ID: i.ID, SessionID: i.SessionID, TurnID: i.TurnID, AgentID: i.AgentID, Kind: string(i.Kind), ToolName: i.ToolName, Reason: i.Reason, Arguments: i.Arguments, CreatedAt: i.CreatedAt}
 	for _, q := range i.Questions {
 		o.Questions = append(o.Questions, Question{q.Question, append([]string(nil), q.Choices...)})
 	}

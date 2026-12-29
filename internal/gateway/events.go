@@ -98,6 +98,7 @@ type Interaction struct {
 	Kind      InteractionKind        `json:"kind"`
 	ToolName  string                 `json:"tool_name,omitempty"`
 	Reason    string                 `json:"reason,omitempty"`
+	Arguments string                 `json:"arguments,omitempty"`
 	Questions []interaction.Question `json:"questions,omitempty"`
 	CreatedAt time.Time              `json:"created_at"`
 }
