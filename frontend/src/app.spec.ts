@@ -241,6 +241,7 @@ describe('desktop conversation interactions',()=>{
   await waitFor(()=>expect(api.NewSession).toHaveBeenCalledWith('.'));
   await waitFor(()=>expect(api.Send).toHaveBeenCalledWith('Reply with GUI submission confirmed.'));
  });
+ it('guides fresh workspaces to Global settings instead of surfacing a project scope runtime error',async()=>{api.Sessions.mockResolvedValue([]);render(App);await waitFor(()=>expect(api.Sessions).toHaveBeenCalled());await fireEvent.click(screen.getByLabelText('Settings'));expect(await screen.findByText(/Select or create a session to edit project settings/i)).toBeTruthy();expect(api.ManagedConfig).not.toHaveBeenCalledWith('project');await fireEvent.change(screen.getByLabelText('Configuration scope'),{target:{value:'global'}});await waitFor(()=>expect(api.ManagedConfig).toHaveBeenCalledWith('global'))});
  it('submits permission and clarification responses',async()=>{
   api.Sessions.mockResolvedValue([session('alpha')]); render(App); await screen.findByText('alpha');
   api.PendingInteractions.mockResolvedValue([{ID:'perm',Kind:'approval',Reason:'Run command?'},{ID:'clar',Kind:'clarification',Questions:[{Question:'Choose',Options:['one','two']}]}]); emit('desktop:event',{SessionID:'alpha',Sequence:1,Event:{Type:'interaction.requested'}}); await tick(); await tick();
