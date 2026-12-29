@@ -482,6 +482,8 @@ func TestSnapshotRestoreDoesNotReplayPersistedUnpublishedDelta(t *testing.T) {
 		{ID: turnKey, Type: "user_message", Content: "current question"},
 		{Type: "assistant_delta", TurnID: turnKey, Content: "prior tool round"},
 		{Type: "tool_calls", TurnID: turnKey},
+		{Type: "assistant_delta", TurnID: turnKey, Content: "pre-compaction"},
+		{Type: "compaction", TurnID: turnKey},
 		{Type: "assistant_delta", TurnID: turnKey, Content: "visible "},
 		{Type: "assistant_delta", TurnID: turnKey, Content: "prefix"},
 		{Type: "assistant_delta", TurnID: turnKey, Content: " pending delta"},

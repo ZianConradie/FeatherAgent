@@ -1040,7 +1040,7 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 // read can race that publish, so the same delta may otherwise appear in both
 // the restored transcript and the stream that follows this snapshot.
 func trimHistoryToSnapshotStream(records []client.HistoryRecord, snapshot client.Snapshot) []client.HistoryRecord {
-	if snapshot.ExecutionState != gateway.ExecutionRunning || snapshot.ActiveTurnID == "" {
+	if (snapshot.ExecutionState != gateway.ExecutionRunning && snapshot.ExecutionState != gateway.ExecutionCancelling) || snapshot.ActiveTurnID == "" {
 		return records
 	}
 	streamPrefix := snapshot.ActiveStreamText
@@ -1058,7 +1058,7 @@ func trimHistoryToSnapshotStream(records []client.HistoryRecord, snapshot client
 	}
 	start := 0
 	for i, record := range records {
-		if record.TurnID == turnKey && (record.Type == "response_reset" || record.Type == "tool_calls") {
+		if record.TurnID == turnKey && (record.Type == "response_reset" || record.Type == "tool_calls" || record.Type == "compaction") {
 			start = i + 1
 		}
 	}
