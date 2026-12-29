@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -91,7 +92,7 @@ func TestNativeX11AgainstIsolatedXvfb(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = xproto.CreateWindowChecked(conn, screen.RootDepth, window, screen.Root, 20, 20, 80, 80, 0, xproto.WindowClassInputOutput, screen.RootVisual,
-		xproto.CwBackPixel|xproto.CwEventMask, []uint32{0x0000ff00, xproto.EventMaskButtonPress | xproto.EventMaskKeyPress}).Check(); err != nil {
+		xproto.CwBackPixel|xproto.CwEventMask, []uint32{0x0000ff00, xproto.EventMaskButtonPress | xproto.EventMaskKeyPress | xproto.EventMaskKeyRelease}).Check(); err != nil {
 		t.Fatal(err)
 	}
 	defer xproto.DestroyWindow(conn, window)
@@ -160,6 +161,43 @@ func TestNativeX11AgainstIsolatedXvfb(t *testing.T) {
 	stop()
 	if _, err = native.Act(canceled, Action{Type: "move", X: 2, Y: 2}); err != context.Canceled {
 		t.Fatalf("canceled native input error=%v, want context canceled", err)
+	}
+	stopNative := Native{lifecycle: newNativeLifecycle()}
+	stopDone := make(chan error, 1)
+	go func() {
+		_, err := stopNative.Act(context.Background(), Action{Type: "type", Text: strings.Repeat("a", 1_000_000)})
+		stopDone <- err
+	}()
+	if event := waitX11Event(t, conn, func(event xgb.Event) bool {
+		press, ok := event.(xproto.KeyPressEvent)
+		return ok && press.Event == window && press.Detail == 38
+	}); event == nil {
+		t.Fatal("long synthetic typing action did not reach the controlled window")
+	}
+	if err := stopNative.EmergencyStop(); err != nil {
+		t.Fatalf("emergency stop: %v", err)
+	}
+	select {
+	case err := <-stopDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("interrupted typing error=%v, want context canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("emergency stop did not interrupt the active typing action")
+	}
+	keymap, err := xproto.QueryKeymap(conn).Reply()
+	if err != nil {
+		t.Fatalf("query key state after emergency stop: %v", err)
+	}
+	if keymap.Keys[38/8]&(1<<(38%8)) != 0 {
+		t.Fatal("emergency stop left the synthetic 'a' key pressed")
+	}
+	capabilities, err := stopNative.Capabilities(context.Background())
+	if err != nil || capabilities.Supported || !capabilities.EmergencyStop {
+		t.Fatalf("post-stop capabilities=%+v error=%v", capabilities, err)
+	}
+	if _, err := stopNative.Act(context.Background(), Action{Type: "click", X: 33, Y: 44}); err == nil {
+		t.Fatal("emergency-stopped backend accepted another action")
 	}
 }
 
