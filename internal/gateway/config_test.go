@@ -92,6 +92,84 @@ func TestConfigRejectsUpdateDuringActiveTurn(t *testing.T) {
 		t.Fatalf("configuration remained blocked after turn cancellation: %v", err)
 	}
 }
+
+func TestConfigTransactionSerializesTurnAdmission(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	g.configMu.Lock()
+	started := make(chan struct{})
+	startedTurn := make(chan Handle, 1)
+	startErr := make(chan error, 1)
+	createdSession := make(chan *sessions.Runtime, 1)
+	createErr := make(chan error, 1)
+	go func() {
+		close(started)
+		h, err := g.Start(context.Background(), s.Session.ID, "after config transaction", nil)
+		if err != nil {
+			startErr <- err
+			return
+		}
+		startedTurn <- h
+	}()
+	go func() {
+		session, err := g.Create(context.Background(), dir)
+		if err != nil {
+			createErr <- err
+			return
+		}
+		createdSession <- session
+	}()
+	<-started
+	select {
+	case h := <-startedTurn:
+		g.configMu.Unlock()
+		_ = g.Cancel(s.Session.ID)
+		for range h.Events {
+		}
+		t.Fatal("turn was admitted while the configuration transaction lock was held")
+	case err := <-startErr:
+		g.configMu.Unlock()
+		t.Fatalf("turn admission failed before the configuration transaction ended: %v", err)
+	case session := <-createdSession:
+		g.configMu.Unlock()
+		t.Fatalf("session %s was created while the configuration transaction lock was held", session.Session.ID)
+	case err := <-createErr:
+		g.configMu.Unlock()
+		t.Fatalf("session creation failed before the configuration transaction ended: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	g.configMu.Unlock()
+	select {
+	case h := <-startedTurn:
+		for range h.Events {
+		}
+		select {
+		case <-h.Result:
+		case <-time.After(time.Second):
+			t.Fatal("turn did not finish after config transaction")
+		}
+	case err := <-startErr:
+		t.Fatalf("turn admission after config transaction: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("turn admission did not resume after config transaction")
+	}
+	select {
+	case session := <-createdSession:
+		if session == nil || session.Session.ID == s.Session.ID {
+			t.Fatalf("new session was not created after config transaction: %+v", session)
+		}
+	case err := <-createErr:
+		t.Fatalf("session creation after config transaction: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("session creation did not resume after config transaction")
+	}
+}
+
 func TestConfigSharedUpdateBroadcastAndPersists(t *testing.T) {
 	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
 	g, dir := testGateway(t)

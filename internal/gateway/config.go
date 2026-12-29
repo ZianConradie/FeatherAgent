@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/featheragent/featheragent/internal/agent"
@@ -138,6 +139,9 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 	}
 	g.configMu.Lock()
 	defer g.configMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	g.mu.Lock()
 	e := g.sessions[id]
 	closed := g.closed
@@ -208,22 +212,34 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 		}
 	}
 	g.mu.Unlock()
+	sort.Slice(targets, func(i, j int) bool {
+		return targets[i].session.Session.ID < targets[j].session.Session.ID
+	})
 	for _, target := range targets {
 		target.mu.Lock()
 		if target.active != nil {
 			blockingID := target.session.Session.ID
 			target.mu.Unlock()
+			for _, locked := range targets {
+				if locked == target {
+					break
+				}
+				locked.mu.Unlock()
+			}
 			return fmt.Errorf("%w in session %s", ErrConfigBusy, blockingID)
 		}
-		target.mu.Unlock()
 	}
+	defer func() {
+		for i := len(targets) - 1; i >= 0; i-- {
+			targets[i].mu.Unlock()
+		}
+	}()
 	if err := config.UpdateManaged(workDir, u.Scope, u.Patch); err != nil {
 		return err
 	}
 	keys := changedConfigKeys(u.Patch)
 	if u.Patch.Permissions != nil && u.Patch.Permissions.Mode != "" {
 		for _, target := range targets {
-			target.mu.Lock()
 			dir := target.session.Session.WorkingDir
 			if !target.closed && !target.closing && (u.Scope == ConfigGlobal || sameProject(dir, workDir)) {
 				target.permissionsRestartRequired = true
@@ -232,17 +248,14 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 					g.publishQueueLocked(target, "paused", "", "")
 				}
 			}
-			target.mu.Unlock()
 		}
 	}
 	for _, target := range targets {
-		target.mu.Lock()
 		dir := target.session.Session.WorkingDir
 		affected := u.Scope == ConfigGlobal || sameProject(dir, workDir)
 		if affected && !target.closed && !target.closing {
 			g.publishConfigLocked(target, u.Scope, keys)
 		}
-		target.mu.Unlock()
 	}
 	return nil
 }

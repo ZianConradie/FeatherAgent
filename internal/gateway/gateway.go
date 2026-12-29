@@ -130,6 +130,8 @@ func New(opts Options) (*Gateway, error) {
 	return &Gateway{sessions: map[string]*entry{}, store: store, usageStore: us, live: opts.Live, interactive: opts.Interactive, replayLimit: replay, subscriberBuffer: buffer}, nil
 }
 func (g *Gateway) Create(ctx context.Context, dir string) (*sessions.Runtime, error) {
+	g.configMu.Lock()
+	defer g.configMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -273,6 +275,8 @@ func (g *Gateway) Get(id string) (*sessions.Runtime, error) {
 
 // Start uses a gateway-owned context; ctx only controls request acceptance. Cancel is explicit.
 func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan string) (Handle, error) {
+	g.configMu.Lock()
+	defer g.configMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return Handle{}, err
 	}
