@@ -62,7 +62,7 @@ Status as of 29 December 2026. Work is in progress on `codex/quality-stabilizati
 | Installation/upgrade/uninstall | Checksum and explicit archive install; no upgrade/uninstall | Partial |
 | Security/privacy | Deny and synthetic fixtures; no boundary/security review | Partial, not certification |
 | Performance/endurance | One idle memory sample only | Not benchmarked |
-| Linux/macOS/Windows acceptance | Linux full Go suite and frontend 113-test suite, checks, and build passed. Native CI 52527785053 shared job passed, platform matrix remained in progress at last poll. | Native acceptance pending CI and interactive checks |
+| Linux/macOS/Windows acceptance | Linux full Go suite and frontend 114-test suite, checks, and build passed. Native CI 52527785053 shared job passed, platform matrix remained in progress at last poll. | Native acceptance pending CI and interactive checks |
 
 Authorized provider connectivity was verified against the user-provided endpoint using `anthropic/6-luna` at low reasoning. `/v1/models` returned HTTP 200 and a one-turn completion returned the expected response. The endpoint rejected an initial request with `temperature` as unsupported, then succeeded after that parameter was removed. Credentials were not emitted to this report.
 
