@@ -13,19 +13,19 @@ Status as of 29 December 2026. Work is in progress on `codex/quality-stabilizati
 
 | ID | Reproduction | Root cause | Changes / tests | Verification | Disposition |
 |---|---|---|---|---|---|
-| F-01 | Report observed fresh GUI configuration and session deadlock. Not reproduced locally. | Not established. | Existing first-run path needs review. | Linux unit baseline only. | Blocked, Windows GUI |
-| F-02 | Report observed Save disabled without visible guidance. Not reproduced locally. | Not established. | Validation UI requires targeted follow-up. | Frontend baseline. | Blocked, Windows GUI |
-| F-03 | Report reproduced opaque GUI/TUI approval. Code confirmed arguments were dropped from the public interaction. | Gateway interaction omitted `ApprovalInfo.Arguments`; TUI reconstructed incomplete approval. | Added argument propagation and GUI display, plus gateway regression test. | Targeted gateway/client/TUI tests pass. | Fixed in code, interactive review pending |
+| F-01 | Report observed fresh GUI configuration and session deadlock. Empty-workspace Project Settings was confirmed to call the backend without a selected session. | Project settings require a selected session, while Global settings do not. | Added explicit Project Settings guidance and a Global path, with a frontend regression test. The model-profile prerequisite for new sessions remains unresolved. | Focused test passes. Full frontend suite and type check pass. | Partially fixed, Windows first-run retest required |
+| F-02 | Report observed Save disabled without visible guidance. The current `validDraft()` still disables Save for incomplete profiles without dedicated field-level guidance. | Invalid profile fields remain implicit in the disabled button. | No verified implementation change yet. A validation message test attempt failed and was removed. | Existing frontend tests pass, but do not cover profile validation feedback. | Open, root cause confirmed |
+| F-03 | Report reproduced opaque GUI/TUI approval. Code confirmed arguments were dropped from the public interaction. | Gateway interaction omitted `ApprovalInfo.Arguments`; TUI reconstructed incomplete approval. | Added argument propagation and GUI display, plus gateway and frontend regression tests. | Targeted Go tests and frontend suite pass. | Fixed in code, native interactive review pending |
 | F-04 | Report saw TUI follow-ups vanish after denial in two sessions. Not reproduced locally. | Not established. | No change yet. | Existing TUI suite passes. | Blocked, interactive repro pending |
 | F-05 | Report saw config blocked until restart. Not reproduced locally. | Not established. Existing guards depend on active turns/subagents. | No change yet. | Existing tests only. | Blocked, lifecycle investigation pending |
 | F-06 | Report saw reconnect to stale gateway port. Not reproduced locally. | Not established. | No change yet. | Existing reconnect tests only. | Blocked, Windows desktop pending |
 | F-07 | Report saw max panes revert after Save. Not reproduced locally. | Not established. | No change yet. | Existing frontend tests only. | Blocked, persistence test pending |
 | F-08 | Report reproduced transcript search replacing full history with a shorter window. | Existing navigation intentionally loads a bounded window around a record. Whether the reported view should have been labeled or whether paging was missing requires UI repro. | No change yet. | Existing transcript search tests pass. | Partially explained, UX issue unresolved |
-| F-09 | Report saw a rejected concurrent submit rendered as accepted. Code confirmed the GUI inserted/cleared before gateway admission. | Optimistic insertion occurred before `Desktop.Send` admission succeeded. | GUI now keeps draft and inserts no bubble before successful Send. | Frontend suite pending new regression test. | Fixed in code, test/interactive review pending |
-| F-10 | Report saw compressed usage header at 736x480. Not reproduced locally. | Not established. | No change yet. | Existing responsive tests only. | Blocked, visual review pending |
+| F-09 | Report saw a rejected concurrent submit rendered as accepted. Code confirmed the GUI inserted/cleared before gateway admission. | Optimistic insertion occurred before `Desktop.Send` admission succeeded. | GUI retains rejected draft and avoids adding a transcript bubble. Added active-turn frontend test. | Frontend suite passes with 113 tests; type check passes. | Fixed in code, native interactive review pending |
+| F-10 | Report saw compressed usage header at 736x480. | Compact panel lacked narrow-width reflow. | Added narrow viewport reflow, constrained grid tracks, wrapped title text, and UI structure coverage. | Frontend suite passes; 736x480 visual acceptance remains pending. | Improved, visual acceptance pending |
 | F-11 | Report observed stale MCP validation, disabled retries and inaccessible discard. Not reproduced locally. | Not established. | No change yet. | Frontend suite baseline. | Blocked, targeted UI investigation pending |
 | F-12 | Report saw missing early stream chunks after switching sessions, restored after revisit. | Not established. | No change yet. | Existing stream snapshot tests pass. | Blocked, Windows GUI pending |
-| F-13 | Report saw interactive terminal disappear across session switch. | Component cleanup stops terminal processes when removed. Session-scoped persistence is not implemented. Whether to preserve or clearly disclose lifecycle needs product review. | No change yet. | Not independently verified. | Confirmed lifecycle behavior in code, UX disposition pending |
+| F-13 | Report saw interactive terminal disappear across session switch. | Component cleanup stops terminal processes when removed. Session-scoped persistence is not implemented. | Added a terminal pane header disclosure that it closes when switching sessions. | Frontend test confirms disclosure. Windows process lifecycle and running-command effects still need acceptance testing. | Lifecycle disclosed, persistence not implemented |
 | F-14 | One model run claimed five test categories but generated three. | Model/tool behavior is not isolated by the single trial. | No inference overhead added. Independent artifact verification remains recommended. | No repeat authorized provider run. | Model limitation candidate, low confidence |
 
 ## Additional observations
@@ -37,9 +37,9 @@ Status as of 29 December 2026. Work is in progress on `codex/quality-stabilizati
 | Stale gateway credentials after setup | Report recovered by gateway restart. Investigate environment refresh and service lifecycle. |
 | Failed session records | Report saw failed attempts in sidebar after restart. Needs session-store inspection and reproduction. |
 | Cancellation feedback | Report cancellation recovered but had no explicit notice. Review UI events and status transitions. |
-| Absolute workspace paths | Report saw a workspace absolute path rejected while relative path succeeded. Check canonicalization and platform semantics. |
+| Absolute workspace paths | Absolute paths inside workspace now pass canonical boundary resolution; outside paths and symlink escapes remain rejected. Added regression test. |
 | Tool discovery/search | Report's claim came from one model response and is not independent product evidence. Inspect command/tool registry. |
-| Permission classification | Report saw `load_tool` unassessed in Auto. Review tool risk mapping and fallback behavior. |
+| Permission classification | Auto allows unnamed `load_tool` listing; named MCP loads remain approval-gated and Plan denies MCP discovery/loading. Regression tests pass. |
 | Settings recovery | Report notes unclear validation/discard behavior. F-02/F-11 targeted coverage remains needed. |
 
 ## Coverage matrix and remaining work
@@ -62,6 +62,10 @@ Status as of 29 December 2026. Work is in progress on `codex/quality-stabilizati
 | Installation/upgrade/uninstall | Checksum and explicit archive install; no upgrade/uninstall | Partial |
 | Security/privacy | Deny and synthetic fixtures; no boundary/security review | Partial, not certification |
 | Performance/endurance | One idle memory sample only | Not benchmarked |
-| Linux/macOS/Windows acceptance | Linux tests only in this worktree | Windows/macOS blocked by environment; Linux interactive not yet run |
+| Linux/macOS/Windows acceptance | Linux full Go suite and frontend 113-test suite, checks, and build passed. Native CI 52527785053 shared job passed, platform matrix remained in progress at last poll. | Native acceptance pending CI and interactive checks |
 
-No user credentials were accessed or copied in this environment. No authorized live inference credentials are configured here. Do not treat the tester's copied Windows profile backup as a fixture or attempt to access it.
+Authorized provider connectivity was verified against the user-provided endpoint using `anthropic/6-luna` at low reasoning. `/v1/models` returned HTTP 200 and a one-turn completion returned the expected response. The endpoint rejected an initial request with `temperature` as unsupported, then succeeded after that parameter was removed. Credentials were not emitted to this report.
+
+Latest local qualification: full Go suite passed. Frontend suite passed with 113 tests, Svelte/TypeScript checks passed, and production build passed. Generated checked-in assets were restored after build. Race suite and native CI OS matrix were in progress at last observation. No Windows interactive acceptance is claimed.
+
+No unrelated personal data was accessed. Do not treat the tester's copied Windows profile backup as a fixture or attempt to access it.
