@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/featheragent/featheragent/internal/client"
+	"github.com/featheragent/featheragent/internal/deployment"
 	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/sessions"
 	"github.com/featheragent/featheragent/internal/transport"
@@ -51,11 +52,13 @@ func TestDesktopAutomaticWebSocketRecovery(t *testing.T) {
 	connections := make(chan net.Conn, 16)
 	rejected := make(chan struct{}, 16)
 	var unavailable atomic.Bool
+	var useReplacement atomic.Bool
+	var primaryAddress string
 
-	server := httptest.NewUnstartedServer(http.HandlerFunc(
+	gatewayHandler := http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/v1/events" {
-				if unavailable.Load() {
+				if unavailable.Load() && r.Host == primaryAddress {
 					select {
 					case rejected <- struct{}{}:
 					default:
@@ -67,7 +70,8 @@ func TestDesktopAutomaticWebSocketRecovery(t *testing.T) {
 			}
 			handler.ServeHTTP(w, r)
 		},
-	))
+	)
+	server := httptest.NewUnstartedServer(gatewayHandler)
 
 	server.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
 		return context.WithValue(ctx, connKey{}, c)
@@ -75,9 +79,20 @@ func TestDesktopAutomaticWebSocketRecovery(t *testing.T) {
 
 	server.Start()
 	defer server.Close()
+	primaryAddress = server.Listener.Addr().String()
+	replacement := httptest.NewUnstartedServer(gatewayHandler)
+	replacement.Config.ConnContext = server.Config.ConnContext
+	replacement.Start()
+	defer replacement.Close()
 
 	api := transport.NewNetworkClient(server.URL, token)
 	b := NewBackendWithAPI(api)
+	b.connectionInfo = func() (deployment.Info, error) {
+		if useReplacement.Load() {
+			return deployment.Info{URL: replacement.URL, Token: token}, nil
+		}
+		return deployment.Info{URL: server.URL, Token: token}, nil
+	}
 	defer b.Close()
 
 	current := func() *client.Subscription {
@@ -133,6 +148,7 @@ func TestDesktopAutomaticWebSocketRecovery(t *testing.T) {
 	}
 
 	unavailable.Store(false)
+	useReplacement.Store(true)
 	waitConnection()
 
 	deadline := time.Now().Add(5 * time.Second)

@@ -24,6 +24,7 @@ type Backend struct {
 	mu                   sync.Mutex
 	app                  *application.App
 	api                  client.API
+	connectionInfo       func() (deployment.Info, error)
 	active               string
 	openSeq              uint64
 	sub                  *client.Subscription
@@ -157,7 +158,7 @@ func NewBackend() (*Backend, error) {
 		}
 	}
 	store, _ := sessions.DefaultStore()
-	return &Backend{api: transport.NewNetworkClient(info.URL, info.Token), store: store}, nil
+	return &Backend{api: transport.NewNetworkClient(info.URL, info.Token), connectionInfo: m.Connection, store: store}, nil
 }
 func NewBackendWithAPI(api client.API) *Backend { return &Backend{api: api} }
 func (b *Backend) setApp(app *application.App)  { b.mu.Lock(); b.app = app; b.mu.Unlock() }
@@ -711,6 +712,15 @@ func (b *Backend) recover(ctx context.Context, id string, previous *client.Subsc
 
 		if !b.isCurrentSubscription(id, previous) {
 			return
+		}
+		if b.connectionInfo != nil {
+			info, err := b.connectionInfo()
+			if err != nil {
+				continue
+			}
+			if network, ok := b.api.(*transport.NetworkClient); ok {
+				network.SetEndpoint(info.URL, info.Token)
+			}
 		}
 
 		session, err := b.api.Resume(ctx, id)
