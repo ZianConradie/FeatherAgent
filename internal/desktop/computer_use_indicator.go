@@ -423,13 +423,15 @@ func (i *computerUseIndicator) writeWaylandState(call *computerUseCall) error {
 	}
 	i.fileMu.Lock()
 	defer i.fileMu.Unlock()
-	if call != nil {
-		i.mu.Lock()
-		closed := i.closed
-		i.mu.Unlock()
-		if closed {
-			return nil
-		}
+	// Callers may have captured a snapshot before waiting on fileMu. Resolve
+	// against the current indicator state while writes are serialized so a
+	// delayed active snapshot cannot resurrect an action after it was removed.
+	i.mu.Lock()
+	call = i.latestLocked()
+	closed := i.closed
+	i.mu.Unlock()
+	if closed {
+		call = nil
 	}
 	state := waylandIndicatorState{Updated: time.Now().UTC()}
 	if call != nil {
