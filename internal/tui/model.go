@@ -668,27 +668,32 @@ func (m *Model) startClientTurn(text string) tea.Cmd {
 			return nil
 		}
 	}
-	// Subscription exists before admission; snapshot sequence establishes the cursor.
-	m.clearCompletedPanes()
-	// Add user message to chat immediately so user sees their prompt
-	m.addChatMessage("user", text)
-	// Scroll chat to show the new message
-	if chatPane := m.panes.Panes[ChatPaneID]; chatPane != nil {
-		chatPane.Scroll = -1 // Follow bottom
-	}
+	// Admit the turn before rendering the prompt as accepted. Start returns as
+	// soon as the gateway has admitted the turn, before provider generation.
 	api, id := m.executionAPI, m.executionSession
+	turn, err := api.Start(context.Background(), id, text)
+	if err != nil {
+		m.status = err.Error()
+		_ = m.setInputValue(text)
+		return nil
+	}
+	return m.acceptClientTurn(text, turn)
+}
+
+func (m *Model) acceptClientTurn(text string, turn client.Turn) tea.Cmd {
+	id := m.executionSession
+	m.clearCompletedPanes()
+	m.addChatMessage("user", text)
+	if chatPane := m.panes.Panes[ChatPaneID]; chatPane != nil {
+		chatPane.Scroll = -1
+	}
 	m.clientTurnStarted = true
 	m.turnActive = true
 	m.status = "working"
 	m.agentState = "THINKING"
 	return func() tea.Msg {
-		turn, err := api.Start(context.Background(), id, text)
-		if err != nil {
-			return clientResultMsg{session: id, result: agent.Result{Err: err}}
+		for range turn.Events { // authoritative rendering comes only through subscription
 		}
-		for ev := range turn.Events {
-			_ = ev
-		} // authoritative rendering comes only through subscription
 		if turn.Result == nil {
 			return clientResultMsg{session: id}
 		}
@@ -1949,8 +1954,8 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
 		}
 	case "enter":
 		text := strings.TrimSpace(m.input.Value())
-		m.resetInput()
 		if text != "" {
+			m.resetInput()
 			return m.handleInput(text)
 		}
 		return nil

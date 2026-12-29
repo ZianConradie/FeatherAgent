@@ -88,6 +88,7 @@ type turn struct {
 	cancelling bool
 	done       chan struct{}
 	goal       bool
+	streamText strings.Builder
 }
 type subscriber struct {
 	presentation bool
@@ -984,6 +985,11 @@ func (g *Gateway) subscribe(id string, after uint64, presentation bool) (*Subscr
 	if presentation {
 		visibleHistory = presentationMessages(history)
 	}
+	// Keep the in-flight assistant output in snapshots so clients that switch
+	// away and reattach during streaming can restore the complete visible prefix.
+	if e.active != nil && e.active.streamText.Len() > 0 {
+		visibleHistory = append(append([]agent.Message(nil), visibleHistory...), agent.Message{Role: "assistant", Content: e.active.streamText.String()})
+	}
 	var goalSnapshot *GoalView
 	if e.goal != nil {
 		view := goalView(e.goal.state, time.Now().UTC())
@@ -1092,6 +1098,14 @@ func (e *entry) publish(turnID string, event agent.Event, capacity int) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.active != nil && e.active.id == turnID {
+		switch event.Type {
+		case agent.EventTextDelta:
+			e.active.streamText.WriteString(event.Text)
+		case agent.EventResponseReset:
+			e.active.streamText.Reset()
+		}
+	}
 	if event.Type == agent.EventContextSnapshot {
 		e.state = append(e.state[:0], event.Messages...)
 		// Publish usage with every round snapshot so clients do not show a stale
