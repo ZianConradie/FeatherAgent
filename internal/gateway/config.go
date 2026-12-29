@@ -151,7 +151,7 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 	e.mu.Lock()
 	if e.active != nil {
 		e.mu.Unlock()
-		return ErrConfigBusy
+		return fmt.Errorf("%w in session %s", ErrConfigBusy, id)
 	}
 	workDir := e.session.Session.WorkingDir
 	if u.Scope == ConfigSession {
@@ -211,8 +211,9 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 	for _, target := range targets {
 		target.mu.Lock()
 		if target.active != nil {
+			blockingID := target.session.Session.ID
 			target.mu.Unlock()
-			return ErrConfigBusy
+			return fmt.Errorf("%w in session %s", ErrConfigBusy, blockingID)
 		}
 		target.mu.Unlock()
 	}

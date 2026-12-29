@@ -76,6 +76,9 @@ func TestConfigRejectsUpdateDuringActiveTurn(t *testing.T) {
 	if !errors.Is(e, ErrConfigBusy) {
 		t.Fatalf("got %v", e)
 	}
+	if !strings.Contains(e.Error(), s.Session.ID) {
+		t.Fatalf("busy error did not identify the blocking session: %v", e)
+	}
 	_ = g.Cancel(s.Session.ID)
 	for range h.Events {
 	}
