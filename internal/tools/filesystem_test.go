@@ -313,8 +313,17 @@ func TestFileSystemResolveAllowsAbsolutePathsInsideWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve in-workspace absolute path: %v", err)
 	}
-	if resolved != path {
-		t.Fatalf("resolved path = %q, want %q", resolved, path)
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := filepath.Join(canonicalRoot, rel)
+	if resolved != expected {
+		t.Fatalf("resolved path = %q, want canonical path %q", resolved, expected)
 	}
 	outside := filepath.Join(t.TempDir(), "fixture.txt")
 	if _, err := fs.resolve(outside); err == nil {
