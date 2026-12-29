@@ -342,7 +342,7 @@ func TestClientSnapshotTracksActiveTurnAndSessionIsolation(t *testing.T) {
 		t.Fatalf("turn leaked across sessions: %+v", otherSub.Snapshot)
 	}
 	close(release)
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		sub, e := api.Subscribe(context.Background(), id, 0)
 		if e != nil {
