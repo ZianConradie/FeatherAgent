@@ -50,23 +50,23 @@ Status as of 29 December 2026. Work is in progress on `codex/quality-stabilizati
 
 | Area | Evidence available | Status |
 |---|---|---|
-| GUI, TUI, headless | GUI/TUI automated suites; mock TUI PTY smoke accepted a prompt and exited cleanly. Actual headless CLI completed live provider and resume turns. Live-provider TUI manual mode approved two scoped write calls after showing tool names and full arguments. Independently ran generated tests. The 736×480 browser preview only exercised UI layout because no desktop bridge was available. Native GUI acceptance remains unverified. | Partial |
+| GUI, TUI, headless | GUI/TUI automated suites; mock TUI PTY smoke accepted a prompt and exited cleanly. Actual headless CLI completed live provider and resume turns. Live-provider TUI manual mode approved scoped `write_file` calls and a terminal invocation after showing exact tool names and arguments. Independently ran the generated test file and the approved script. The 736×480 browser preview only exercised UI layout because no desktop bridge was available. Native GUI acceptance remains unverified. | Partial |
 | Gateway lifecycle and recovery | Existing Go lifecycle tests and `TestDesktopAutomaticWebSocketRecovery`; cross-platform CI passed on all four native targets. Live Windows GUI reconnect interaction remains unverified. | Partial |
 | Providers/models/config | Existing unit/frontend tests; actual CLI used the authorized endpoint, configured model and low reasoning for two successful turns. Repeated provider generation produced a five-case Python test file whose tests all passed. | Partial |
 | Sessions and persistence | Existing persistence tests; actual CLI resumed the live session ID and obtained a second response. F-01 failed-create preflight and F-12 stream reattach have focused regressions. | Partial |
-| File and terminal tools | Audit addendum confirms bounded bypass file/shell operations | Partial, Windows constrained folder only |
+| File and terminal tools | Live manual-mode TUI wrote `verify.sh` in the isolated synthetic workspace, then separately requested and received approval for `sh verify.sh` with the exact workdir and command visible. The terminal returned exit code 0 and Go test success. The script and tests were independently inspected and rerun. | Scoped live file and terminal flow verified, Windows constraints and broader tools remain untested |
 | Background processes/cancellation | Automated tests; audit has no-tool cancellation only | Partial |
 | RTK/token accounting | Existing tests; audit accounting was unreconciled | Partial |
 | Subagents/delegation | Existing tests, no live audit run | Untested interactively |
 | Skills and instruction files | Existing tests, no live audit run | Untested interactively |
 | MCP | Existing tests, invalid form only in audit | Partial |
 | Browser/Computer Use | No audit execution | Untested |
-| Permission modes | Audit exercised manual denial, auto read/deny, plan denial, bypass writes | Partial; Allow and boundaries untested |
+| Permission modes | Audit exercised manual denial, auto read/deny, plan denial, bypass writes. Live manual mode now exercised approval for both a file write and terminal command after inspecting full arguments. | Partial; workspace boundary/security review and remaining classifications untested |
 | Slash commands, queue/steering/context | `/usage` and simple cancellation only in audit | Partial |
 | Installation/upgrade/uninstall | Windows CI installs the browser-suffixed distribution. Native CI verifies upgrade from v0.6.0 through v0.8.0 and runs the distribution uninstaller while checking user data preservation. No manual clean-profile Windows interactive install was performed. | Partial |
 | Security/privacy | Deny and synthetic fixtures; no boundary/security review | Partial, not certification |
 | Performance/endurance | One idle memory sample only | Not benchmarked |
-| Linux/macOS/Windows acceptance | Cross-platform CI run 52539664396 passed Linux AMD64, Windows AMD64, macOS AMD64, and macOS ARM64, including native race and full Go suites, packaging and upgrade checks. Linux frontend suite has 118 passing tests, zero check errors/warnings, and a passing production build. Interactive desktop acceptance remains pending. | Automated platform checks passed, interactive acceptance pending |
+| Linux/macOS/Windows acceptance | Cross-platform CI run 52539664396 passed Linux AMD64, Windows AMD64, macOS AMD64, and macOS ARM64, including native race and full Go suites, packaging and upgrade checks. On current head `ae60aa6`, shared qualification plus Linux AMD64, Windows AMD64, and macOS AMD64 passed in runs 52550545437 and 52550553780. Both ARM64 jobs were canceled because hosted runner capacity prevented acquisition after repeated attempts. A targeted ARM64 rerun is queued as job 162603305688. Linux frontend suite has 118 passing tests, zero check errors/warnings, and a passing production build. Interactive desktop acceptance remains pending. | Automated checks passed on three current native targets; ARM64 retest pending runner availability; interactive acceptance pending |
 
 Authorized provider connectivity was verified against the user-provided endpoint using `anthropic/6-luna` at low reasoning. `/v1/models` returned HTTP 200 and a one-turn completion returned the expected response. The endpoint rejected an initial request with `temperature` as unsupported, then succeeded after that parameter was removed. Credentials were not emitted to this report.
 
