@@ -81,6 +81,17 @@ func Evaluate(request agent.PermissionRequest) (safe bool, reason string, known 
 		}
 	case "ask_user":
 		return true, "ask_user only requests clarification from the user", true
+	case "load_tool":
+		var input struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(request.Arguments, &input); err != nil {
+			return false, "load_tool arguments could not be parsed", true
+		}
+		if strings.TrimSpace(input.Name) == "" {
+			return true, "load_tool without an integration name only lists configured integrations", true
+		}
+		return false, "load_tool with an integration name may connect to a local or remote MCP server", true
 	case "memory":
 		var input struct {
 			Action string `json:"action"`

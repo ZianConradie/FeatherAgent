@@ -404,6 +404,8 @@ html, body, #app {
 @keyframes computer-use-pulse {
     50% { box-shadow: 0 0 0 4px rgba(69, 148, 255, .22); }
 }
+@media (max-width: 760px) { .usage-panel { left: 8px; right: 8px; top: 42px; width: auto; max-height: calc(100% - 52px); overflow: auto; padding: 10px; } .usage-panel header { gap: 8px; align-items: flex-start; } .usage-panel header div { min-width: 0; flex: 1; } .usage-panel header small { overflow-wrap: anywhere; } .usage-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .usage-grid>div { min-width: 0; padding: 7px; } .usage-grid strong { font-size: clamp(11px, 3vw, 15px); overflow-wrap: anywhere; } }
+
 @media (prefers-reduced-motion: reduce) {
     .computer-use-dot { animation: none; }
 }

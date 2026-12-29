@@ -137,10 +137,10 @@ func (f *FileSystem) resolve(path string) (string, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", errors.New("path is required")
 	}
-	if filepath.IsAbs(path) {
-		return "", errors.New("absolute paths are outside the working directory")
+	abs, err := filepath.Abs(path)
+	if !filepath.IsAbs(path) {
+		abs, err = filepath.Abs(filepath.Join(f.WorkDir, path))
 	}
-	abs, err := filepath.Abs(filepath.Join(f.WorkDir, path))
 	if err != nil {
 		return "", err
 	}

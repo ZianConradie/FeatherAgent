@@ -210,6 +210,26 @@ describe('desktop conversation interactions',()=>{
   emit('desktop:event',{SessionID:'alpha',Sequence:3,Event:{Type:'tool.completed',ToolName:'shell',Call:{id:'shell-1',name:'shell'},Output:'done'}}); await tick();
   expect(screen.getAllByText('done')[0]).toBeTruthy();
  });
+ it('keeps a rejected concurrent submission as an editable draft without adding a transcript bubble',async()=>{
+  const alpha=session('alpha');api.Sessions.mockResolvedValue([alpha]);api.OpenSession.mockResolvedValue(state(alpha,[], 'turn-active'));render(App);await screen.findByText('alpha');
+  const box=screen.getByPlaceholderText('Message FeatherAgent…');await fireEvent.input(box,{target:{value:'do not lose this draft'}});await fireEvent.keyDown(box,{key:'Enter'});
+  expect((box as HTMLTextAreaElement).value).toBe('do not lose this draft');
+  expect(screen.queryByText('do not lose this draft',{selector:'.pane-line'})).toBeNull();
+  expect(api.Send).not.toHaveBeenCalled();
+ });
+ it('renders the operation and arguments in pending approval UI',async()=>{
+  const alpha=session('alpha');api.Sessions.mockResolvedValue([alpha]);api.OpenSession.mockResolvedValue({...state(alpha),interactions:[{ID:'perm-details',Kind:'approval',ToolName:'write_file',Reason:'manual mode requires approval',Arguments:'{"path":"notes/fixture.txt","content":"synthetic"}'}]});render(App);await screen.findByText('alpha');
+  expect(screen.getByText('write_file')).toBeTruthy();expect(screen.getByText(/notes\/fixture\.txt/)).toBeTruthy();expect(screen.getByText(/synthetic/)).toBeTruthy();
+ });
+ it('keeps the usage session label readable in a narrow workspace',async()=>{
+  const alpha={...session('alpha'),Title:'A very long synthetic workspace session title for compact layouts'};api.Sessions.mockResolvedValue([alpha]);api.OpenSession.mockResolvedValue(state(alpha));api.Usage.mockResolvedValue([]);render(App);await screen.findByText(alpha.Title);await fireEvent.click(screen.getByText('Usage'));
+  const panel=await screen.findByRole('region',{name:'Usage statistics'});expect(panel.classList.contains('usage-panel')).toBe(true);expect(panel.querySelector('header small')?.textContent).toContain(alpha.Title);expect(panel.querySelector('header small')?.parentElement?.parentElement).toBe(panel.querySelector('header'));
+ });
+ it('discloses personal terminal lifecycle in its pane header',async()=>{api.Sessions.mockResolvedValue([session('alpha')]);render(App);await screen.findByText('alpha');await fireEvent.click(screen.getByRole('button',{name:'Open personal terminal'}));expect(await screen.findByText(/Terminal closes when you switch sessions/i)).toBeTruthy()});
+ it('explains invalid profile requirements and keeps settings save reachable',async()=>{
+  const alpha=session('alpha');api.Sessions.mockResolvedValue([alpha]);api.OpenSession.mockResolvedValue(state(alpha));api.ManagedConfig.mockResolvedValue({layer:{providers:{},models:{main:''},subagents:{},permissions:{mode:'manual'},rtk:{},context:{},budget:{},max_panes:0}});render(App);await screen.findByText('alpha');await fireEvent.click(screen.getByLabelText('Settings'));await fireEvent.click(screen.getByText('Models and subagents'));await fireEvent.click(screen.getByText('Add profile'));await waitFor(()=>expect(screen.getByText('Save settings').hasAttribute('disabled')).toBe(true));
+  expect(screen.getAllByText(/profile name/i).length).toBeGreaterThan(0);
+ });
  it('creates the first session when Send is pressed in a fresh workspace',async()=>{
   api.Sessions.mockResolvedValue([]);
   api.OpenSession.mockResolvedValue(state(session('new')));

@@ -298,3 +298,26 @@ func TestFileSystemResolveRejectsEscapes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFileSystemResolveAllowsAbsolutePathsInsideWorkspace(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "nested", "fixture.txt")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := NewFileSystem(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := fs.resolve(path)
+	if err != nil {
+		t.Fatalf("resolve in-workspace absolute path: %v", err)
+	}
+	if resolved != path {
+		t.Fatalf("resolved path = %q, want %q", resolved, path)
+	}
+	outside := filepath.Join(t.TempDir(), "fixture.txt")
+	if _, err := fs.resolve(outside); err == nil {
+		t.Fatal("absolute path outside workspace unexpectedly allowed")
+	}
+}
