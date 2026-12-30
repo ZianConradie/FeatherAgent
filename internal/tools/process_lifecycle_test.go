@@ -323,8 +323,11 @@ func TestForegroundTimeoutStopsChildProcess(t *testing.T) {
 	terminal := &TerminalTool{WorkDir: root, Manager: manager, Enabled: true}
 	marker := filepath.Join(root, "timeout-child-finished")
 	started := marker + ".started"
-	command := foregroundChildCommand(t, root, marker, started, 2200)
-	args, err := json.Marshal(map[string]any{"command": command, "timeout": 2})
+	// Leave enough startup headroom for loaded native Windows runners. The
+	// child still outlives the command timeout, so the marker assertion proves
+	// that timeout cleanup terminates the descendant before it can finish.
+	command := foregroundChildCommand(t, root, marker, started, 12000)
+	args, err := json.Marshal(map[string]any{"command": command, "timeout": 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +336,7 @@ func TestForegroundTimeoutStopsChildProcess(t *testing.T) {
 		_, err := terminal.Execute(context.Background(), args)
 		result <- err
 	}()
-	waitForTestFileOrProcess(t, started, 1800*time.Millisecond, result)
+	waitForTestFileOrProcess(t, started, 9*time.Second, result)
 	if err := <-result; err == nil {
 		t.Fatal("timed out foreground command succeeded")
 	}
