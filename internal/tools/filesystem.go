@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -79,7 +80,11 @@ func NewFileSystem(workDir string) (*FileSystem, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("working directory %q is not a directory", abs)
 	}
-	return &FileSystem{WorkDir: abs, MaxFileBytes: defaultMaxFileBytes, MaxOutputBytes: defaultMaxOutputBytes, MaxLines: defaultMaxLines, lockMu: &sync.Mutex{}, locks: map[string]*sync.Mutex{}, states: map[string]*readState{}}, nil
+	canonical, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return nil, fmt.Errorf("resolve working directory: %w", err)
+	}
+	return &FileSystem{WorkDir: canonical, MaxFileBytes: defaultMaxFileBytes, MaxOutputBytes: defaultMaxOutputBytes, MaxLines: defaultMaxLines, lockMu: &sync.Mutex{}, locks: map[string]*sync.Mutex{}, states: map[string]*readState{}}, nil
 }
 
 // Fork returns an independent read/dedup view that shares the same path locks
@@ -229,7 +234,12 @@ func (f *FileSystem) readLocked(path string) ([]byte, string, error) {
 	if protectedPath(path) {
 		return nil, "", fmt.Errorf("refusing to access protected file %q", path)
 	}
-	file, err := os.Open(path)
+	root, relative, err := f.openRootPath(path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer root.Close()
+	file, err := root.Open(relative)
 	if err != nil {
 		return nil, "", err
 	}
@@ -260,6 +270,110 @@ func (f *FileSystem) readLocked(path string) ([]byte, string, error) {
 	}
 	sum := sha256.Sum256(data)
 	return data, hex.EncodeToString(sum[:]), nil
+}
+
+// openRootPath opens the selected workspace as an os.Root and converts an
+// already validated path to a root-relative name. The Root operation is the
+// final boundary check, so a symlink swap after resolve cannot redirect file
+// access outside the workspace.
+func (f *FileSystem) openRootPath(path string) (*os.Root, string, error) {
+	relative, err := filepath.Rel(f.WorkDir, path)
+	if err != nil || relative == ".." || filepath.IsAbs(relative) || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return nil, "", errors.New("path escapes the working directory")
+	}
+	root, err := os.OpenRoot(f.WorkDir)
+	if err != nil {
+		return nil, "", fmt.Errorf("open working directory: %w", err)
+	}
+	return root, relative, nil
+}
+
+func (f *FileSystem) lstatPath(path string) (os.FileInfo, error) {
+	root, relative, err := f.openRootPath(path)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Lstat(relative)
+}
+
+// atomicWritePath keeps workspace writes inside os.Root even if a parent
+// directory is replaced by a symlink after the earlier validation and read.
+func (f *FileSystem) atomicWritePath(path string, data []byte, expected *string) error {
+	root, relative, err := f.openRootPath(path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir := filepath.Dir(relative)
+	if err := root.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	mode := os.FileMode(0600)
+	if info, statErr := root.Stat(relative); statErr == nil {
+		mode = info.Mode().Perm() & 0777
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		return statErr
+	}
+
+	var tempRelative string
+	var temp *os.File
+	for attempt := 0; attempt < 10; attempt++ {
+		random := make([]byte, 16)
+		if _, err := cryptorand.Read(random); err != nil {
+			return err
+		}
+		tempRelative = filepath.Join(dir, ".featheragent-"+hex.EncodeToString(random)+".tmp")
+		temp, err = root.OpenFile(tempRelative, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	if temp == nil {
+		return errors.New("unable to create a unique temporary file")
+	}
+	ok := false
+	defer func() {
+		_ = temp.Close()
+		if !ok {
+			_ = root.Remove(tempRelative)
+		}
+	}()
+	if err := temp.Chmod(mode); err != nil {
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if expected != nil {
+		current, readErr := root.ReadFile(relative)
+		if errors.Is(readErr, fs.ErrNotExist) {
+			if *expected != hashBytes(nil) {
+				return errors.New("file became stale before write")
+			}
+		} else if readErr != nil {
+			return readErr
+		} else if hashBytes(current) != *expected {
+			return errors.New("file changed before write; refusing stale write")
+		}
+	}
+	if err := root.Rename(tempRelative, relative); err != nil {
+		return err
+	}
+	if err := syncRootDir(root, dir); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }
 
 func (f *FileSystem) state(path, hash string, size int) *readState {
