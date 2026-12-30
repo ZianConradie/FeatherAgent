@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,21 @@ type scriptedProvider struct {
 	requests []agent.Request
 	release  chan struct{}
 	started  chan struct{}
+}
+
+type failOnceProvider struct{ calls atomic.Int32 }
+
+func (p *failOnceProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	out := make(chan agent.StreamEvent, 1)
+	errs := make(chan error, 1)
+	if p.calls.Add(1) == 1 {
+		errs <- errors.New("synthetic provider failure")
+	} else {
+		out <- agent.StreamEvent{TextDelta: "retry completed", Finish: true}
+	}
+	close(out)
+	close(errs)
+	return out, errs
 }
 
 func newScriptedProvider() *scriptedProvider {
@@ -259,6 +275,49 @@ func TestCancellationReleasesWorker(t *testing.T) {
 	}
 	if worker.Status() != StatusCancelled {
 		t.Fatalf("worker status = %s", worker.Status())
+	}
+}
+
+func TestProviderFailureReleasesAdmissionAndRetryCompletes(t *testing.T) {
+	provider := &failOnceProvider{}
+	manager := newTestManager(t, func(Profile, string) (WorkerDeps, error) {
+		return WorkerDeps{Runtime: agent.Runtime{Provider: provider, Registry: mustRegistry(t, &echoTool{})}}, nil
+	}, map[string]Profile{"worker": {Description: "worker"}}, 1)
+
+	failed, err := manager.Delegate("worker", "fail once", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-failed.DoneChan():
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed provider turn did not finish")
+	}
+	if failed.Status() != StatusFailed || failed.Result().Err == nil || !strings.Contains(failed.Result().Err.Error(), "synthetic provider failure") {
+		t.Fatalf("failed worker status=%s result=%+v", failed.Status(), failed.Result())
+	}
+	if manager.Active() != 0 {
+		t.Fatalf("failed worker retained admission: active=%d", manager.Active())
+	}
+
+	retried, err := manager.Delegate("worker", "retry once", "")
+	if err != nil {
+		t.Fatalf("retry after provider failure: %v", err)
+	}
+	select {
+	case <-retried.DoneChan():
+	case <-time.After(2 * time.Second):
+		t.Fatal("retry did not finish")
+	}
+	if retried.Status() != StatusCompleted || !strings.Contains(retried.Result().Text, "retry completed") {
+		t.Fatalf("retried worker status=%s result=%+v", retried.Status(), retried.Result())
+	}
+	if got := manager.DrainMessages(); len(got) != 2 || !strings.Contains(got[0].Content, "synthetic provider failure") || !strings.Contains(got[1].Content, "retry completed") {
+		t.Fatalf("parent failure/retry reports=%+v", got)
+	}
+	removed := manager.ClearFinished()
+	if len(removed) != 2 || len(manager.Workers()) != 0 {
+		t.Fatalf("finished retention cleanup removed=%v remaining=%d", removed, len(manager.Workers()))
 	}
 }
 
