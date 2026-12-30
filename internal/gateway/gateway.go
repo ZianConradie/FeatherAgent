@@ -616,10 +616,11 @@ func (g *Gateway) Cancel(id string) error {
 		e.queuePaused = true
 		g.publishQueueLocked(e, "paused", "", "")
 	}
-	e.mu.Unlock()
 	if compactCancel != nil {
 		compactCancel()
 	}
+	// Keep cancellation and the transition marker atomic with turn completion.
+	e.mu.Unlock()
 	if t != nil {
 		g.cancelTurnInteractions(e, t)
 	}

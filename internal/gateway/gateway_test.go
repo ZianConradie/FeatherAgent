@@ -2377,7 +2377,8 @@ func TestSnapshotExecutionStateSharesSequencedTurnLifecycle(t *testing.T) {
 	}
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
-	rt.Agent.Provider = &gatewayBlockingProvider{entered: entered, release: release}
+	provider := &gatewayBlockingProvider{entered: entered, release: release, ignoreCancel: true}
+	rt.Agent.Provider = provider
 	sub, err := g.Subscribe(rt.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -2408,6 +2409,9 @@ func TestSnapshotExecutionStateSharesSequencedTurnLifecycle(t *testing.T) {
 	if started.TurnID != active.Snapshot.ActiveTurnID {
 		t.Fatalf("snapshot turn %q differs from event %q", active.Snapshot.ActiveTurnID, started.TurnID)
 	}
+	if !provider.waiting.Load() {
+		t.Fatal("provider stopped blocking before cancellation")
+	}
 	if err := g.Cancel(rt.Session.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -2421,7 +2425,11 @@ func TestSnapshotExecutionStateSharesSequencedTurnLifecycle(t *testing.T) {
 	active.Close()
 	cancelling.Close()
 	close(release)
-	_ = <-handle.Result
+	select {
+	case <-handle.Result:
+	case <-time.After(time.Second):
+		t.Fatal("cancelled turn did not return a result")
+	}
 	deadline := time.After(time.Second)
 	for {
 		idle, err := g.Subscribe(rt.Session.ID, 0)
@@ -2442,8 +2450,10 @@ func TestSnapshotExecutionStateSharesSequencedTurnLifecycle(t *testing.T) {
 }
 
 type gatewayBlockingProvider struct {
-	entered chan struct{}
-	release <-chan struct{}
+	entered      chan struct{}
+	release      <-chan struct{}
+	waiting      atomic.Bool
+	ignoreCancel bool
 }
 
 func (p *gatewayBlockingProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
@@ -2453,11 +2463,20 @@ func (p *gatewayBlockingProvider) Stream(ctx context.Context, _ agent.Request) (
 	case p.entered <- struct{}{}:
 	default:
 	}
-	select {
-	case <-p.release:
+	p.waiting.Store(true)
+	if p.ignoreCancel {
+		<-p.release
+		p.waiting.Store(false)
 		out <- agent.StreamEvent{TextDelta: "ok", Finish: true}
-	case <-ctx.Done():
-		errs <- ctx.Err()
+	} else {
+		select {
+		case <-p.release:
+			p.waiting.Store(false)
+			out <- agent.StreamEvent{TextDelta: "ok", Finish: true}
+		case <-ctx.Done():
+			p.waiting.Store(false)
+			errs <- ctx.Err()
+		}
 	}
 	close(out)
 	close(errs)
