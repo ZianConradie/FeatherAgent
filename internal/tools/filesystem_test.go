@@ -330,3 +330,24 @@ func TestFileSystemResolveAllowsAbsolutePathsInsideWorkspace(t *testing.T) {
 		t.Fatal("absolute path outside workspace unexpectedly allowed")
 	}
 }
+
+func TestProtectedPathMatchesCaseInsensitiveWindowsNames(t *testing.T) {
+	for _, path := range []string{
+		"project/.SSH/id_ed25519",
+		"project/.SSH/config",
+		"project/.AWS/config",
+		"project/.GIT/config",
+		"project/.CONFIG/FEATHERAGENT/config.json",
+		"project/.ENV.local",
+		"project/Credentials.JSON",
+	} {
+		if !protectedPath(path) {
+			t.Errorf("protectedPath(%q) = false, want true", path)
+		}
+	}
+	for _, path := range []string{"project/.env.example", "project/.env.sample", "project/src/main.go"} {
+		if protectedPath(path) {
+			t.Errorf("protectedPath(%q) = true, want false", path)
+		}
+	}
+}

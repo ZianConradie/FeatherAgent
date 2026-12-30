@@ -190,8 +190,11 @@ func withinPath(root, path string) bool {
 }
 
 func protectedPath(path string) bool {
-	p := filepath.ToSlash(filepath.Clean(path))
-	base := strings.ToLower(filepath.Base(p))
+	// Windows filesystem lookups are case-insensitive. Apply the same
+	// normalization on every platform so reserved directory names cannot be
+	// bypassed by case changes when a workspace is shared across OSes.
+	p := strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
+	base := filepath.Base(p)
 	for _, root := range []string{"/proc", "/sys", "/dev", "/.git"} {
 		if p == root || strings.HasPrefix(p, root+"/") {
 			return true
