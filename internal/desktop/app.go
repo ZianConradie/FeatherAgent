@@ -22,9 +22,13 @@ func Run() error {
 	handler := application.BundledAssetFileServer(web)
 	app := application.New(application.Options{Name: "FeatherAgent", Description: "FeatherAgent coding assistant", Icon: appIcon, Services: []application.Service{application.NewService(backend)}, Assets: application.AssetOptions{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) })}, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true}})
 	backend.setApp(app)
-	app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "FeatherAgent", Name: "main", Width: 1440, Height: 920, MinWidth: 960, MinHeight: 640, URL: "/", BackgroundColour: application.NewRGB(10, 15, 24)})
+	app.Window.NewWithOptions(mainWindowOptions())
 	if e = app.Run(); e != nil {
 		return fmt.Errorf("run FeatherAgent desktop window: %w", e)
 	}
 	return nil
+}
+
+func mainWindowOptions() application.WebviewWindowOptions {
+	return application.WebviewWindowOptions{Title: "FeatherAgent", Name: "main", Width: 1440, Height: 920, MinWidth: 700, MinHeight: 480, URL: "/", BackgroundColour: application.NewRGB(10, 15, 24)}
 }

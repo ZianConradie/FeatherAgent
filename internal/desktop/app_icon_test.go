@@ -15,3 +15,10 @@ func TestEmbeddedApplicationIconIsValidPNG(t *testing.T) {
 		t.Fatalf("embedded app icon dimensions=%dx%d, want at least 32x32", config.Width, config.Height)
 	}
 }
+
+func TestMainWindowSupportsAuditedCompactViewport(t *testing.T) {
+	options := mainWindowOptions()
+	if options.MinWidth > 736 || options.MinHeight > 480 {
+		t.Fatalf("native minimum %dx%d prevents the audited 736x480 layout", options.MinWidth, options.MinHeight)
+	}
+}

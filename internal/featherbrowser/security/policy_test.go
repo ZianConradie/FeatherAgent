@@ -78,6 +78,30 @@ func TestDialContextBlocksPrivateAndHonorsOfflineBeforeDial(t *testing.T) {
 	}
 }
 
+type fixedResolver struct {
+	addresses []netip.Addr
+	lookups   int
+}
+
+func (r *fixedResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	r.lookups++
+	return append([]netip.Addr(nil), r.addresses...), nil
+}
+
+func TestDialContextRejectsMixedPublicAndPrivateDNSAnswers(t *testing.T) {
+	resolver := &fixedResolver{addresses: []netip.Addr{
+		netip.MustParseAddr("93.184.216.34"),
+		netip.MustParseAddr("127.0.0.1"),
+	}}
+	policy := Policy{Resolver: resolver}
+	if _, err := policy.DialContext(context.Background(), "tcp", "rebind.example:443"); !errors.Is(err, ErrBlockedPrivateNetwork) {
+		t.Fatalf("mixed DNS answer error = %v, want private-network block", err)
+	}
+	if resolver.lookups != 1 {
+		t.Fatalf("DNS lookups = %d, want one validated resolution", resolver.lookups)
+	}
+}
+
 func TestTLSConfigUsesVerifiedTLSAndBoundedAdditionalCA(t *testing.T) {
 	defaultConfig, err := (Policy{}).TLSConfig()
 	if err != nil || defaultConfig.MinVersion != tls.VersionTLS12 || defaultConfig.InsecureSkipVerify {
