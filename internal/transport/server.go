@@ -29,6 +29,7 @@ const MaxRequestBytes = 1 << 20
 const MaxResponseBytes = 16 << 20
 const MaxWebSocketMessageBytes = 16 << 20
 const maxWebSocketControlBytes = 1024
+const completedOperationRetention = 5 * time.Minute
 
 type operation struct {
 	mu        sync.Mutex
@@ -375,7 +376,21 @@ func (s *Server) ownOperation(id string, turn *client.Turn, comp *client.Compact
 		o.completed = true
 		close(o.done)
 		o.mu.Unlock()
+		expireOperationAfter(id, o, completedOperationRetention)
 	}()
+}
+
+// expireOperationAfter keeps a completed operation available briefly for a
+// disconnected client to reconnect, then releases retained events and results.
+// CompareAndDelete prevents an old timer from removing a newer operation that
+// happens to reuse the same watch ID.
+func expireOperationAfter(id string, o *operation, retention time.Duration) <-chan struct{} {
+	expired := make(chan struct{})
+	time.AfterFunc(retention, func() {
+		operations.CompareAndDelete(id, o)
+		close(expired)
+	})
+	return expired
 }
 
 // writeWS marshals first so a too-large event is a recoverable condition, not a
