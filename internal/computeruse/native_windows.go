@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"syscall"
 	"unsafe"
 
 	"github.com/lxn/win"
@@ -166,18 +165,7 @@ func (n Native) Act(ctx context.Context, a Action) (Result, error) {
 			func(v uint32) error { return key(uint16(v), 0) },
 			func(v uint32) error { return keyRaw(uint16(v), 0, winKeyUp) })
 	case "type":
-		utf := syscall.StringToUTF16(a.Text)
-		for _, unit := range utf[:len(utf)-1] {
-			if err = ctx.Err(); err != nil {
-				break
-			}
-			if err = keyRaw(0, unit, winUnicode); err != nil {
-				break
-			}
-			if err = keyRaw(0, unit, winUnicode|winKeyUp); err != nil {
-				break
-			}
-		}
+		err = sendUnicodeText(a.Text, ctx.Err, keyRaw)
 	default:
 		return Result{}, fmt.Errorf("unsupported action %q", a.Type)
 	}
