@@ -127,3 +127,25 @@ Observed:
 Sanitized evidence (no secrets):
 Restart/upgrade changed result?:
 ```
+# Final Windows stabilization checks
+
+Use a disposable Notepad document and explicit Manual permission for each
+Computer Use action. Record actual results and keep unrelated windows off screen.
+
+1. Type `FeatherAgent Windows Test 123`. Compare the document text exactly.
+2. Select all and replace it with `FeatherAgent Computer Use works!`. Compare
+   the document text exactly, including the final exclamation mark.
+3. Type two lines with mixed case, punctuation and accented characters. Check
+   the line break and use Ctrl+A to verify selection.
+4. During typing, check for a translucent blue tint, blue cursor and visible
+   Stop control. Confirm ordinary clicks outside Stop still reach the target.
+5. Take a screenshot of a disposable colored window. Check that the model
+   describes its contents and that the overlay is absent from the screenshot.
+6. Click Stop during a long typing action. Confirm input stops, the overlay
+   disappears, typing works normally, and another Computer Use action is rejected.
+7. Restart the gateway and relaunch the desktop. Send a short prompt and confirm
+   the session reconnects. Check Task Manager for leftover helper windows.
+
+The remaining acceptance scenarios below cover installation, settings,
+permissions, sessions and accessibility.
+

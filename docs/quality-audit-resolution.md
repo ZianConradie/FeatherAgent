@@ -1,5 +1,36 @@
 # FeatherAgent quality audit resolution
 
+## Windows stabilization follow-up
+
+The Windows production input path was exercised against a disposable foreground
+WinForms text control, with contents read independently from the control.
+Both reported strings, mixed ASCII and punctuation, Unicode including a
+surrogate pair, selection, replacement, mouse click and cancellation passed.
+An additional CRLF case initially produced two line breaks. The input path now
+normalizes line endings and sends one Return per logical newline. Two repeated
+interactive runs passed after the correction. Run the opt-in test with
+`FEATHER_INTERACTIVE_TEST=1` and `go test ./internal/computeruse -run TestWindowsInteractiveProductionInput -count=2`.
+
+The Windows WebView overlay combined transparent hosting and layered
+click-through styles. The tint and cursor now use native layered windows,
+with explicit alpha, non-activating click-through styles and capture exclusion
+where supported. The separate Stop window uses non-activating composition
+hosting. Three native create/show/hide/close cycles passed the opt-in
+`TestWindowsNativeIndicatorLifecycle` test. Visual appearance, DPI scaling,
+Stop interaction and screenshot exclusion still need final desktop acceptance.
+
+Desktop, gateway service and detached gateway entry points now load the same
+protected credential file as the CLI. Entry-point regression tests passed.
+A fresh CLI process completed a live request without temporary provider-key
+environment variables. Three live synthetic color-fixture requests returned
+the correct ordering through the multimodal provider client. These requests
+did not capture the user's desktop and do not establish perfect model perception.
+
+Windows Go vet, build, full tests and race tests passed. Frontend checking,
+133 tests, production build and the high-severity npm audit passed. The native
+package checksum and installer verification passed. See the PR description
+for the current hosted CI and installed-build status.
+
 Status as of 31 December 2026. Work is in progress on `codex/quality-stabilization` based on `origin/main` at `6868007`. The audit report describes Windows 11 v0.9.0 behavior. This Linux checkout cannot independently reproduce Windows desktop behavior. “Not reproduced” below means no local reproduction evidence yet, not that the report is disproven.
 
 ## Baseline
