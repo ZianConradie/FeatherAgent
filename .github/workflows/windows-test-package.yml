@@ -1,0 +1,86 @@
+name: Windows AMD64 manual test package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-test-package-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows-test-package:
+    name: Build and upload Windows AMD64 test package
+    runs-on: windows-2025
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build native Windows package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'FeatherAgent Windows Test Package Build'
+          & ./packaging/windows/build.ps1 -OutputDir $out
+          if ($LASTEXITCODE -ne 0) { throw 'Windows package build failed' }
+
+          $artifactDir = Join-Path $env:RUNNER_TEMP 'FeatherAgent-Windows-AMD64-test-package'
+          New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
+          $zip = Join-Path $out 'FeatherAgent-windows-amd64.zip'
+          $shaFile = Join-Path $out 'FeatherAgent-windows-amd64.zip.sha256'
+          Copy-Item $zip $artifactDir
+          Copy-Item $shaFile $artifactDir
+          Copy-Item ./docs/windows-manual-acceptance-pr21.md (Join-Path $artifactDir 'MANUAL_ACCEPTANCE_CHECKLIST.md')
+
+          $expected = (Get-Content $shaFile -Raw).Trim().Split(' ')[0]
+          $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($expected -ne $actual) { throw "Artifact checksum mismatch: expected $expected, got $actual" }
+
+          $goVersion = (& go version).Trim()
+          $rustVersion = (& rustc --version).Trim()
+          $cargoVersion = (& cargo --version).Trim()
+          $runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          $info = @(
+            'FeatherAgent PR #21 Windows AMD64 manual-acceptance test package'
+            '==============================================================='
+            "Source commit: $env:GITHUB_SHA"
+            "Source ref: $env:GITHUB_REF"
+            "Workflow run: $runUrl"
+            'Package: FeatherAgent-windows-amd64.zip'
+            "SHA-256: $actual"
+            'Launcher: featheragent.exe (Windows AMD64 PE)'
+            'RTK companion: feather-rtk.exe (built natively from integrations/rtk)'
+            'Payload builder: packaging/windows/build.ps1'
+            'Checklist: MANUAL_ACCEPTANCE_CHECKLIST.md'
+            "Go: $goVersion"
+            "Rust: $rustVersion"
+            "Cargo: $cargoVersion"
+            'Package is unsigned. No release or tag was published.'
+          )
+          $info | Set-Content -Encoding utf8 (Join-Path $artifactDir 'build-info.txt')
+
+      - name: Verify packaged installer and layout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $artifactDir = Join-Path $env:RUNNER_TEMP 'FeatherAgent-Windows-AMD64-test-package'
+          $archive = Join-Path $artifactDir 'FeatherAgent-windows-amd64.zip'
+          $verifyDir = Join-Path $env:RUNNER_TEMP 'FeatherAgent Windows Test Package Verify'
+          & ./packaging/windows/verify-package.ps1 -Archive $archive -OutputDir $verifyDir
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged installer verification failed' }
+
+      - name: Upload Windows AMD64 test package
+        uses: actions/upload-artifact@v4
+        with:
+          name: featheragent-windows-amd64-pr21-test-package
+          path: ${{ runner.temp }}/FeatherAgent-Windows-AMD64-test-package/*
+          if-no-files-found: error
+          retention-days: 30
