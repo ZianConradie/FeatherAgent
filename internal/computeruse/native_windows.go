@@ -165,7 +165,7 @@ func (n Native) Act(ctx context.Context, a Action) (Result, error) {
 			func(v uint32) error { return key(uint16(v), 0) },
 			func(v uint32) error { return keyRaw(uint16(v), 0, winKeyUp) })
 	case "type":
-		err = sendUnicodeText(a.Text, ctx.Err, keyRaw)
+		err = sendUnicodeText(a.Text, ctx.Err, sendUnicodePair, func() error { return waitUnicodeKeyInterval(ctx) })
 	default:
 		return Result{}, fmt.Errorf("unsupported action %q", a.Type)
 	}
@@ -173,6 +173,17 @@ func (n Native) Act(ctx context.Context, a Action) (Result, error) {
 		return Result{}, err
 	}
 	return Result{OK: true, Action: a.Type, Message: "desktop action completed"}, nil
+}
+func sendUnicodePair(unit uint16) error {
+	pair := unicodeKeyPair(unit)
+	if n := win.SendInput(2, unsafe.Pointer(&pair[0]), int32(unsafe.Sizeof(pair[0]))); n != 2 {
+		if n == 1 {
+			// Best effort release: do not leave an injected key down.
+			_ = win.SendInput(1, unsafe.Pointer(&pair[1]), int32(unsafe.Sizeof(pair[1])))
+		}
+		return errors.New("Windows SendInput rejected the keyboard event")
+	}
+	return nil
 }
 func winButton(s string) (uint32, uint32, error) {
 	switch s {
