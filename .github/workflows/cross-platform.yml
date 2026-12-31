@@ -165,15 +165,6 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'Feather Agent Distribution'
           $install = Join-Path $env:RUNNER_TEMP 'Isolated Feather Agent Install'
           $filesystemRoot = [IO.Path]::GetPathRoot($env:RUNNER_TEMP)
-          foreach ($scriptName in @('install.ps1','uninstall.ps1')) {
-            $scriptPath = Join-Path $artifactPackage $scriptName
-            $rejected = $false
-            try {
-              if ($scriptName -eq 'install.ps1') { & $scriptPath -Archive $artifactZip -InstallDir $filesystemRoot -NoPath }
-              else { & $scriptPath -InstallDir $filesystemRoot }
-            } catch { $rejected = $_.Exception.Message -match 'dedicated directory below a filesystem root' }
-            if (-not $rejected) { throw "$scriptName accepted or failed unexpectedly for filesystem root '$filesystemRoot'" }
-          }
           $userPath = [Environment]::GetEnvironmentVariable('Path','User')
           & ./packaging/windows/build.ps1 -OutputDir $out
           if ($LASTEXITCODE -ne 0) { throw 'Windows package build failed' }
@@ -193,6 +184,28 @@ jobs:
           foreach ($file in @('featheragent.png','featheragent.ico','install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1')) { if (-not (Test-Path (Join-Path $artifactPackage $file))) { throw "Final archive missing $file" } }
           $windowsPowerShell = Get-Command powershell.exe -ErrorAction Stop
           $powerShellCore = Get-Command pwsh.exe -ErrorAction Stop
+          $rootGuardCommand = @'
+          $ErrorActionPreference = 'Stop'
+          if ($env:FEATHERAGENT_ROOT_GUARD_KIND -eq 'uninstall') {
+            function global:Remove-Item { throw 'Root guard qualification intercepted filesystem deletion.' }
+          }
+          try {
+            $scriptPath = $env:FEATHERAGENT_ROOT_GUARD_SCRIPT
+            if ($env:FEATHERAGENT_ROOT_GUARD_KIND -eq 'install') {
+              & $scriptPath -Archive $env:FEATHERAGENT_ROOT_GUARD_ARCHIVE -InstallDir $env:FEATHERAGENT_ROOT_GUARD_PATH -NoPath
+            } else {
+              & $scriptPath -InstallDir $env:FEATHERAGENT_ROOT_GUARD_PATH
+            }
+          } catch {
+            if ($_.Exception.Message -match 'dedicated directory below a filesystem root') { exit 0 }
+            [Console]::Error.WriteLine($_.Exception.Message)
+            exit 1
+          }
+          [Console]::Error.WriteLine('The installer accepted a filesystem-root target.')
+          exit 2
+          '@
+          $pathBeforeRootGuard = [Environment]::GetEnvironmentVariable('Path','User')
+          try {
           foreach ($engine in @(@{Name='Windows PowerShell 5.1'; Path=$windowsPowerShell.Source}, @{Name='PowerShell Core'; Path=$powerShellCore.Source})) {
             Write-Host "Checking packaged scripts with $($engine.Name)"
             foreach ($script in @('install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1')) {
@@ -201,6 +214,22 @@ jobs:
               & $engine.Path -NoProfile -NonInteractive -Command $parseCommand
               if ($LASTEXITCODE -ne 0) { throw "$($engine.Name) parse failure in $script" }
             }
+            foreach ($scriptName in @('install.ps1','uninstall.ps1')) {
+              $env:FEATHERAGENT_ROOT_GUARD_SCRIPT = Join-Path $artifactPackage $scriptName
+              $env:FEATHERAGENT_ROOT_GUARD_KIND = if ($scriptName -eq 'install.ps1') { 'install' } else { 'uninstall' }
+              # If root rejection regresses, a missing archive makes the
+              # installer stop before it creates a stage or touches the root.
+              $env:FEATHERAGENT_ROOT_GUARD_ARCHIVE = Join-Path $artifactDir 'root-guard-nonexistent-fixture.zip'
+              foreach ($targetPath in @($filesystemRoot, '\\featheragent-ci.invalid\share\')) {
+                $env:FEATHERAGENT_ROOT_GUARD_PATH = $targetPath
+                $guardOutput = & $engine.Path -NoProfile -NonInteractive -Command $rootGuardCommand 2>&1
+                if ($LASTEXITCODE -ne 0) { throw "$($engine.Name) $scriptName did not reject root target '$targetPath': $guardOutput" }
+              }
+            }
+          }
+          } finally {
+          [Environment]::SetEnvironmentVariable('Path',$pathBeforeRootGuard,'User')
+          Remove-Item Env:FEATHERAGENT_ROOT_GUARD_SCRIPT,Env:FEATHERAGENT_ROOT_GUARD_KIND,Env:FEATHERAGENT_ROOT_GUARD_ARCHIVE,Env:FEATHERAGENT_ROOT_GUARD_PATH -ErrorAction SilentlyContinue
           }
           # Run install/uninstall scripts from only the extracted final artifact.
           # Isolate user PATH so the test proves the installer creates the entry.
