@@ -82,13 +82,23 @@ func TestDesktopManagedSettingsAndDirectoryValidation(t *testing.T) {
 	if view.Scope != "project" {
 		t.Fatalf("scope=%q", view.Scope)
 	}
-	max := 12
+	max := 2
 	if err = b.UpdateManagedConfig("project", config.ManagedPatch{MaxPanes: &max}); err != nil {
 		t.Fatal(err)
 	}
 	view, err = b.ManagedConfig("project")
 	if err != nil || view.Layer.MaxPanes != max {
 		t.Fatalf("managed config %+v %v", view, err)
+	}
+	// Independently deserialize the project layer from disk to verify the
+	// desktop update persisted beyond the in-memory gateway view.
+	persisted, err := config.ReadManaged(root, config.ScopeProject)
+	if err != nil || persisted.MaxPanes != max {
+		t.Fatalf("persisted project config %+v %v", persisted, err)
+	}
+	view, err = b.ManagedConfig("project")
+	if err != nil || view.Layer.MaxPanes != max {
+		t.Fatalf("second managed config read %+v %v", view, err)
 	}
 	if err = b.ValidateDirectory(root); err != nil {
 		t.Fatal(err)
