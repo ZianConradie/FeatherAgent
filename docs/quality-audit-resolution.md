@@ -142,3 +142,5 @@ Final local qualification on the integrated worktree passed `GIT_PAGER=cat bash 
 4. F-14 remains unexplained. Model output and tool-result discrepancies need repeated controlled trials before assigning a root cause.
 5. Broader adversarial security/privacy review, long-running endurance, and sustained resource measurements remain incomplete as recorded above.
 6. GitHub issues #17 and #19 remain open pending native acceptance. Issue #20 still needs a live Windows/provider screenshot-perception test. No issues should be closed based only on source or CI checks.
+
+Hosted qualification for commit `9ad5744` passed in PR run [52964356120](https://github.com/ZianConradie/FeatherAgent/actions/runs/52964356120) on 2026-12-31. Shared qualification passed, and native Linux AMD64, Windows AMD64, macOS AMD64, and macOS ARM64 jobs all passed. This run includes the drive-root and UNC-root installer/uninstaller rejection tests under Windows PowerShell 5.1 and PowerShell Core. The tag-only artifact job was skipped on this pull request. This confirms package, upgrade, race and complete Go suites, but does not replace interactive Windows desktop acceptance.
