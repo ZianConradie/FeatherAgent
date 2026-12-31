@@ -1,8 +1,8 @@
 # FeatherAgent PR #21 Windows AMD64 manual acceptance checklist
 
-**Qualified source:** PR #21 branch `codex/quality-stabilization`; the exact commit and workflow run are recorded in `build-info.txt` in the downloaded artifact.  
-**Prior hosted CI:** run [52983349810](https://github.com/ZianConradie/FeatherAgent/actions/runs/52983349810) passed shared qualification plus Linux AMD64, Windows AMD64, macOS AMD64, and macOS ARM64.  
-**Test package:** `FeatherAgent-windows-amd64.zip` and `FeatherAgent-windows-amd64.zip.sha256`, built natively on Windows by `.github/workflows/windows-test-package.yml`.  
+**Qualified source:** PR #21 branch `codex/quality-stabilization`; the exact commit and workflow run are recorded in `build-info.txt` in the downloaded artifact.
+**Prior hosted CI:** run [52983349810](https://github.com/ZianConradie/FeatherAgent/actions/runs/52983349810) passed shared qualification plus Linux AMD64, Windows AMD64, macOS AMD64, and macOS ARM64.
+**Test package:** `FeatherAgent-windows-amd64.zip` and `FeatherAgent-windows-amd64.zip.sha256`, built natively on Windows by `.github/workflows/windows-test-package.yml`.
 **SHA-256:** compare `Get-FileHash` output with `FeatherAgent-windows-amd64.zip.sha256` (or `build-info.txt`).
 
 No merge, issue closure, or release publication was performed. The branch, backups, and stash are unchanged.
