@@ -7,6 +7,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
+$installRoot = [IO.Path]::GetPathRoot($InstallDir)
+if ([string]::IsNullOrWhiteSpace($InstallDir) -or $InstallDir.TrimEnd('\', '/') -ieq $installRoot.TrimEnd('\', '/')) {
+  throw "InstallDir must be a dedicated directory below a filesystem root, not '$InstallDir'."
+}
 if (-not $Archive) {
   # A single distribution ZIP extracts to a FeatherAgent subdirectory. The
   # original ZIP is then beside that directory, not beside install.ps1.

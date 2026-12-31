@@ -2,6 +2,10 @@
 param([string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\FeatherAgent'), [switch]$RemoveUserData)
 $ErrorActionPreference = 'Stop'
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
+$installRoot = [IO.Path]::GetPathRoot($InstallDir)
+if ([string]::IsNullOrWhiteSpace($InstallDir) -or $InstallDir.TrimEnd('\', '/') -ieq $installRoot.TrimEnd('\', '/')) {
+  throw "InstallDir must be a dedicated directory below a filesystem root, not '$InstallDir'. Refusing recursive removal."
+}
 $current = [Environment]::GetEnvironmentVariable('Path','User')
 $entries = @($current -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ine $InstallDir.TrimEnd('\') })
 [Environment]::SetEnvironmentVariable('Path', ($entries -join ';'), 'User')

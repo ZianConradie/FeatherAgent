@@ -10,6 +10,17 @@ $p=Join-Path $stage 'FeatherAgent'
 foreach($f in @('featheragent.exe','featheragent.png','featheragent.ico','feather-rtk.exe','install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1','LICENSE','THIRD_PARTY_NOTICES.md','LICENSE-RTK','RTK-ATTRIBUTION.md','share/licenses/featherbrowser/LICENSE','share/licenses/featherbrowser/THIRD_PARTY_NOTICES.md','share/licenses/featherbrowser/licenses/BurntSushi-toml-COPYING.txt','integrations/ddgs/ddgs_bridge.py','integrations/ddgs/requirements.lock','FeatherAgent-SKILL.md')) { if(!(Test-Path (Join-Path $p $f))){throw "Missing package file $f"} }
 if((Get-Item (Join-Path $p 'featheragent.exe')).Length -lt 1000000){throw 'Unexpected FeatherAgent executable size'}
 if(Get-ChildItem $p -Recurse -Force | Where-Object { $_.Name -match '(^credentials\.json$|\.venv|Cargo\.toml|\.git$)' }) { throw 'Forbidden developer/runtime file included' }
+# Reject destructive root targets before any payload extraction or deletion.
+$filesystemRoot = [IO.Path]::GetPathRoot($OutputDir)
+foreach ($scriptName in @('install.ps1','uninstall.ps1')) {
+  $scriptPath = Join-Path $p $scriptName
+  $rejected = $false
+  try {
+    if ($scriptName -eq 'install.ps1') { & $scriptPath -Archive $Archive -InstallDir $filesystemRoot -NoPath }
+    else { & $scriptPath -InstallDir $filesystemRoot }
+  } catch { $rejected = $_.Exception.Message -match 'dedicated directory below a filesystem root' }
+  if (-not $rejected) { throw "$scriptName accepted or failed unexpectedly for filesystem root '$filesystemRoot'" }
+}
 $install=Join-Path $OutputDir 'Installed FeatherAgent'
 $userPath=[Environment]::GetEnvironmentVariable('Path','User')
 & (Join-Path $p 'install.ps1') -Archive $Archive -InstallDir $install -NoPath

@@ -23,6 +23,6 @@ The installer locates `FeatherAgent-windows-amd64.zip` in the parent directory w
 
 Web tools use the embedded FeatherBrowser runtime and require neither Python nor a separate FeatherBrowser installation. The legacy DDGS integration remains optional; use `-ProvisionDDGS` or run `integrations\ddgs\setup.ps1` after installing (requires Python 3.10+ and network access only for package installation). Core functionality does not require Python. Optional manual DDGS provisioning was skipped during v0.6.1 manual qualification because automated provisioning passed; no live DDGS search validation is claimed. Runtime web tools no longer require DDGS or Python.
 
-Uninstall with `uninstall.ps1`; it removes the install directory, its Start menu shortcut, and only its matching user PATH entry. Copy any data located inside the install directory first; normal user configuration and data outside it are not removed.
+Uninstall with `uninstall.ps1`; it removes the install directory, its Start menu shortcut, and only its matching user PATH entry. Install and uninstall refuse a filesystem root as `-InstallDir` to guard against accidental broad writes or recursive deletion. Custom install directories remain supported when they are below a drive root. Copy any data located inside the install directory first; normal user configuration and data outside it are not removed.
 
 For the optional general test plan and bug-report template, see [BETA_TESTING.md](../../BETA_TESTING.md).
