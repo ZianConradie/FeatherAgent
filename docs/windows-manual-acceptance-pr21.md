@@ -148,4 +148,3 @@ Computer Use action. Record actual results and keep unrelated windows off screen
 
 The remaining acceptance scenarios below cover installation, settings,
 permissions, sessions and accessibility.
-
