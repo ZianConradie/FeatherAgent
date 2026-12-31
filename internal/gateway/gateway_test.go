@@ -2379,6 +2379,9 @@ func TestSnapshotExecutionStateSharesSequencedTurnLifecycle(t *testing.T) {
 	release := make(chan struct{})
 	provider := &gatewayBlockingProvider{entered: entered, release: release, ignoreCancel: true}
 	rt.Agent.Provider = provider
+	var releaseOnce sync.Once
+	releaseProvider := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseProvider()
 	sub, err := g.Subscribe(rt.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -2424,7 +2427,7 @@ func TestSnapshotExecutionStateSharesSequencedTurnLifecycle(t *testing.T) {
 	}
 	active.Close()
 	cancelling.Close()
-	close(release)
+	releaseProvider()
 	select {
 	case <-handle.Result:
 	case <-time.After(time.Second):
@@ -2459,11 +2462,11 @@ type gatewayBlockingProvider struct {
 func (p *gatewayBlockingProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
 	out := make(chan agent.StreamEvent, 1)
 	errs := make(chan error, 1)
+	p.waiting.Store(true)
 	select {
 	case p.entered <- struct{}{}:
 	default:
 	}
-	p.waiting.Store(true)
 	if p.ignoreCancel {
 		<-p.release
 		p.waiting.Store(false)
