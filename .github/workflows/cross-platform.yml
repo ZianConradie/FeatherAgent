@@ -164,6 +164,16 @@ jobs:
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'Feather Agent Distribution'
           $install = Join-Path $env:RUNNER_TEMP 'Isolated Feather Agent Install'
+          $filesystemRoot = [IO.Path]::GetPathRoot($env:RUNNER_TEMP)
+          foreach ($scriptName in @('install.ps1','uninstall.ps1')) {
+            $scriptPath = Join-Path $artifactPackage $scriptName
+            $rejected = $false
+            try {
+              if ($scriptName -eq 'install.ps1') { & $scriptPath -Archive $artifactZip -InstallDir $filesystemRoot -NoPath }
+              else { & $scriptPath -InstallDir $filesystemRoot }
+            } catch { $rejected = $_.Exception.Message -match 'dedicated directory below a filesystem root' }
+            if (-not $rejected) { throw "$scriptName accepted or failed unexpectedly for filesystem root '$filesystemRoot'" }
+          }
           $userPath = [Environment]::GetEnvironmentVariable('Path','User')
           & ./packaging/windows/build.ps1 -OutputDir $out
           if ($LASTEXITCODE -ne 0) { throw 'Windows package build failed' }
