@@ -272,20 +272,26 @@ func (f *FileSystem) readLocked(path string) ([]byte, string, error) {
 	return data, hex.EncodeToString(sum[:]), nil
 }
 
-// openRootPath opens the selected workspace as an os.Root and converts an
-// already validated path to a root-relative name. The Root operation is the
-// final boundary check, so a symlink swap after resolve cannot redirect file
-// access outside the workspace.
-func (f *FileSystem) openRootPath(path string) (*os.Root, string, error) {
-	relative, err := filepath.Rel(f.WorkDir, path)
+// openWorkspaceRoot opens workDir as an os.Root and converts path to a
+// root-relative name. The Root operation is the final boundary check, so a
+// symlink swap after path validation cannot redirect file access outside the
+// workspace.
+func openWorkspaceRoot(workDir, path string) (*os.Root, string, error) {
+	relative, err := filepath.Rel(workDir, path)
 	if err != nil || relative == ".." || filepath.IsAbs(relative) || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return nil, "", errors.New("path escapes the working directory")
 	}
-	root, err := os.OpenRoot(f.WorkDir)
+	root, err := os.OpenRoot(workDir)
 	if err != nil {
 		return nil, "", fmt.Errorf("open working directory: %w", err)
 	}
 	return root, relative, nil
+}
+
+// openRootPath opens the selected workspace as an os.Root and converts an
+// already validated path to a root-relative name.
+func (f *FileSystem) openRootPath(path string) (*os.Root, string, error) {
+	return openWorkspaceRoot(f.WorkDir, path)
 }
 
 func (f *FileSystem) lstatPath(path string) (os.FileInfo, error) {
@@ -305,6 +311,12 @@ func (f *FileSystem) atomicWritePath(path string, data []byte, expected *string)
 		return err
 	}
 	defer root.Close()
+	return atomicWriteInRoot(root, relative, data, expected)
+}
+
+// atomicWriteInRoot performs the write entirely through root so callers that
+// already opened the workspace boundary share the same containment guarantee.
+func atomicWriteInRoot(root *os.Root, relative string, data []byte, expected *string) error {
 	dir := filepath.Dir(relative)
 	if err := root.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -318,6 +330,7 @@ func (f *FileSystem) atomicWritePath(path string, data []byte, expected *string)
 
 	var tempRelative string
 	var temp *os.File
+	var err error
 	for attempt := 0; attempt < 10; attempt++ {
 		random := make([]byte, 16)
 		if _, err := cryptorand.Read(random); err != nil {

@@ -47,6 +47,11 @@ type Server struct {
 	API      client.API
 	Token    string
 	upgrader websocket.Upgrader
+	// operationRetention and expireOperation inject the completed-operation
+	// retention window for deterministic server-level expiry tests. Zero values
+	// select the production defaults.
+	operationRetention time.Duration
+	expireOperation    func(id string, o *operation, retention time.Duration) <-chan struct{}
 }
 type envelope struct {
 	Version string          `json:"version"`
@@ -376,8 +381,19 @@ func (s *Server) ownOperation(id string, turn *client.Turn, comp *client.Compact
 		o.completed = true
 		close(o.done)
 		o.mu.Unlock()
-		expireOperationAfter(id, o, completedOperationRetention)
+		s.retainCompletedOperation(id, o)
 	}()
+}
+
+func (s *Server) retainCompletedOperation(id string, o *operation) <-chan struct{} {
+	retention := s.operationRetention
+	if retention <= 0 {
+		retention = completedOperationRetention
+	}
+	if s.expireOperation != nil {
+		return s.expireOperation(id, o, retention)
+	}
+	return expireOperationAfter(id, o, retention)
 }
 
 // expireOperationAfter keeps a completed operation available briefly for a
@@ -387,8 +403,15 @@ func (s *Server) ownOperation(id string, turn *client.Turn, comp *client.Compact
 func expireOperationAfter(id string, o *operation, retention time.Duration) <-chan struct{} {
 	expired := make(chan struct{})
 	time.AfterFunc(retention, func() {
-		operations.CompareAndDelete(id, o)
-		close(expired)
+		defer close(expired)
+		if !operations.CompareAndDelete(id, o) {
+			return
+		}
+		o.mu.Lock()
+		o.events = nil
+		o.result = agent.Result{}
+		o.cancel = nil
+		o.mu.Unlock()
 	})
 	return expired
 }
