@@ -186,7 +186,8 @@ func (g *Gateway) persistGoalStateLocked(e *entry) error {
 	if err != nil {
 		return fmt.Errorf("encode goal state: %w", err)
 	}
-	if err := e.session.Store.Append(e.session.Session.ID, sessions.Record{Type: "goal_state", Content: string(data), At: time.Now().UTC()}); err != nil {
+	record := redactSessionRecord(sessions.Record{Type: "goal_state", Content: string(data), At: time.Now().UTC()}, e.redact)
+	if err := e.session.Store.Append(e.session.Session.ID, record); err != nil {
 		return fmt.Errorf("persist goal state: %w", err)
 	}
 	return nil
@@ -212,7 +213,8 @@ func (g *Gateway) persistGoalVerdictLocked(e *entry, round int, report string, v
 	if err != nil {
 		return fmt.Errorf("encode goal verdict: %w", err)
 	}
-	if err := e.session.Store.Append(e.session.Session.ID, sessions.Record{Type: "goal_verdict", Content: string(data), At: time.Now().UTC()}); err != nil {
+	record := redactSessionRecord(sessions.Record{Type: "goal_verdict", Content: string(data), At: time.Now().UTC()}, e.redact)
+	if err := e.session.Store.Append(e.session.Session.ID, record); err != nil {
 		return fmt.Errorf("persist goal verdict: %w", err)
 	}
 	return nil

@@ -56,6 +56,7 @@ func (g *Gateway) attachSubagents(e *entry, m *subagents.Manager) {
 			rec.WorkerTask = w.Task
 			rec.WorkerStatus = string(w.Status())
 		}
+		rec = redactSessionRecord(rec, e.redact)
 		return e.session.Store.Append(e.session.Session.ID, rec)
 	})
 	m.SetWorkerHandler(func(w *subagents.Worker) { g.attachWorker(e, m, w) })

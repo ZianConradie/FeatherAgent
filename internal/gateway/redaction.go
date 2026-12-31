@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/archive"
 	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/goal"
 	"github.com/featheragent/featheragent/internal/interaction"
+	"github.com/featheragent/featheragent/internal/sessions"
 	"net/url"
 	"os"
 	"regexp"
@@ -21,9 +23,9 @@ var credentialPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(token\s*[=:]\s*)[A-Za-z0-9._~+/=-]+`),
 }
 
-// redactor collects known configured credential values. It is used only when
-// constructing client-facing copies; it never changes requests, runtime state,
-// persisted records, or broker responses.
+// redactor collects known configured credential values. It is used to build
+// client-facing copies and redacted persisted session/archive records; it never
+// changes requests, live runtime events, tool execution, or broker decisions.
 type redactor struct{ values []string }
 
 func newRedactor(values ...string) redactor {
@@ -108,7 +110,13 @@ var configLoad = func(dir string) (config.Config, error) { return config.Load(di
 func redactEvent(ev agent.Event, r redactor) agent.Event {
 	ev.Text = redactText(ev.Text, r)
 	ev.Output = redactText(ev.Output, r)
+	ev.ModelOutput = redactText(ev.ModelOutput, r)
+	ev.ArchiveOutput = redactText(ev.ArchiveOutput, r)
+	ev.Stream = redactText(ev.Stream, r)
 	ev.Activity = redactText(ev.Activity, r)
+	if len(ev.ArchiveMetadata) > 0 {
+		ev.ArchiveMetadata = json.RawMessage(redactJSON(ev.ArchiveMetadata, r))
+	}
 	if ev.Err != nil {
 		ev.Err = clientRedactedError(ev.Err, r)
 	}
@@ -118,9 +126,12 @@ func redactEvent(ev agent.Event, r redactor) agent.Event {
 		c.Arguments = json.RawMessage(redactJSON(c.Arguments, r))
 		ev.Call = &c
 	}
-	for i := range ev.Calls {
-		ev.Calls[i].Name = redactText(ev.Calls[i].Name, r)
-		ev.Calls[i].Arguments = json.RawMessage(redactJSON(ev.Calls[i].Arguments, r))
+	if len(ev.Calls) > 0 {
+		ev.Calls = append([]agent.ToolCall(nil), ev.Calls...)
+		for i := range ev.Calls {
+			ev.Calls[i].Name = redactText(ev.Calls[i].Name, r)
+			ev.Calls[i].Arguments = json.RawMessage(redactJSON(ev.Calls[i].Arguments, r))
+		}
 	}
 	if len(ev.Data) > 0 {
 		ev.Data = json.RawMessage(redactJSON(ev.Data, r))
@@ -150,7 +161,11 @@ func redactJSON(raw []byte, r redactor) []byte {
 	if json.Unmarshal(raw, &v) != nil {
 		return []byte(redactText(string(raw), r))
 	}
-	walkRedacted(&v, r)
+	if !walkRedacted(&v, r) {
+		// Preserve safe argument formatting byte-for-byte while still
+		// detaching the public copy from shared runtime slices.
+		return append([]byte(nil), raw...)
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return []byte("[REDACTED]")
@@ -215,13 +230,88 @@ func walkRedacted(v *any, r redactor) bool {
 }
 func sensitiveKey(k string) bool {
 	k = strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(k, "-", "_"), " ", "_"))
-	for _, s := range []string{"authorization", "api_key", "apikey", "access_token", "refresh_token", "client_secret", "password", "passwd", "secret", "credential", "token"} {
+	for _, s := range []string{"authorization", "api_key", "apikey", "access_token", "refresh_token", "client_secret", "password", "passwd", "secret", "credential", "passphrase", "private_key", "cookie"} {
 		if strings.Contains(k, s) {
+			return true
+		}
+	}
+	// Match singular credential "token" keys (token, auth_token, accessToken)
+	// without masking token-count fields such as max_tokens or window_tokens.
+	if strings.HasSuffix(k, "token") && !strings.HasSuffix(k, "tokens") {
+		return true
+	}
+	for _, part := range strings.Split(k, "_") {
+		if part == "token" {
 			return true
 		}
 	}
 	return false
 }
+
+func configureArchiveRedaction(session any, r redactor) {
+	archiveSession, ok := session.(*archive.ArchiveSession)
+	if !ok || archiveSession == nil {
+		return
+	}
+	archiveSession.SetRecordSanitizer(func(record archive.ArchiveRecord) archive.ArchiveRecord {
+		return redactArchiveRecord(record, r)
+	})
+}
+
+// redactArchiveRecord keeps persisted archive records aligned with session
+// event-log redaction without mutating runtime tool arguments or outputs.
+func redactArchiveRecord(record archive.ArchiveRecord, r redactor) archive.ArchiveRecord {
+	record.Content = redactText(record.Content, r)
+	record.ToolName = redactText(record.ToolName, r)
+	record.FilePath = redactText(record.FilePath, r)
+	record.ReadRange = redactText(record.ReadRange, r)
+	if len(record.Metadata) > 0 {
+		if raw, err := json.Marshal(record.Metadata); err == nil {
+			var metadata map[string]any
+			if json.Unmarshal(redactJSON(raw, r), &metadata) == nil {
+				record.Metadata = metadata
+			}
+		}
+	}
+	return record
+}
+
+// redactSessionRecord returns the persisted form of a session event-log
+// record. Safe tool, path, and approval details keep their original text;
+// configured credentials, credential patterns, and sensitive JSON fields are
+// replaced with redaction markers in the on-disk session log.
+func redactSessionRecord(rec sessions.Record, r redactor) sessions.Record {
+	rec.Content = redactText(rec.Content, r)
+	rec.Output = redactText(rec.Output, r)
+	rec.ModelOutput = redactText(rec.ModelOutput, r)
+	rec.Error = redactText(rec.Error, r)
+	rec.ToolName = redactText(rec.ToolName, r)
+	rec.ToolCallID = redactText(rec.ToolCallID, r)
+	rec.WorkerProfile = redactText(rec.WorkerProfile, r)
+	rec.WorkerTask = redactText(rec.WorkerTask, r)
+	rec.WorkerStatus = redactText(rec.WorkerStatus, r)
+	if rec.Call != nil {
+		c := *rec.Call
+		c.Name = redactText(c.Name, r)
+		c.Arguments = json.RawMessage(redactJSON(c.Arguments, r))
+		rec.Call = &c
+	}
+	if len(rec.Calls) > 0 {
+		rec.Calls = append([]agent.ToolCall(nil), rec.Calls...)
+		for i := range rec.Calls {
+			rec.Calls[i].Name = redactText(rec.Calls[i].Name, r)
+			rec.Calls[i].Arguments = json.RawMessage(redactJSON(rec.Calls[i].Arguments, r))
+		}
+	}
+	if len(rec.Context) > 0 {
+		rec.Context = redactMessages(rec.Context, r)
+	}
+	if len(rec.Data) > 0 {
+		rec.Data = json.RawMessage(redactJSON(rec.Data, r))
+	}
+	return rec
+}
+
 func redactURL(text string, r redactor) string {
 	u, err := url.Parse(text)
 	if err != nil {
@@ -237,6 +327,10 @@ func redactMessages(in []agent.Message, r redactor) []agent.Message {
 	out := append([]agent.Message(nil), in...)
 	for i := range out {
 		out[i].Content = redactText(out[i].Content, r)
+		// Screenshots are turn-local provider context; public snapshots and
+		// events never carry their bytes even when a snapshot was emitted
+		// between a tool round and its follow-up provider request.
+		out[i].Images = nil
 		// ToolCalls and RawMessage arguments are nested slices. Clone the call
 		// slice before replacing arguments so redaction never writes through to
 		// a shared runtime event or persisted history value.

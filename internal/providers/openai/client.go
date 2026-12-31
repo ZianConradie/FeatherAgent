@@ -71,18 +71,22 @@ func wireMessages(messages []agent.Message) []wireMessage {
 	for i, message := range messages {
 		var content any = message.Content
 		if len(message.Images) > 0 {
-			parts := make([]wireContentPart, 0, len(message.Images)+1)
-			if message.Content != "" {
-				parts = append(parts, wireContentPart{Type: "text", Text: message.Content})
-			}
+			imageParts := make([]wireContentPart, 0, len(message.Images))
 			for _, image := range message.Images {
 				if len(image.Data) == 0 || (image.MIMEType != "image/jpeg" && image.MIMEType != "image/png") {
 					continue
 				}
 				dataURL := "data:" + image.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(image.Data)
-				parts = append(parts, wireContentPart{Type: "image_url", ImageURL: &wireImageURL{URL: dataURL, Detail: "high"}})
+				imageParts = append(imageParts, wireContentPart{Type: "image_url", ImageURL: &wireImageURL{URL: dataURL, Detail: "high"}})
 			}
-			content = parts
+			if len(imageParts) > 0 {
+				parts := make([]wireContentPart, 0, len(imageParts)+1)
+				if message.Content != "" {
+					parts = append(parts, wireContentPart{Type: "text", Text: message.Content})
+				}
+				parts = append(parts, imageParts...)
+				content = parts
+			}
 		}
 		out[i] = wireMessage{Role: message.Role, Content: content, ToolCallID: message.ToolCallID}
 		for _, call := range message.ToolCalls {

@@ -422,3 +422,113 @@ func TestRuntimePassesScreenshotToNextModelRoundEphemerally(t *testing.T) {
 		t.Fatal("screenshot was not delivered to the following provider request")
 	}
 }
+
+type indexedImageTool struct {
+	images map[string]ImageContent
+	calls  []string
+}
+
+func (t *indexedImageTool) Spec() ToolSpec {
+	return ToolSpec{Name: "computer_use", Parameters: json.RawMessage(`{"type":"object"}`)}
+}
+func (t *indexedImageTool) Execute(_ context.Context, raw json.RawMessage) (string, error) {
+	text, _, err := t.ExecuteWithImage(context.Background(), raw)
+	return text, err
+}
+func (t *indexedImageTool) ExecuteWithImage(_ context.Context, raw json.RawMessage) (string, *ImageContent, error) {
+	var args struct {
+		Display string `json:"display"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return "", nil, err
+	}
+	t.calls = append(t.calls, args.Display)
+	image, ok := t.images[args.Display]
+	if !ok {
+		return "", nil, errors.New("unknown fixture display")
+	}
+	return `{"ok":true,"display":"` + args.Display + `"}`, &image, nil
+}
+
+func TestRuntimePassesMultipleScreenshotCallsInOneRoundToModel(t *testing.T) {
+	first := ImageContent{MIMEType: "image/jpeg", Data: []byte("first-display-jpeg")}
+	second := ImageContent{MIMEType: "image/png", Data: []byte("second-display-png")}
+	tool := &indexedImageTool{images: map[string]ImageContent{"left": first, "right": second}}
+	provider := &scriptedProvider{steps: [][]StreamEvent{
+		{
+			{ToolCall: &ToolCall{ID: "shot-left", Name: "computer_use", Arguments: json.RawMessage(`{"action":"screenshot","display":"left"}`)}},
+			{ToolCall: &ToolCall{ID: "shot-right", Name: "computer_use", Arguments: json.RawMessage(`{"action":"screenshot","display":"right"}`)}},
+			{Finish: true},
+		},
+		{{TextDelta: "inspected both"}, {Finish: true}},
+	}}
+	registry, err := NewRegistry(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := Runtime{Provider: provider, Registry: registry, Model: "mock"}
+	events, result := runtime.Run(context.Background(), "inspect both displays")
+	var snapshots [][]Message
+	for event := range events {
+		if event.Type == EventContextSnapshot {
+			snapshots = append(snapshots, event.Messages)
+		}
+	}
+	if got := <-result; got.Err != nil || got.Text != "inspected both" {
+		t.Fatalf("result=%+v", got)
+	}
+	if !reflect.DeepEqual(tool.calls, []string{"left", "right"}) {
+		t.Fatalf("tool calls=%v, want left then right", tool.calls)
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if len(provider.requests) != 2 {
+		t.Fatalf("provider requests=%d, want 2", len(provider.requests))
+	}
+	// The context snapshot emitted immediately before the follow-up round must
+	// still carry both screenshots; trimming happens only after delivery.
+	if len(snapshots) < 3 {
+		t.Fatalf("context snapshots=%d, want initial, follow-up, and final", len(snapshots))
+	}
+	countImages := func(messages []Message) int {
+		total := 0
+		for _, message := range messages {
+			total += len(message.Images)
+		}
+		return total
+	}
+	if got := countImages(snapshots[1]); got != 2 {
+		t.Fatalf("follow-up context snapshot images=%d, want 2: %+v", got, snapshots[1])
+	}
+	if got := countImages(snapshots[len(snapshots)-1]); got != 0 {
+		t.Fatalf("final context snapshot retained images=%d, want turn-local cleanup", got)
+	}
+
+	messages := provider.requests[1].Messages
+	var toolTexts []string
+	var imageMessages []Message
+	for _, message := range messages {
+		if message.Role == "tool" {
+			toolTexts = append(toolTexts, message.Content)
+		}
+		if len(message.Images) > 0 {
+			imageMessages = append(imageMessages, message)
+		}
+	}
+	wantToolTexts := []string{`{"ok":true,"display":"left"}`, `{"ok":true,"display":"right"}`}
+	if !reflect.DeepEqual(toolTexts, wantToolTexts) {
+		t.Fatalf("tool result text=%v, want %v", toolTexts, wantToolTexts)
+	}
+	if len(imageMessages) != 2 {
+		t.Fatalf("follow-up image messages=%d, want 2: %+v", len(imageMessages), messages)
+	}
+	for i, want := range []ImageContent{first, second} {
+		message := imageMessages[i]
+		if message.Role != "user" || len(message.Images) != 1 || !reflect.DeepEqual(message.Images[0], want) {
+			t.Fatalf("image message %d=%+v, want role user with %+v", i, message, want)
+		}
+	}
+	if !strings.Contains(imageMessages[0].Content, "Desktop screenshot attached") || !strings.Contains(imageMessages[1].Content, "Desktop screenshot attached") {
+		t.Fatalf("image messages missing untrusted-desktop guidance: %+v", imageMessages)
+	}
+}

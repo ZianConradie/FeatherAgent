@@ -226,6 +226,9 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 	}
 	e := &entry{session: wrapped, steering: make(chan string, 32), queue: newPendingMessageQueue(), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...), pending: make(map[string]*pendingInteraction), interactionHistory: make(map[string]Interaction), subagentCancels: make(map[string]context.CancelFunc), providerHealth: make(map[string]ProviderHealth)}
 	e.redact = redactorForRuntimeConfig(meta.WorkingDir)
+	configureArchiveRedaction(wrapped.Archive, e.redact)
+	wrapped.RedactEvent = func(event agent.Event) agent.Event { return redactEvent(event, e.redact) }
+	wrapped.RedactRecord = func(record sessions.Record) sessions.Record { return redactSessionRecord(record, e.redact) }
 	restored, hasRestoredGoal, loadGoalErr := loadGoalState(g.store, meta.ID)
 	if loadGoalErr != nil {
 		if runtime.Close != nil {
@@ -349,8 +352,9 @@ func (g *Gateway) startTurnLocked(e *entry, input string, steering <-chan string
 		defer close(t.done)
 		for item := range ev {
 			e.publish(t.id, item, g.replayLimit)
+			publicItem := redactEvent(item, e.redact)
 			select {
-			case out <- item:
+			case out <- publicItem:
 			default:
 			}
 		}
@@ -1110,6 +1114,14 @@ func (g *Gateway) unsubscribe(e *entry, id uint64) {
 		close(sub.done)
 	}
 }
+func withoutImages(messages []agent.Message) []agent.Message {
+	out := append([]agent.Message(nil), messages...)
+	for i := range out {
+		out[i].Images = nil
+	}
+	return out
+}
+
 func (e *entry) publish(turnID string, event agent.Event, capacity int) {
 	pub := redactEvent(event, e.redact)
 	e.mu.Lock()
@@ -1117,8 +1129,9 @@ func (e *entry) publish(turnID string, event agent.Event, capacity int) {
 	if event.Type == agent.EventContextSnapshot {
 		// Keep context and the stream prefix in the same snapshot generation.
 		// The prefix is per provider round because prior rounds are already in
-		// the context snapshot.
-		e.session.UpdateAgentHistory(event.Messages)
+		// the context snapshot. Screenshot bytes are turn-local to the runtime's
+		// provider loop and must not be retained by gateway history.
+		e.session.UpdateAgentHistory(withoutImages(event.Messages))
 	}
 	if e.active != nil && e.active.id == turnID {
 		switch event.Type {

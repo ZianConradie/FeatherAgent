@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -410,5 +411,135 @@ func TestWireMessagesDeliverImagesOnlyToMultimodalProvider(t *testing.T) {
 	}
 	if strings.Contains(string(persisted), "AQID") {
 		t.Fatalf("image bytes were persisted: %s", persisted)
+	}
+}
+
+func wireImageParts(t *testing.T, content any) []wireContentPart {
+	t.Helper()
+	parts, ok := content.([]wireContentPart)
+	if !ok {
+		t.Fatalf("content type = %T (%#v), want []wireContentPart", content, content)
+	}
+	return parts
+}
+
+func assertWireImageURL(t *testing.T, got wireContentPart, mime string, data []byte) {
+	t.Helper()
+	if got.Type != "image_url" || got.ImageURL == nil {
+		t.Fatalf("part = %#v, want image_url", got)
+	}
+	want := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
+	if got.ImageURL.URL != want || got.ImageURL.Detail != "high" {
+		t.Fatalf("image_url = %#v, want URL %q detail high", got.ImageURL, want)
+	}
+}
+
+func TestWireMessagesMultipleImagesPreserveOrderAndText(t *testing.T) {
+	first := []byte("first-jpeg-bytes")
+	second := []byte("second-png-bytes")
+	message := agent.Message{Role: "user", Content: "compare these", Images: []agent.ImageContent{
+		{MIMEType: "image/jpeg", Data: first},
+		{MIMEType: "image/png", Data: second},
+	}}
+	wire := wireMessages([]agent.Message{message})
+	parts := wireImageParts(t, wire[0].Content)
+	if len(parts) != 3 || parts[0].Type != "text" || parts[0].Text != "compare these" {
+		t.Fatalf("parts = %#v, want leading text followed by two images", parts)
+	}
+	assertWireImageURL(t, parts[1], "image/jpeg", first)
+	assertWireImageURL(t, parts[2], "image/png", second)
+}
+
+func TestWireMessagesConsecutiveScreenshotRoundsStaySeparate(t *testing.T) {
+	first := []byte("round-one")
+	second := []byte("round-two")
+	wire := wireMessages([]agent.Message{
+		{Role: "user", Content: "first round", Images: []agent.ImageContent{{MIMEType: "image/jpeg", Data: first}}},
+		{Role: "user", Content: "second round", Images: []agent.ImageContent{{MIMEType: "image/png", Data: second}}},
+	})
+	if len(wire) != 2 {
+		t.Fatalf("wire messages = %d, want 2", len(wire))
+	}
+	firstParts := wireImageParts(t, wire[0].Content)
+	if len(firstParts) != 2 || firstParts[0].Text != "first round" {
+		t.Fatalf("first message parts = %#v", firstParts)
+	}
+	assertWireImageURL(t, firstParts[1], "image/jpeg", first)
+	secondParts := wireImageParts(t, wire[1].Content)
+	if len(secondParts) != 2 || secondParts[0].Text != "second round" {
+		t.Fatalf("second message parts = %#v", secondParts)
+	}
+	assertWireImageURL(t, secondParts[1], "image/png", second)
+}
+
+func TestWireMessagesSkipInvalidImagesWhenValidImageExists(t *testing.T) {
+	valid := []byte("valid-image")
+	message := agent.Message{Role: "user", Content: "keep text", Images: []agent.ImageContent{
+		{},
+		{MIMEType: "image/gif", Data: []byte("gif")},
+		{MIMEType: "image/png", Data: nil},
+		{MIMEType: "image/jpeg", Data: valid},
+	}}
+	wire := wireMessages([]agent.Message{message})
+	parts := wireImageParts(t, wire[0].Content)
+	if len(parts) != 2 || parts[0].Type != "text" || parts[0].Text != "keep text" {
+		t.Fatalf("parts = %#v, want text plus only valid image", parts)
+	}
+	assertWireImageURL(t, parts[1], "image/jpeg", valid)
+}
+
+func TestWireMessagesInvalidOnlyImagesFallBackToText(t *testing.T) {
+	message := agent.Message{Role: "user", Content: "still visible", Images: []agent.ImageContent{
+		{MIMEType: "image/gif", Data: []byte("gif")},
+		{MIMEType: "image/jpeg", Data: nil},
+	}}
+	wire := wireMessages([]agent.Message{message})
+	content, ok := wire[0].Content.(string)
+	if !ok || content != "still visible" {
+		t.Fatalf("wire content = %T %#v, want plain text fallback", wire[0].Content, wire[0].Content)
+	}
+	encoded, err := json.Marshal(wire[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"content":[]`) || strings.Contains(string(encoded), "image_url") {
+		t.Fatalf("invalid-only images produced a structured content array: %s", encoded)
+	}
+
+	empty := agent.Message{Role: "user", Images: []agent.ImageContent{{MIMEType: "image/webp", Data: []byte("webp")}}}
+	emptyWire := wireMessages([]agent.Message{empty})
+	if content, ok := emptyWire[0].Content.(string); !ok || content != "" {
+		t.Fatalf("empty text fallback content = %T %#v, want empty string", emptyWire[0].Content, emptyWire[0].Content)
+	}
+	emptyEncoded, err := json.Marshal(emptyWire[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(emptyEncoded), "[]") {
+		t.Fatalf("empty invalid-only images produced array content: %s", emptyEncoded)
+	}
+}
+
+func TestWireMessagesPreservesToolCallAndToolResultShapes(t *testing.T) {
+	call := agent.ToolCall{ID: "call-1", Name: "computer_use", Arguments: json.RawMessage(`{"action":"screenshot"}`)}
+	wire := wireMessages([]agent.Message{
+		{Role: "assistant", Content: "taking a screenshot", ToolCalls: []agent.ToolCall{call}},
+		{Role: "tool", ToolCallID: call.ID, Content: `{"ok":true}`},
+	})
+	if len(wire) != 2 {
+		t.Fatalf("wire messages = %d, want 2", len(wire))
+	}
+	if wire[0].Role != "assistant" || wire[0].Content != "taking a screenshot" || len(wire[0].ToolCalls) != 1 {
+		t.Fatalf("tool-call message = %#v", wire[0])
+	}
+	if wire[0].ToolCalls[0].ID != call.ID || wire[0].ToolCalls[0].Type != "function" || wire[0].ToolCalls[0].Function.Name != call.Name || wire[0].ToolCalls[0].Function.Arguments != string(call.Arguments) {
+		t.Fatalf("tool call = %#v", wire[0].ToolCalls[0])
+	}
+	if wire[1].Role != "tool" || wire[1].ToolCallID != call.ID || wire[1].Content != `{"ok":true}` || len(wire[1].ToolCalls) != 0 {
+		t.Fatalf("tool-result message = %#v", wire[1])
+	}
+	withoutText := wireMessages([]agent.Message{{Role: "assistant", ToolCalls: []agent.ToolCall{call}}})
+	if withoutText[0].Content != "" || len(withoutText[0].ToolCalls) != 1 {
+		t.Fatalf("tool-call-only message = %#v", withoutText[0])
 	}
 }
