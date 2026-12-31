@@ -2529,3 +2529,130 @@ func TestPresentationSnapshotEventsCarryFreshContextUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovalInteractionRedactsArgumentsAtRegistration(t *testing.T) {
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "ApprovalCredential-4x9zQ7"
+	const jsonSecret = "json-key-secret-77"
+	e := g.sessions[s.Session.ID]
+	turn := &turn{id: "redacted-arguments-turn", done: make(chan struct{})}
+	e.mu.Lock()
+	e.active = turn
+	e.redact = newRedactor(secret)
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		if e.active == turn {
+			e.active = nil
+		}
+		e.mu.Unlock()
+		close(turn.done)
+	}()
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	manager := permissions.New(permissions.ModeManual)
+	manager.SetPrompter(manager.Broker())
+	manager.Broker().SetPendingHandler(func(a *permissions.Approval) {
+		if a == nil {
+			return
+		}
+		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, a.Info.Arguments, nil, a, nil)
+	})
+	args := `{"command":"echo ` + secret + `","api_key":"` + jsonSecret + `"}`
+	type approvalResult struct {
+		allowed bool
+		err     error
+	}
+	approvalDone := make(chan approvalResult, 1)
+	go func() {
+		allowed, err := manager.Broker().Approve(context.Background(), permissions.ApprovalInfo{ToolName: "write_file", Arguments: args, Reason: "approval for token=" + secret})
+		approvalDone <- approvalResult{allowed: allowed, err: err}
+	}()
+	deadline := time.After(time.Second)
+	var pending []Interaction
+	for len(pending) == 0 {
+		pending, err = g.PendingInteractions(s.Session.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-deadline:
+			t.Fatal("approval interaction was not registered")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if len(pending) != 1 {
+		t.Fatalf("pending=%+v", pending)
+	}
+	item := pending[0]
+	if strings.Contains(item.Arguments, secret) || strings.Contains(item.Arguments, jsonSecret) {
+		t.Fatalf("secret leaked in pending arguments: %q", item.Arguments)
+	}
+	if strings.Contains(item.Reason, secret) || !strings.Contains(item.Reason, "approval for") {
+		t.Fatalf("pending reason not safely redacted: %q", item.Reason)
+	}
+	if !strings.Contains(item.Arguments, "[REDACTED]") {
+		t.Fatalf("pending arguments missing redaction marker: %q", item.Arguments)
+	}
+	e.mu.Lock()
+	history, ok := e.interactionHistory[item.ID]
+	e.mu.Unlock()
+	if !ok {
+		t.Fatalf("interaction history missing entry %s", item.ID)
+	}
+	if strings.Contains(history.Arguments, secret) || strings.Contains(history.Arguments, jsonSecret) {
+		t.Fatalf("secret leaked in interaction history arguments: %q", history.Arguments)
+	}
+	if strings.Contains(history.Reason, secret) {
+		t.Fatalf("secret leaked in interaction history reason: %q", history.Reason)
+	}
+	var foundRequested bool
+	for !foundRequested {
+		select {
+		case ev := <-sub.Events:
+			if ev.Event.Type != agent.EventInteractionRequested {
+				continue
+			}
+			foundRequested = true
+			data := string(ev.Event.Data)
+			if strings.Contains(data, secret) || strings.Contains(data, jsonSecret) {
+				t.Fatalf("secret leaked in published interaction event: %s", data)
+			}
+			if !strings.Contains(data, "[REDACTED]") {
+				t.Fatalf("published interaction event missing redaction marker: %s", data)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("interaction requested event was not published")
+		}
+	}
+	snap, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	if len(snap.Snapshot.Interactions) != 1 {
+		t.Fatalf("snapshot interactions=%+v", snap.Snapshot.Interactions)
+	}
+	if strings.Contains(snap.Snapshot.Interactions[0].Arguments, secret) || strings.Contains(snap.Snapshot.Interactions[0].Arguments, jsonSecret) {
+		t.Fatalf("secret leaked in snapshot interaction: %+v", snap.Snapshot.Interactions[0])
+	}
+	if err := g.RespondApproval(s.Session.ID, turn.id, item.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-approvalDone:
+		if result.err != nil || !result.allowed {
+			t.Fatalf("approval resolution failed: allowed=%v err=%v", result.allowed, result.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("approval was not resolved after response")
+	}
+}

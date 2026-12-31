@@ -2,10 +2,12 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -533,5 +535,256 @@ func TestLiveCreateRejectsMissingMainProfileWithoutPersistingFailedSession(t *te
 	}
 	if len(listed) != 0 {
 		t.Fatalf("failed first-run session was persisted: %+v", listed)
+	}
+}
+
+func TestCancelActiveTurnClearsExecutionAndAllowsConfigSave(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	seen := make(chan string, 1)
+	release := make(chan struct{})
+	defer close(release)
+	s.Agent.Provider = cancelGateProvider{started: started, seen: seen, release: release}
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	h, err := g.Start(context.Background(), s.Session.ID, "cancel me", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider did not start")
+	}
+	if err := g.Cancel(s.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := await(t, h); !errors.Is(r.Err, context.Canceled) {
+		t.Fatalf("cancelled turn result=%v", r.Err)
+	}
+	cancelledEvent := false
+	deadline := time.After(2 * time.Second)
+	for !cancelledEvent {
+		select {
+		case ev := <-sub.Events:
+			if ev.Event.Type == agent.EventCancelled {
+				cancelledEvent = true
+			}
+		case <-deadline:
+			t.Fatal("cancellation event was not published")
+		}
+	}
+	maxPanes := 3
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := g.UpdateConfig(ctx, s.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &maxPanes}}); err != nil {
+		t.Fatalf("config update after cancellation failed: %v", err)
+	}
+	snap, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	if snap.Snapshot.ActiveTurnID != "" || snap.Snapshot.ExecutionState != ExecutionIdle {
+		t.Fatalf("session stuck after cancellation: %+v", snap.Snapshot)
+	}
+}
+
+func TestProviderErrorClearsActiveAndAllowsConfigSave(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Agent.Provider = immediateProvider{err: errors.New("synthetic provider failure")}
+	h, err := g.Start(context.Background(), s.Session.ID, "fail", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := await(t, h); r.Err == nil {
+		t.Fatal("expected provider failure")
+	}
+	maxPanes := 4
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := g.UpdateConfig(ctx, s.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &maxPanes}}); err != nil {
+		t.Fatalf("config update after provider error failed: %v", err)
+	}
+	s.Agent.Provider = immediateProvider{text: "recovered"}
+	next, err := g.Start(context.Background(), s.Session.ID, "after error", nil)
+	if err != nil {
+		t.Fatalf("start after provider error: %v", err)
+	}
+	if r := await(t, next); r.Err != nil {
+		t.Fatalf("turn after provider error failed: %v", r.Err)
+	}
+}
+
+type toolFailureThenCompletionProvider struct{ calls atomic.Int32 }
+
+func (p *toolFailureThenCompletionProvider) Stream(_ context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	out := make(chan agent.StreamEvent, 2)
+	errs := make(chan error, 1)
+	if p.calls.Add(1) == 1 {
+		call := agent.ToolCall{ID: "missing-tool-1", Name: "missing_tool", Arguments: json.RawMessage(`{}`)}
+		out <- agent.StreamEvent{ToolCall: &call}
+		out <- agent.StreamEvent{Finish: true}
+	} else {
+		out <- agent.StreamEvent{TextDelta: "recovered after tool error"}
+		out <- agent.StreamEvent{Finish: true}
+	}
+	close(out)
+	close(errs)
+	return out, errs
+}
+
+func TestToolErrorPathClearsActiveAndAllowsConfigSave(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	s.Agent.Provider = &toolFailureThenCompletionProvider{}
+	h, err := g.Start(context.Background(), s.Session.ID, "tool failure", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := await(t, h); r.Err != nil {
+		t.Fatalf("tool-error turn failed unexpectedly: %v", r.Err)
+	}
+	failedEvent := false
+	deadline := time.After(2 * time.Second)
+	for !failedEvent {
+		select {
+		case ev := <-sub.Events:
+			if ev.Event.Type == agent.EventToolFailed && ev.Event.ToolName == "missing_tool" {
+				failedEvent = true
+			}
+		case <-deadline:
+			t.Fatal("tool failure event was not published")
+		}
+	}
+	maxPanes := 5
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := g.UpdateConfig(ctx, s.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &maxPanes}}); err != nil {
+		t.Fatalf("config update after tool error failed: %v", err)
+	}
+	snap, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	if snap.Snapshot.ActiveTurnID != "" || snap.Snapshot.ExecutionState != ExecutionIdle {
+		t.Fatalf("session stuck after tool error: %+v", snap.Snapshot)
+	}
+}
+
+func TestConfigUpdateCancellationWhileTurnFinalizing(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := g.sessions[s.Session.ID]
+	active := &turn{id: "cancelling-config-turn", done: make(chan struct{})}
+	entry.mu.Lock()
+	entry.active = active
+	entry.mu.Unlock()
+	entry.publish(active.id, agent.Event{Type: agent.EventCompleted, Text: "done"}, g.replayLimit)
+	entry.mu.Lock()
+	finishing := entry.active == active && active.finishing
+	entry.mu.Unlock()
+	if !finishing {
+		t.Fatal("terminal event did not mark active turn as finalizing")
+	}
+	maxPanes := 6
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() {
+		result <- g.UpdateConfig(ctx, s.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &maxPanes}})
+	}()
+	// Wait until UpdateConfig owns configMu and is waiting on active.done.
+	deadline := time.Now().Add(time.Second)
+	for {
+		if g.configMu.TryLock() {
+			g.configMu.Unlock()
+			if time.Now().After(deadline) {
+				t.Fatal("config update did not begin waiting")
+			}
+			time.Sleep(time.Millisecond)
+			continue
+		}
+		break
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled config update error=%v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled config update remained blocked")
+	}
+	entry.mu.Lock()
+	entry.active = nil
+	entry.mu.Unlock()
+	close(active.done)
+	nextCtx, nextCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer nextCancel()
+	if err := g.UpdateConfig(nextCtx, s.Session.ID, ConfigUpdate{Scope: ConfigProject, Patch: config.ManagedPatch{MaxPanes: &maxPanes}}); err != nil {
+		t.Fatalf("config update after cancelled waiter failed: %v", err)
+	}
+}
+
+func TestShutdownCancelsCooperativeProviderTurn(t *testing.T) {
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", filepath.Join(t.TempDir(), "home"))
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	seen := make(chan string, 1)
+	release := make(chan struct{})
+	defer close(release)
+	s.Agent.Provider = cancelGateProvider{started: started, seen: seen, release: release}
+	h, err := g.Start(context.Background(), s.Session.ID, "shutdown wait", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("provider did not start")
+	}
+	shutdownDone := make(chan error, 1)
+	go func() { shutdownDone <- g.Shutdown() }()
+	select {
+	case err := <-shutdownDone:
+		if err != nil {
+			t.Fatalf("shutdown error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown blocked on cooperative provider cancellation")
+	}
+	if r := await(t, h); !errors.Is(r.Err, context.Canceled) {
+		t.Fatalf("shutdown turn result=%v", r.Err)
 	}
 }

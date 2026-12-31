@@ -49,3 +49,39 @@ func TestRedactEventCopiesNestedToolCallArguments(t *testing.T) {
 		t.Fatal("public copy shares nested argument storage with runtime input")
 	}
 }
+
+func TestRedactInteractionArguments(t *testing.T) {
+	const secret = "configured-secret-value"
+	rd := newRedactor(secret)
+	safe := `{"path":"notes/fixture.txt","content":"synthetic"}`
+	if got := redactInteraction(Interaction{Arguments: safe}, rd).Arguments; got != safe {
+		t.Fatalf("safe arguments changed: got %q want %q", got, safe)
+	}
+	changed := []struct {
+		name string
+		in   string
+		leak []string
+	}{
+		{"configured-secret", `{"command":"echo ` + secret + `"}`, []string{secret}},
+		{"credential-pattern", `{"command":"curl -H 'Authorization: Bearer pattern-token-123' --data api_key=literal-key"}`, []string{"pattern-token-123", "literal-key"}},
+		{"sensitive-json-keys", `{"api_key":"json-key-value","token":"json-token-value","nested":{"password":"json-password-value"}}`, []string{"json-key-value", "json-token-value", "json-password-value"}},
+		{"plain-text", `export API_KEY=` + secret + ` token=plain-token-value`, []string{secret, "plain-token-value"}},
+	}
+	for _, tc := range changed {
+		got := redactInteraction(Interaction{Arguments: tc.in}, rd).Arguments
+		if got == tc.in {
+			t.Fatalf("%s: arguments were not redacted: %q", tc.name, got)
+		}
+		if !strings.Contains(got, "[REDACTED]") {
+			t.Fatalf("%s: redaction marker missing: %q", tc.name, got)
+		}
+		for _, leak := range tc.leak {
+			if strings.Contains(got, leak) {
+				t.Fatalf("%s: credential %q leaked in %q", tc.name, leak, got)
+			}
+		}
+		if tc.name != "plain-text" && !json.Valid([]byte(got)) {
+			t.Fatalf("%s: JSON arguments became invalid: %q", tc.name, got)
+		}
+	}
+}

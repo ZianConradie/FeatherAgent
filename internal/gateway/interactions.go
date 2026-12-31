@@ -63,16 +63,16 @@ func (g *Gateway) registerInteraction(e *entry, session, turnID, agentID string,
 		return nil
 	}
 	id := g.nextInteraction.Add(1)
-	if a != nil {
-		reason = a.Info.Reason
-		arguments = a.Info.Arguments
-	}
 	copyQuestions := make([]interaction.Question, len(questions))
 	for i, q := range questions {
 		copyQuestions[i] = q
 		copyQuestions[i].Choices = append([]string(nil), q.Choices...)
 	}
-	item := &pendingInteraction{public: Interaction{ID: interactionID(session, turnID, id), SessionID: session, TurnID: turnID, AgentID: agentID, Kind: kind, ToolName: tool, Reason: reason, Arguments: arguments, Questions: copyQuestions, CreatedAt: time.Now().UTC()}, approval: a, clarification: c}
+	// Redact the public copy at registration so raw secrets never enter pending
+	// state, client events, or interaction history. The raw approval and
+	// clarification objects remain untouched for actual permission resolution.
+	public := redactInteraction(Interaction{ID: interactionID(session, turnID, id), SessionID: session, TurnID: turnID, AgentID: agentID, Kind: kind, ToolName: tool, Reason: reason, Arguments: arguments, Questions: copyQuestions, CreatedAt: time.Now().UTC()}, e.redact)
+	item := &pendingInteraction{public: public, approval: a, clarification: c}
 	e.mu.Lock()
 	if e.active != t || e.closing {
 		e.mu.Unlock()
@@ -81,7 +81,7 @@ func (g *Gateway) registerInteraction(e *entry, session, turnID, agentID string,
 	e.pending[item.public.ID] = item
 	e.interactionHistory[item.public.ID] = item.public
 	e.mu.Unlock()
-	e.publishInteraction(turnID, agent.Event{Type: agent.EventInteractionRequested, Data: mustJSON(redactInteraction(item.public, e.redact))}, g.replayLimit)
+	e.publishInteraction(turnID, agent.Event{Type: agent.EventInteractionRequested, Data: mustJSON(item.public)}, g.replayLimit)
 	return item
 }
 func mustJSON(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
@@ -232,7 +232,7 @@ func attachInteractionHandlers(g *Gateway, e *entry, t *turn) {
 			if a == nil {
 				return
 			}
-			g.registerInteraction(e, id, t.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, redactText(a.Info.Arguments, e.redact), nil, a, nil)
+			g.registerInteraction(e, id, t.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, a.Info.Arguments, nil, a, nil)
 		})
 	}
 	if e.session.Clarifications != nil {

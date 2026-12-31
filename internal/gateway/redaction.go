@@ -157,24 +157,61 @@ func redactJSON(raw []byte, r redactor) []byte {
 	}
 	return b
 }
-func walkRedacted(v *any, r redactor) {
+
+// redactArguments applies secret-text and structured-JSON redaction to an
+// interaction argument string. It returns the input byte-for-byte unchanged
+// when no configured secret, credential pattern, or sensitive JSON field is
+// present so ordinary approval details retain their original formatting.
+func redactArguments(arguments string, r redactor) string {
+	if arguments == "" {
+		return arguments
+	}
+	var v any
+	if json.Unmarshal([]byte(arguments), &v) != nil {
+		return redactText(arguments, r)
+	}
+	if !walkRedacted(&v, r) {
+		return arguments
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return redactText(arguments, r)
+	}
+	return string(b)
+}
+
+// walkRedacted reports whether any value changed.
+func walkRedacted(v *any, r redactor) bool {
+	changed := false
 	switch x := (*v).(type) {
 	case string:
-		*v = redactText(x, r)
+		redacted := redactText(x, r)
+		if redacted != x {
+			*v = redacted
+			changed = true
+		}
 	case []any:
 		for i := range x {
-			walkRedacted(&x[i], r)
+			if walkRedacted(&x[i], r) {
+				changed = true
+			}
 		}
 	case map[string]any:
 		for k, val := range x {
 			if sensitiveKey(k) {
-				x[k] = "[REDACTED]"
+				if s, ok := val.(string); !ok || s != "[REDACTED]" {
+					x[k] = "[REDACTED]"
+					changed = true
+				}
 			} else {
-				walkRedacted(&val, r)
+				if walkRedacted(&val, r) {
+					changed = true
+				}
 				x[k] = val
 			}
 		}
 	}
+	return changed
 }
 func sensitiveKey(k string) bool {
 	k = strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(k, "-", "_"), " ", "_"))
@@ -215,6 +252,7 @@ func redactMessages(in []agent.Message, r redactor) []agent.Message {
 func redactInteraction(i Interaction, r redactor) Interaction {
 	i.ToolName = redactText(i.ToolName, r)
 	i.Reason = redactText(i.Reason, r)
+	i.Arguments = redactArguments(i.Arguments, r)
 	if len(i.Questions) > 0 {
 		// Clone the question and choice slices so redaction does not write into
 		// pending interactions that may be read concurrently by other callers.
