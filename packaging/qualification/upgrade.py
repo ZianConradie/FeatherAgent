@@ -55,6 +55,13 @@ ASSETS_080 = {
 }
 
 
+ASSETS_090 = {
+    "linux-amd64": ("featheragent-linux-amd64.tar.gz", "9e68051818f7463395b5589d209f32182b49655e1b04482dfb1cb03fe4fe21e5"),
+    "windows-amd64": ("FeatherAgent-windows-amd64.zip", "ea8b99c702a38441e86cb7ddd40ffae97d46fff97aa52ddac94218d6cffe7a06"),
+    "darwin-amd64": ("featheragent-darwin-amd64.zip", "10df8eb0ff20dd6ecc7d0f112a02fccee12723215f4530d609b8aab0d6511a29"),
+    "darwin-arm64": ("featheragent-darwin-arm64.zip", "48b49beb6efa2ffeaca9e3a3ec4ae520104bc951e403637ad0a1c7d5f4daaaa6"),
+}
+
 def run(args, env=None):
     print("+", *map(str, args), flush=True)
     try:
@@ -79,9 +86,9 @@ def main():
     parser.add_argument("platform", choices=ASSETS)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--old-archive", type=Path, help="Use an already downloaded previous-release archive")
-    parser.add_argument("--old-version", choices=("v0.6.0", "v0.6.1", "v0.7.0", "v0.7.1", "v0.7.2", "v0.8.0"), default="v0.6.0")
+    parser.add_argument("--old-version", choices=("v0.6.0", "v0.6.1", "v0.7.0", "v0.7.1", "v0.7.2", "v0.8.0", "v0.9.0"), default="v0.6.0")
     args = parser.parse_args()
-    assets = {"v0.6.0": ASSETS, "v0.6.1": ASSETS_061, "v0.7.0": ASSETS_070, "v0.7.1": ASSETS_071, "v0.7.2": ASSETS_072, "v0.8.0": ASSETS_080}[args.old_version]
+    assets = {"v0.6.0": ASSETS, "v0.6.1": ASSETS_061, "v0.7.0": ASSETS_070, "v0.7.1": ASSETS_071, "v0.7.2": ASSETS_072, "v0.8.0": ASSETS_080, "v0.9.0": ASSETS_090}[args.old_version]
     name, expected = assets[args.platform]
     with tempfile.TemporaryDirectory(prefix="featheragent-upgrade-") as tmp:
         root = Path(tmp)
@@ -133,7 +140,7 @@ def main():
         run(install, env)
         if not windows:
             exe = prefix / "bin" / "featheragent"
-        if run([exe, "--version"], env).strip() != "v0.9.0":
+        if run([exe, "--version"], env).strip() != "v0.9.1":
             raise RuntimeError("Candidate version mismatch")
         run([exe, "--help"], env)
         for path, value in ((data_dir / "credentials.json", "credential-sentinel"),
@@ -160,7 +167,7 @@ def main():
         run(uninstall, env)
         if exe.exists() or (user / "sentinel").read_text(encoding="utf-8") != "user-data":
             raise RuntimeError("Uninstall failed or removed external user data")
-        print(f"PASS: published {args.old_version} payload upgraded to v0.9.0 and uninstalled", flush=True)
+        print(f"PASS: published {args.old_version} payload upgraded to v0.9.1 and uninstalled", flush=True)
 
 
 if __name__ == "__main__":

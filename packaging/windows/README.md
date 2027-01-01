@@ -1,6 +1,6 @@
 # Windows AMD64 ZIP distribution
 
-Windows AMD64 remains a **supported** platform. Native automated qualification and the maintainer-reported Windows 11 TUI/GUI checklist passed. v0.9.0 adds the Computer Use backend, but interactive Computer Use acceptance on Windows has not been completed. The implementation uses native Windows desktop APIs and remains subject to normal desktop-session permissions. See [RELEASE_NOTES_v0.9.0.md](../../RELEASE_NOTES_v0.9.0.md) and [COMPUTER_USE.md](../../COMPUTER_USE.md) for limitations. Earlier release notes retain historical platform details. The package is unsigned.
+Windows AMD64 remains a **supported** platform. Native automated qualification and the maintainer-reported Windows 11 TUI/GUI checklist passed. v0.9.1 includes the Computer Use fixes and reported Windows acceptance. Cancellation during active typing and additional DPI configurations remain unverified. The implementation uses native Windows desktop APIs and remains subject to normal desktop-session permissions. See [RELEASE_NOTES_v0.9.1.md](../../RELEASE_NOTES_v0.9.1.md) and [COMPUTER_USE.md](../../COMPUTER_USE.md) for limitations. Earlier release notes retain historical platform details. The package is unsigned.
 
 ## Build (maintainers)
 

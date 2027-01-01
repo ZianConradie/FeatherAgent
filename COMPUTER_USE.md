@@ -38,8 +38,12 @@ Native adapters operate only in the process's current authorized desktop session
 
 Linux CGO builds need PipeWire development headers (`libpipewire-0.3-dev` on Debian/Ubuntu, or the `pipewire` development package on Arch). The PipeWire C ABI is loaded dynamically, so binaries can report the capability unavailable when the runtime library is absent and retain the single-capture Screenshot portal fallback. Linux builds with CGO disabled also retain that fallback while reporting reusable capture/input unavailable. Windows and macOS do not compile or link the Wayland adapter.
 
+## Emergency Stop
+
+Stop remains latched until the gateway is restarted. Restart the gateway to re-enable Computer Use.
+
 ## Qualification
 
-Automated mock tests cover backend failures, cancellation, coordinate bounds, display selection, image handoff and image omission from serialized history. Provider tests verify multimodal request serialization. Native CI runs full Go tests and race detection on Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64. Linux X11 uses an isolated Xvfb fixture. Native desktop interaction on Windows and macOS has not been manually accepted. No purchase, message or external-account actions are part of qualification.
+Automated mock tests cover backend failures, cancellation, coordinate bounds, display selection, image handoff and image omission from serialized history. Provider tests verify multimodal request serialization. Native CI runs full Go tests and race detection on Linux AMD64, Windows AMD64, macOS AMD64 and macOS ARM64. Linux X11 uses an isolated Xvfb fixture. Windows manual acceptance passed for text replacement, multiline input, screenshot interpretation, overlay transparency, emergency Stop, cleanup and GUI responsiveness. Cancellation during active typing and additional DPI configurations remain unverified. macOS interactive acceptance remains outstanding. No purchase, message or external-account actions are part of qualification.
 
 For interactive Wayland persistence acceptance, use the opt-in `TestLiveWaylandPersistentRestoreAcrossProcessRestart` test in two separate Go processes. Run once with `FEATHER_TEST_LIVE_WAYLAND_PERSISTENT_STAGE=grant`, then again with `FEATHER_TEST_LIVE_WAYLAND_PERSISTENT_STAGE=restore`. Before stage one, arrange a harmless fixture as the only visible content and manually approve the XDG portal's screen and input consent. The restore stage must complete without another dialog. This test uses its own OS-keyring service label and removes its local token and preference after stage two. The compositor may retain a persistent grant in its own privacy settings. A separate live GUI submission check on the most recent fresh-workspace Send fix remains unverified.

@@ -2,6 +2,19 @@
 
 All notable changes for FeatherAgent are documented here.
 
+## v0.9.1 — Quality stabilization
+
+See [release notes](RELEASE_NOTES_v0.9.1.md) and [qualification](RELEASE_QUALIFICATION_V0.9.1.md).
+
+### Fixed
+- Corrected Windows Computer Use screenshot-to-desktop coordinate mapping, foreground validation, Unicode typing and line breaks. The activity overlay and Stop control avoid taking focus.
+- Improved Windows gateway credential loading, hidden command execution, application icon and installer shortcut handling.
+- Hardened session lifecycle, permission and persisted-record handling, workspace file boundaries, transport cleanup and desktop accessibility.
+
+### Qualification
+- Windows manual acceptance passed for text replacement, multiline input, screenshot interpretation, overlay transparency, emergency Stop, cleanup and GUI responsiveness.
+- Stop stays latched until gateway restart. Cancellation during active typing and additional DPI configurations remain unverified.
+
 ## v0.9.0 — Computer Use
 
 See [RELEASE_NOTES_v0.9.0.md](RELEASE_NOTES_v0.9.0.md) for platform support, limitations and upgrade notes.

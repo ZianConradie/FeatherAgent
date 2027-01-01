@@ -1,6 +1,10 @@
 # Cross-platform compatibility tracker
 
-## Current status — v0.9.0
+## Current status — v0.9.1
+
+Windows Computer Use manual acceptance passed for text replacement, multiline input, screenshot interpretation, overlay transparency, emergency Stop, cleanup and GUI responsiveness. Stop remains latched until gateway restart. Active-typing cancellation and additional DPI configurations remain unverified. See [v0.9.1 qualification](RELEASE_QUALIFICATION_V0.9.1.md).
+
+## Previous status — v0.9.0
 
 - **Linux AMD64 — supported.** Native automated qualification includes Linux package installation, upgrade and X11 fixture checks. GNOME Wayland portal capture, authorized input, persistent authorization across Gateway restart and the system-wide indicator were exercised on a controlled Arch Linux fixture. A live GUI Send check after the latest fix remains unverified.
 - **Windows AMD64 — supported.** Native tests and packaging checks pass. Computer Use uses native Windows APIs, but interactive Computer Use acceptance has not been completed on Windows 11. The installer requires a process-scoped `RemoteSigned` execution policy (or an approved equivalent).
