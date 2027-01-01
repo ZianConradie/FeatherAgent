@@ -1,11 +1,33 @@
 # FeatherAgent PR #21 Windows AMD64 manual acceptance checklist
 
+## Final qualification status
+
+The user reported Windows manual acceptance passed for text replacement,
+multiline input, screenshot interpretation, overlay transparency, emergency
+Stop, overlay cleanup, and GUI responsiveness. The report applies to the
+PR #21 acceptance workflow. The exact tested build and DPI settings were not
+provided in the report.
+
+Emergency Stop intentionally remains latched until the gateway is restarted.
+Restart the gateway to re-enable Computer Use. Automatic recovery is not
+implemented.
+
+The following cases remain unverified and require follow-up qualification
+
+- Cancellation during active typing, including key release and cleanup.
+- Additional DPI configurations, including mixed scaling across displays.
+
+Earlier checklist instructions and qualification results below are historical.
+The reported emergency Stop check does not establish general cancellation
+coverage.
+
+
 **Qualified source:** PR #21 branch `codex/quality-stabilization`; the exact commit and workflow run are recorded in `build-info.txt` in the downloaded artifact.
 **Prior hosted CI:** run [52983349810](https://github.com/ZianConradie/FeatherAgent/actions/runs/52983349810) passed shared qualification plus Linux AMD64, Windows AMD64, macOS AMD64, and macOS ARM64.
 **Test package:** `FeatherAgent-windows-amd64.zip` and `FeatherAgent-windows-amd64.zip.sha256`, built natively on Windows by `.github/workflows/windows-test-package.yml`.
 **SHA-256:** compare `Get-FileHash` output with `FeatherAgent-windows-amd64.zip.sha256` (or `build-info.txt`).
 
-No merge, issue closure, or release publication was performed. The branch, backups, and stash are unchanged.
+This checklist records qualification history. PR #21 was submitted for merge without a release or tag.
 
 ## Before you begin
 

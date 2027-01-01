@@ -1,5 +1,16 @@
 # FeatherAgent quality audit resolution
 
+## PR #21 final qualification
+
+Windows manual acceptance was reported passed for text replacement,
+multiline input, screenshot interpretation, overlay transparency, emergency
+Stop, overlay cleanup, and GUI responsiveness. Stop remains latched until
+gateway restart by design. Cancellation during active typing and additional
+DPI configurations remain unverified. See
+[the Windows acceptance record](windows-manual-acceptance-pr21.md).
+
+The historical findings below describe earlier qualification states.
+
 ## Windows stabilization follow-up
 
 The Windows production input path was exercised against a disposable foreground
