@@ -212,3 +212,24 @@ The latest hosted PR #21 run on `0acea1b` was [52972966669](https://github.com/Z
 4. The native X11 screenshot full-path test was skipped locally without Xvfb and is qualified by the Linux CI lane (Xvfb installed) as part of run 52981018290; local reproduction still requires Xvfb.
 5. The 200-turn endurance harness is a bounded synthetic check, not multi-hour or real-provider latency evidence; broader adversarial security/privacy review remains incomplete.
 6. GitHub issues #17, #19, and #20 still require native Windows acceptance; no issue was closed based only on source or CI checks.
+
+## Windows focus and coordinate follow-up
+
+The failed GUI session recorded a 1280×720 screenshot with desktop bounds
+1920×1080, then a click at (855,99), Ctrl+A and a typing action. The old tool
+passed the click straight to native input. The screenshot point corresponds to
+desktop (1282,148), while the actual click corresponded to image (570,66).
+The reported GUI selection is consistent with that misdirected click.
+Historical events did not record foreground HWNDs or process IDs.
+
+The tool now maps screenshot pixels using the captured image dimensions and
+display bounds. Native Windows keyboard input requires the same window and
+process that acquired foreground after the last successful left click.
+FeatherAgent windows and unidentified windows are rejected. Input results
+include native coordinates and foreground identities before and after each
+action. The Windows Stop control now uses a native non-activating window.
+Its focus behavior is covered by an opt-in native test.
+
+The prior Wails Show path used SW_SHOW, which can activate a window.
+The native Stop path uses SW_SHOWNOACTIVATE. Focus stealing in the failed
+historical run could not be established from the available records.

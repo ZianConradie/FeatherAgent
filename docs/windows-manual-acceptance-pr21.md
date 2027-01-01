@@ -148,3 +148,15 @@ Computer Use action. Record actual results and keep unrelated windows off screen
 
 The remaining acceptance scenarios below cover installation, settings,
 permissions, sessions and accessibility.
+
+## Windows focus and scaling acceptance
+
+1. Place FeatherAgent on the left and a disposable Notepad document on the right.
+2. In FeatherAgent request a screenshot, click the Notepad text area, press
+   Ctrl+A, type `FeatherAgent Computer Use works!`, then capture a screenshot.
+3. Approve each intended action in Manual mode. Check that Notepad contains
+   exactly the replacement and FeatherAgent has no selected transcript text.
+4. Inspect each input result for desktop coordinates and matching foreground
+   window and process IDs. A changed foreground must reject keyboard input.
+5. Repeat at 1920×1080 and with a scaled display. Check that Stop never takes
+   foreground focus and that clicking Stop ends input promptly.
