@@ -29,19 +29,20 @@ type computerUseCall struct {
 }
 
 type computerUseIndicator struct {
-	mu        sync.Mutex
-	fileMu    sync.Mutex
-	app       *application.App
-	stopAllFn func() error
-	calls     map[string]computerUseCall
-	completed map[string]bool
-	full      map[string]application.Window
-	native    map[string]indicatorOverlay
-	bounds    map[string]application.Rect
-	stop      application.Window
-	closed    bool
-	stopToken string
-	watchOnce sync.Once
+	mu         sync.Mutex
+	fileMu     sync.Mutex
+	app        *application.App
+	stopAllFn  func() error
+	calls      map[string]computerUseCall
+	completed  map[string]bool
+	full       map[string]application.Window
+	native     map[string]indicatorOverlay
+	bounds     map[string]application.Rect
+	stop       application.Window
+	nativeStop indicatorOverlay
+	closed     bool
+	stopToken  string
+	watchOnce  sync.Once
 }
 
 const computerUseFeedbackLifetime = 3 * time.Second
@@ -329,6 +330,21 @@ func (i *computerUseIndicator) showWindowsLocked() application.Window {
 	for _, overlay := range i.native {
 		overlay.show()
 	}
+	if runtime.GOOS == "windows" {
+		if i.nativeStop == nil {
+			screen := i.app.Screen.GetPrimary()
+			if screen == nil {
+				screen = screens[0]
+			}
+			if stop, ok := newNativeIndicatorStop(screen.Bounds, func() { _ = i.stopAll() }); ok {
+				i.nativeStop = stop
+			}
+		}
+		if i.nativeStop != nil {
+			i.nativeStop.show()
+			return nil
+		}
+	}
 	if i.stop == nil {
 		screen := i.app.Screen.GetPrimary()
 		if screen == nil {
@@ -375,6 +391,9 @@ func (i *computerUseIndicator) updateWindowsLocked(call computerUseCall) {
 }
 
 func (i *computerUseIndicator) hideWindowsLocked() {
+	if i.nativeStop != nil {
+		i.nativeStop.hide()
+	}
 	for _, overlay := range i.native {
 		overlay.hide()
 	}
@@ -393,6 +412,9 @@ func (i *computerUseIndicator) close() {
 		return
 	}
 	i.closed = true
+	if i.nativeStop != nil {
+		i.nativeStop.close()
+	}
 	for _, overlay := range i.native {
 		overlay.close()
 	}
