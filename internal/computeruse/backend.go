@@ -49,6 +49,7 @@ type Action struct {
 	Keys    []string `json:"keys,omitempty"`
 }
 type Result struct {
+	InputContext     *InputContext   `json:"input_context,omitempty"`
 	OK               bool            `json:"ok"`
 	Action           string          `json:"action"`
 	Message          string          `json:"message,omitempty"`
@@ -89,9 +90,11 @@ type AuthorizationState struct {
 }
 
 type nativeLifecycle struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	stopped atomic.Bool
+	ctx            context.Context
+	cancel         context.CancelFunc
+	stopped        atomic.Bool
+	inputTarget    atomic.Uintptr
+	inputTargetPID atomic.Uint32
 }
 
 func newNativeLifecycle() *nativeLifecycle {
