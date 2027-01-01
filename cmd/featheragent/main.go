@@ -40,6 +40,25 @@ func main() {
 	}
 }
 
+// loadEntryCredentials loads the private credentials.sh file for entry points
+// that start or use the gateway. Environment variables still take precedence,
+// and commands that never contact a provider (version, setup, gateway status,
+// stop) leave the credential store alone.
+func loadEntryCredentials(args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	switch args[0] {
+	case "desktop", "--gateway-service", "--gateway-internal":
+		return config.LoadCredentials()
+	case "gateway":
+		if len(args) > 1 && (args[1] == "start" || args[1] == "restart") {
+			return config.LoadCredentials()
+		}
+	}
+	return nil
+}
+
 func run(args []string, stdout, stderr io.Writer) error {
 	// Support `featheragent setup` as a direct subcommand in addition to the
 	// --setup flag; flags.Parse would otherwise treat it as a prompt.
@@ -48,6 +67,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return errors.New("version does not accept arguments")
 		}
 		_, err := fmt.Fprintln(stdout, version)
+		return err
+	}
+	if err := loadEntryCredentials(args); err != nil {
 		return err
 	}
 	if len(args) > 0 && args[0] == "desktop" {

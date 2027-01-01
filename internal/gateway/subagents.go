@@ -56,6 +56,7 @@ func (g *Gateway) attachSubagents(e *entry, m *subagents.Manager) {
 			rec.WorkerTask = w.Task
 			rec.WorkerStatus = string(w.Status())
 		}
+		rec = redactSessionRecord(rec, e.redact)
 		return e.session.Store.Append(e.session.Session.ID, rec)
 	})
 	m.SetWorkerHandler(func(w *subagents.Worker) { g.attachWorker(e, m, w) })
@@ -98,14 +99,14 @@ func (g *Gateway) attachWorker(e *entry, m *subagents.Manager, w *subagents.Work
 	if w.Permissions != nil {
 		w.Permissions.Broker().SetPendingHandler(func(a *permissions.Approval) {
 			if a != nil {
-				g.registerInteraction(e, e.session.Session.ID, "subagent-"+w.ID, w.ID, InteractionApproval, a.Info.ToolName, redactText(a.Info.Reason, e.redact), nil, a, nil)
+				g.registerInteraction(e, e.session.Session.ID, "subagent-"+w.ID, w.ID, InteractionApproval, a.Info.ToolName, a.Info.Reason, a.Info.Arguments, nil, a, nil)
 			}
 		})
 	}
 	if w.Clarifications != nil {
 		w.Clarifications.SetPendingHandler(func(c *interaction.Request) {
 			if c != nil {
-				g.registerInteraction(e, e.session.Session.ID, "subagent-"+w.ID, w.ID, InteractionClarification, "", "", c.Questions, nil, c)
+				g.registerInteraction(e, e.session.Session.ID, "subagent-"+w.ID, w.ID, InteractionClarification, "", "", "", c.Questions, nil, c)
 			}
 		})
 	}

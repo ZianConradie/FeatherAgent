@@ -64,3 +64,17 @@ The documentation push run [51537308651](https://github.com/ZianConradie/Feather
 An independent comparison with the original v0.8.0 workflow found that the initial optimization had moved the complete Go suite and race detector to Linux only. That removed full-suite and race execution from Windows AMD64, macOS AMD64 and macOS ARM64. The final workflow restores both commands on every native runner. Frontend checks, vet, module verification, Go build and vulnerability scanning remain in the shared Linux job. The measurements above predate this correction and should be treated as exploratory timings, not as the final like-for-like result. Final native and merged-main timings are recorded in the pull request and workflow run.
 
 The final subagent test also signals when its holding provider starts before queuing the parent message. This keeps the worker in its active model round until the mailbox assertion completes, avoiding a race with cancellation while preserving the message delivery assertion.
+
+## v0.9.0 stabilization PR baseline
+
+PR #21 head `aa028aa` passed [run 52679856504](https://github.com/ZianConradie/FeatherAgent/actions/runs/52679856504) on 2026-12-30. Workflow wall time was 10m36s. Job execution times were 1m22s for shared Go/frontend qualification, 10m31s for Linux AMD64, 6m52s for Windows AMD64, 9m18s for macOS AMD64, and 6m03s for macOS ARM64. The tagged-artifact job was skipped because this was a pull-request run. This is a baseline for the current stabilization workflow and includes platform tests and packaging checks added after the earlier optimization measurements above.
+
+
+## Current continuation status
+
+The latest integrated worktree has not yet produced a new hosted workflow run. Run 52679856504 remains the baseline above. Continuation changes add Windows PowerShell 5.1 and PowerShell Core checks for drive-root and UNC-root install rejection, an npm `ws` override, and refreshed frontend assets. Record updated shared and native job timings only after the new run completes.
+
+The continuation head `9ad5744` passed run [52964356120](https://github.com/ZianConradie/FeatherAgent/actions/runs/52964356120) on 2026-12-31. Workflow wall time was 16m33s. Job execution was 1m37s for shared Go/frontend qualification, 11m07s for Linux AMD64, 9m57s for Windows AMD64, 16m27s for macOS AMD64, and 8m41s for macOS ARM64. All shared and native jobs passed. The macOS AMD64 lane was the longest. The tag-only artifact job was skipped for this pull-request run. GitHub emitted a non-failing Node.js 20 deprecation annotation for actions/checkout@v4, actions/setup-go@v5, and actions/setup-node@v4.
+
+
+The later dialog-accessibility follow-up changes focus handling and embedded frontend assets. Its local frontend qualification reports 125 passing tests, zero Svelte/TypeScript warnings, a successful production build, and zero high-severity npm advisories. A new hosted run for this exact head is required.

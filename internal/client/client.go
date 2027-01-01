@@ -44,6 +44,7 @@ type Question struct {
 }
 type Interaction struct {
 	ID, SessionID, TurnID, AgentID, Kind, ToolName, Reason string
+	Arguments                                              string
 	Questions                                              []Question
 	CreatedAt                                              time.Time
 }
@@ -55,20 +56,21 @@ type Goal = gateway.GoalView
 type GoalUpdate = gateway.GoalUpdate
 
 type Snapshot struct {
-	Todo           *tools.TodoState
-	ActiveTurnID   string
-	ExecutionState gateway.ExecutionState
-	MCP            []mcp.Status
-	ContextUsage   gateway.ContextUsage
-	Queue          QueueState
-	SideQuestions  []SideQuestion
-	Goal           *Goal
-	Subagents      []Subagent
-	Session        Session
-	Messages       []Message
-	Interactions   []Interaction
-	Configuration  *Config
-	Sequence       uint64
+	Todo             *tools.TodoState
+	ActiveTurnID     string
+	ExecutionState   gateway.ExecutionState
+	ActiveStreamText string
+	MCP              []mcp.Status
+	ContextUsage     gateway.ContextUsage
+	Queue            QueueState
+	SideQuestions    []SideQuestion
+	Goal             *Goal
+	Subagents        []Subagent
+	Session          Session
+	Messages         []Message
+	Interactions     []Interaction
+	Configuration    *Config
+	Sequence         uint64
 }
 type Message struct {
 	Role, Content    string
@@ -440,7 +442,7 @@ func convertEvents(in <-chan gateway.Event, done <-chan struct{}) <-chan Event {
 	return out
 }
 func copySnapshot(s gateway.Snapshot) Snapshot {
-	o := Snapshot{ActiveTurnID: s.ActiveTurnID, ExecutionState: s.ExecutionState, MCP: append([]mcp.Status(nil), s.MCP...), Session: meta(s.Session), Sequence: s.Sequence, ContextUsage: s.ContextUsage, Subagents: append([]Subagent(nil), s.Subagents...), Queue: QueueState{Paused: s.Queue.Paused, Messages: append([]QueuedMessage(nil), s.Queue.Messages...)}, SideQuestions: append([]SideQuestion(nil), s.SideQuestions...), Todo: s.Todo}
+	o := Snapshot{ActiveTurnID: s.ActiveTurnID, ExecutionState: s.ExecutionState, ActiveStreamText: s.ActiveStreamText, MCP: append([]mcp.Status(nil), s.MCP...), Session: meta(s.Session), Sequence: s.Sequence, ContextUsage: s.ContextUsage, Subagents: append([]Subagent(nil), s.Subagents...), Queue: QueueState{Paused: s.Queue.Paused, Messages: append([]QueuedMessage(nil), s.Queue.Messages...)}, SideQuestions: append([]SideQuestion(nil), s.SideQuestions...), Todo: s.Todo}
 	o.Goal = cloneGoal(s.Goal)
 	if s.Configuration != nil {
 		cfg := *s.Configuration
@@ -498,7 +500,7 @@ func cloneIntegrationMap(x map[string]config.Integration) map[string]config.Inte
 	return y
 }
 func convertInteraction(i gateway.Interaction) Interaction {
-	o := Interaction{ID: i.ID, SessionID: i.SessionID, TurnID: i.TurnID, AgentID: i.AgentID, Kind: string(i.Kind), ToolName: i.ToolName, Reason: i.Reason, CreatedAt: i.CreatedAt}
+	o := Interaction{ID: i.ID, SessionID: i.SessionID, TurnID: i.TurnID, AgentID: i.AgentID, Kind: string(i.Kind), ToolName: i.ToolName, Reason: i.Reason, Arguments: i.Arguments, CreatedAt: i.CreatedAt}
 	for _, q := range i.Questions {
 		o.Questions = append(o.Questions, Question{q.Question, append([]string(nil), q.Choices...)})
 	}

@@ -412,7 +412,7 @@ func TestInteractionConcurrentResponsesAreExactlyOnce(t *testing.T) {
 	e.active = turn
 	e.mu.Unlock()
 	manager.Broker().SetPendingHandler(func(a *permissions.Approval) {
-		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, nil, a, nil)
+		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, a.Info.Arguments, nil, a, nil)
 	})
 	done := make(chan struct{})
 	go func() {
@@ -455,6 +455,31 @@ func TestInteractionConcurrentResponsesAreExactlyOnce(t *testing.T) {
 	}
 	close(turn.done)
 	e.mu.Lock()
+	e.active = nil
+	e.mu.Unlock()
+}
+
+func TestPendingApprovalPublishesToolArguments(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	e := g.sessions[s.Session.ID]
+	turn := &turn{id: "approval-details", done: make(chan struct{})}
+	e.mu.Lock()
+	e.active = turn
+	e.mu.Unlock()
+	args := `{"path":"notes/fixture.txt","content":"synthetic"}`
+	a := &permissions.Approval{Info: permissions.ApprovalInfo{ToolName: "write_file", Arguments: args, Reason: "manual mode requires approval"}}
+	g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, a.Info.Arguments, nil, a, nil)
+	pending, err := g.PendingInteractions(s.Session.ID)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending interactions = %v, %v", pending, err)
+	}
+	if pending[0].ToolName != "write_file" || pending[0].Arguments != args {
+		t.Fatalf("approval details were lost: %+v", pending[0])
+	}
+	e.mu.Lock()
+	delete(e.pending, pending[0].ID)
+	delete(e.interactionHistory, pending[0].ID)
 	e.active = nil
 	e.mu.Unlock()
 }
@@ -573,7 +598,7 @@ func TestClarificationInteractionAndSubagentIdentity(t *testing.T) {
 	e.active = turn
 	e.mu.Unlock()
 	b.SetPendingHandler(func(c *interaction.Request) {
-		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionClarification, "", "", c.Questions, nil, c)
+		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionClarification, "", "", "", c.Questions, nil, c)
 	})
 	done := make(chan struct{})
 	go func() {
@@ -896,6 +921,80 @@ type barrierProvider struct {
 	release <-chan struct{}
 	seen    chan<- string
 	failure error
+}
+
+type activePrefixProvider struct {
+	started chan<- struct{}
+	release <-chan struct{}
+}
+
+func (p activePrefixProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	events := make(chan agent.StreamEvent, 2)
+	errors := make(chan error)
+	go func() {
+		defer close(events)
+		defer close(errors)
+		events <- agent.StreamEvent{TextDelta: "published prefix"}
+		select {
+		case p.started <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return
+		}
+		events <- agent.StreamEvent{Finish: true}
+	}()
+	return events, errors
+}
+
+func TestGatewaySnapshotCapturesPublishedActiveStreamPrefix(t *testing.T) {
+	g, dir := testGateway(t)
+	s, _ := g.Create(context.Background(), dir)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	s.Agent.Provider = activePrefixProvider{started: started, release: release}
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	h, err := g.Start(context.Background(), s.Session.ID, "hold stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case event := <-sub.Events:
+			if event.Event.Type != agent.EventTextDelta {
+				continue
+			}
+			if event.Event.Text != "published prefix" {
+				t.Fatalf("published text=%q", event.Event.Text)
+			}
+			goto published
+		case <-deadline:
+			t.Fatal("timed out waiting for the published stream prefix")
+		}
+	}
+
+published:
+	snapshot, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapshot.Close()
+	if snapshot.Snapshot.ExecutionState != ExecutionRunning || snapshot.Snapshot.ActiveStreamText != "published prefix" {
+		t.Fatalf("active snapshot stream=%q state=%q", snapshot.Snapshot.ActiveStreamText, snapshot.Snapshot.ExecutionState)
+	}
+	close(release)
+	if result := await(t, h); result.Err != nil {
+		t.Fatalf("held stream result: %v", result.Err)
+	}
 }
 
 func (p barrierProvider) Stream(ctx context.Context, r agent.Request) (<-chan agent.StreamEvent, <-chan error) {
@@ -1822,7 +1921,7 @@ func TestGatewayClientBoundaryRedactsSyntheticCredentials(t *testing.T) {
 	approvalManager := permissions.New(permissions.ModeManual)
 	approvalManager.SetPrompter(approvalManager.Broker())
 	approvalManager.Broker().SetPendingHandler(func(a *permissions.Approval) {
-		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, nil, a, nil)
+		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, a.Info.Arguments, nil, a, nil)
 	})
 	approvalDone := make(chan struct{})
 	go func() {
@@ -1985,7 +2084,7 @@ func TestClarificationRedactionPreservesQuestionsAndChoices(t *testing.T) {
 			t.Fatal("clarification request not queued")
 		}
 	}
-	g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionClarification, "", "", questions, nil, request)
+	g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionClarification, "", "", "", questions, nil, request)
 	pending, err := g.PendingInteractions(s.Session.ID)
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("pending=%+v err=%v", pending, err)
@@ -2278,7 +2377,11 @@ func TestSnapshotExecutionStateSharesSequencedTurnLifecycle(t *testing.T) {
 	}
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
-	rt.Agent.Provider = &gatewayBlockingProvider{entered: entered, release: release}
+	provider := &gatewayBlockingProvider{entered: entered, release: release, ignoreCancel: true}
+	rt.Agent.Provider = provider
+	var releaseOnce sync.Once
+	releaseProvider := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseProvider()
 	sub, err := g.Subscribe(rt.Session.ID, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -2309,6 +2412,9 @@ func TestSnapshotExecutionStateSharesSequencedTurnLifecycle(t *testing.T) {
 	if started.TurnID != active.Snapshot.ActiveTurnID {
 		t.Fatalf("snapshot turn %q differs from event %q", active.Snapshot.ActiveTurnID, started.TurnID)
 	}
+	if !provider.waiting.Load() {
+		t.Fatal("provider stopped blocking before cancellation")
+	}
 	if err := g.Cancel(rt.Session.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -2321,8 +2427,12 @@ func TestSnapshotExecutionStateSharesSequencedTurnLifecycle(t *testing.T) {
 	}
 	active.Close()
 	cancelling.Close()
-	close(release)
-	_ = <-handle.Result
+	releaseProvider()
+	select {
+	case <-handle.Result:
+	case <-time.After(time.Second):
+		t.Fatal("cancelled turn did not return a result")
+	}
 	deadline := time.After(time.Second)
 	for {
 		idle, err := g.Subscribe(rt.Session.ID, 0)
@@ -2343,22 +2453,33 @@ func TestSnapshotExecutionStateSharesSequencedTurnLifecycle(t *testing.T) {
 }
 
 type gatewayBlockingProvider struct {
-	entered chan struct{}
-	release <-chan struct{}
+	entered      chan struct{}
+	release      <-chan struct{}
+	waiting      atomic.Bool
+	ignoreCancel bool
 }
 
 func (p *gatewayBlockingProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
 	out := make(chan agent.StreamEvent, 1)
 	errs := make(chan error, 1)
+	p.waiting.Store(true)
 	select {
 	case p.entered <- struct{}{}:
 	default:
 	}
-	select {
-	case <-p.release:
+	if p.ignoreCancel {
+		<-p.release
+		p.waiting.Store(false)
 		out <- agent.StreamEvent{TextDelta: "ok", Finish: true}
-	case <-ctx.Done():
-		errs <- ctx.Err()
+	} else {
+		select {
+		case <-p.release:
+			p.waiting.Store(false)
+			out <- agent.StreamEvent{TextDelta: "ok", Finish: true}
+		case <-ctx.Done():
+			p.waiting.Store(false)
+			errs <- ctx.Err()
+		}
 	}
 	close(out)
 	close(errs)
@@ -2409,5 +2530,132 @@ func TestPresentationSnapshotEventsCarryFreshContextUsage(t *testing.T) {
 		case <-deadline:
 			t.Fatalf("timed out waiting for turn events (snapshots=%d usage=%d)", snapshots, usageAttached)
 		}
+	}
+}
+
+func TestApprovalInteractionRedactsArgumentsAtRegistration(t *testing.T) {
+	g, dir := testGateway(t)
+	s, err := g.Create(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "ApprovalCredential-4x9zQ7"
+	const jsonSecret = "json-key-secret-77"
+	e := g.sessions[s.Session.ID]
+	turn := &turn{id: "redacted-arguments-turn", done: make(chan struct{})}
+	e.mu.Lock()
+	e.active = turn
+	e.redact = newRedactor(secret)
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		if e.active == turn {
+			e.active = nil
+		}
+		e.mu.Unlock()
+		close(turn.done)
+	}()
+	sub, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	manager := permissions.New(permissions.ModeManual)
+	manager.SetPrompter(manager.Broker())
+	manager.Broker().SetPendingHandler(func(a *permissions.Approval) {
+		if a == nil {
+			return
+		}
+		g.registerInteraction(e, s.Session.ID, turn.id, "", InteractionApproval, a.Info.ToolName, a.Info.Reason, a.Info.Arguments, nil, a, nil)
+	})
+	args := `{"command":"echo ` + secret + `","api_key":"` + jsonSecret + `"}`
+	type approvalResult struct {
+		allowed bool
+		err     error
+	}
+	approvalDone := make(chan approvalResult, 1)
+	go func() {
+		allowed, err := manager.Broker().Approve(context.Background(), permissions.ApprovalInfo{ToolName: "write_file", Arguments: args, Reason: "approval for token=" + secret})
+		approvalDone <- approvalResult{allowed: allowed, err: err}
+	}()
+	deadline := time.After(time.Second)
+	var pending []Interaction
+	for len(pending) == 0 {
+		pending, err = g.PendingInteractions(s.Session.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-deadline:
+			t.Fatal("approval interaction was not registered")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if len(pending) != 1 {
+		t.Fatalf("pending=%+v", pending)
+	}
+	item := pending[0]
+	if strings.Contains(item.Arguments, secret) || strings.Contains(item.Arguments, jsonSecret) {
+		t.Fatalf("secret leaked in pending arguments: %q", item.Arguments)
+	}
+	if strings.Contains(item.Reason, secret) || !strings.Contains(item.Reason, "approval for") {
+		t.Fatalf("pending reason not safely redacted: %q", item.Reason)
+	}
+	if !strings.Contains(item.Arguments, "[REDACTED]") {
+		t.Fatalf("pending arguments missing redaction marker: %q", item.Arguments)
+	}
+	e.mu.Lock()
+	history, ok := e.interactionHistory[item.ID]
+	e.mu.Unlock()
+	if !ok {
+		t.Fatalf("interaction history missing entry %s", item.ID)
+	}
+	if strings.Contains(history.Arguments, secret) || strings.Contains(history.Arguments, jsonSecret) {
+		t.Fatalf("secret leaked in interaction history arguments: %q", history.Arguments)
+	}
+	if strings.Contains(history.Reason, secret) {
+		t.Fatalf("secret leaked in interaction history reason: %q", history.Reason)
+	}
+	var foundRequested bool
+	for !foundRequested {
+		select {
+		case ev := <-sub.Events:
+			if ev.Event.Type != agent.EventInteractionRequested {
+				continue
+			}
+			foundRequested = true
+			data := string(ev.Event.Data)
+			if strings.Contains(data, secret) || strings.Contains(data, jsonSecret) {
+				t.Fatalf("secret leaked in published interaction event: %s", data)
+			}
+			if !strings.Contains(data, "[REDACTED]") {
+				t.Fatalf("published interaction event missing redaction marker: %s", data)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("interaction requested event was not published")
+		}
+	}
+	snap, err := g.Subscribe(s.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	if len(snap.Snapshot.Interactions) != 1 {
+		t.Fatalf("snapshot interactions=%+v", snap.Snapshot.Interactions)
+	}
+	if strings.Contains(snap.Snapshot.Interactions[0].Arguments, secret) || strings.Contains(snap.Snapshot.Interactions[0].Arguments, jsonSecret) {
+		t.Fatalf("secret leaked in snapshot interaction: %+v", snap.Snapshot.Interactions[0])
+	}
+	if err := g.RespondApproval(s.Session.ID, turn.id, item.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-approvalDone:
+		if result.err != nil || !result.allowed {
+			t.Fatalf("approval resolution failed: allowed=%v err=%v", result.allowed, result.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("approval was not resolved after response")
 	}
 }

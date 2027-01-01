@@ -73,8 +73,12 @@ type Policy struct {
 	Offline             bool
 	AllowPrivateNetwork bool
 	TLSCAFile           string
-	// Resolver permits controlled DNS environments. The default is the system resolver.
-	Resolver *net.Resolver
+	// Resolver permits controlled DNS environments. The default is the system
+	// resolver. Every returned address is checked before the numeric address is
+	// dialed, preventing a hostname from being resolved again after validation.
+	Resolver interface {
+		LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
+	}
 }
 
 // CheckOffline returns ErrOffline when offline mode is enabled.

@@ -668,27 +668,32 @@ func (m *Model) startClientTurn(text string) tea.Cmd {
 			return nil
 		}
 	}
-	// Subscription exists before admission; snapshot sequence establishes the cursor.
-	m.clearCompletedPanes()
-	// Add user message to chat immediately so user sees their prompt
-	m.addChatMessage("user", text)
-	// Scroll chat to show the new message
-	if chatPane := m.panes.Panes[ChatPaneID]; chatPane != nil {
-		chatPane.Scroll = -1 // Follow bottom
-	}
+	// Admit the turn before rendering the prompt as accepted. Start returns as
+	// soon as the gateway has admitted the turn, before provider generation.
 	api, id := m.executionAPI, m.executionSession
+	turn, err := api.Start(context.Background(), id, text)
+	if err != nil {
+		m.status = err.Error()
+		_ = m.setInputValue(text)
+		return nil
+	}
+	return m.acceptClientTurn(text, turn)
+}
+
+func (m *Model) acceptClientTurn(text string, turn client.Turn) tea.Cmd {
+	id := m.executionSession
+	m.clearCompletedPanes()
+	m.addChatMessage("user", text)
+	if chatPane := m.panes.Panes[ChatPaneID]; chatPane != nil {
+		chatPane.Scroll = -1
+	}
 	m.clientTurnStarted = true
 	m.turnActive = true
 	m.status = "working"
 	m.agentState = "THINKING"
 	return func() tea.Msg {
-		turn, err := api.Start(context.Background(), id, text)
-		if err != nil {
-			return clientResultMsg{session: id, result: agent.Result{Err: err}}
+		for range turn.Events { // authoritative rendering comes only through subscription
 		}
-		for ev := range turn.Events {
-			_ = ev
-		} // authoritative rendering comes only through subscription
 		if turn.Result == nil {
 			return clientResultMsg{session: id}
 		}
@@ -827,14 +832,21 @@ func (m *Model) consumeClientEvent(wrapped client.Event) tea.Cmd {
 	}
 	if ev.Type == agent.EventInteractionRequested {
 		var wire struct {
-			ID, SessionID, TurnID, AgentID, Kind, ToolName, Reason string
-			Questions                                              []struct {
-				Question string
-				Choices  []string
+			ID        string `json:"id"`
+			SessionID string `json:"session_id"`
+			TurnID    string `json:"turn_id"`
+			AgentID   string `json:"agent_id"`
+			Kind      string `json:"kind"`
+			ToolName  string `json:"tool_name"`
+			Reason    string `json:"reason"`
+			Arguments string `json:"arguments"`
+			Questions []struct {
+				Question string   `json:"question"`
+				Choices  []string `json:"choices"`
 			}
 		}
 		if json.Unmarshal(ev.Data, &wire) == nil {
-			item := client.Interaction{ID: wire.ID, SessionID: wire.SessionID, TurnID: wire.TurnID, AgentID: wire.AgentID, Kind: wire.Kind, ToolName: wire.ToolName, Reason: wire.Reason}
+			item := client.Interaction{ID: wire.ID, SessionID: wire.SessionID, TurnID: wire.TurnID, AgentID: wire.AgentID, Kind: wire.Kind, ToolName: wire.ToolName, Reason: wire.Reason, Arguments: wire.Arguments}
 			for _, q := range wire.Questions {
 				item.Questions = append(item.Questions, client.Question{Question: q.Question, Options: q.Choices})
 			}
@@ -983,7 +995,7 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 			p.renderCache = nil
 			m.chatAssistantClosed = false
 
-			m.restoreClientHistoryRecords(p, history)
+			m.restoreClientHistoryRecords(p, trimHistoryToSnapshotStream(history, snapshot))
 			if m.chatFollow {
 				p.Scroll = -1
 			}
@@ -1023,6 +1035,64 @@ func (m *Model) applyClientSnapshotState(snapshot client.Snapshot, restoreHistor
 	}
 }
 
+// trimHistoryToSnapshotStream removes text records that were persisted before
+// their corresponding gateway event advanced the snapshot sequence. A history
+// read can race that publish, so the same delta may otherwise appear in both
+// the restored transcript and the stream that follows this snapshot.
+func trimHistoryToSnapshotStream(records []client.HistoryRecord, snapshot client.Snapshot) []client.HistoryRecord {
+	if (snapshot.ExecutionState != gateway.ExecutionRunning && snapshot.ExecutionState != gateway.ExecutionCancelling) || snapshot.ActiveTurnID == "" {
+		return records
+	}
+	streamPrefix := snapshot.ActiveStreamText
+	if streamPrefix == "" {
+		return records
+	}
+	turnKey := ""
+	for _, record := range records {
+		if record.Type == "user_message" {
+			turnKey = record.ID
+		}
+	}
+	if turnKey == "" {
+		return records
+	}
+	start := 0
+	for i, record := range records {
+		if record.TurnID == turnKey && (record.Type == "response_reset" || record.Type == "tool_calls" || record.Type == "compaction") {
+			start = i + 1
+		}
+	}
+	var persisted strings.Builder
+	for _, record := range records[start:] {
+		if record.TurnID == turnKey && record.Type == "assistant_delta" {
+			persisted.WriteString(record.Content)
+		}
+	}
+	if persisted.Len() <= len(streamPrefix) || !strings.HasPrefix(persisted.String(), streamPrefix) {
+		return records
+	}
+
+	remaining := len(streamPrefix)
+	trimmed := make([]client.HistoryRecord, 0, len(records))
+	for i, record := range records {
+		if i < start || record.TurnID != turnKey || record.Type != "assistant_delta" {
+			trimmed = append(trimmed, record)
+			continue
+		}
+		if remaining >= len(record.Content) {
+			remaining -= len(record.Content)
+			trimmed = append(trimmed, record)
+			continue
+		}
+		if remaining > 0 {
+			record.Content = record.Content[:remaining]
+			trimmed = append(trimmed, record)
+			remaining = 0
+		}
+	}
+	return trimmed
+}
+
 func (m *Model) showClientInteraction(item client.Interaction) {
 	if item.SessionID != "" && item.SessionID != m.executionSession {
 		return
@@ -1047,7 +1117,7 @@ func (m *Model) presentClientInteraction(item client.Interaction) {
 	m.pendingClientInteraction = &item
 	switch item.Kind {
 	case string(gateway.InteractionApproval):
-		approval := &permissions.Approval{Info: permissions.ApprovalInfo{ToolName: item.ToolName, Reason: item.Reason}}
+		approval := &permissions.Approval{Info: permissions.ApprovalInfo{ToolName: item.ToolName, Arguments: item.Arguments, Reason: item.Reason}}
 		m.approval = approval
 		m.overlay = approvalOverlay(approval, 0)
 		m.approvalChoice = 0
@@ -1949,8 +2019,8 @@ func (m *Model) handleKeyMsg(msg tea.KeyMsg) tea.Cmd {
 		}
 	case "enter":
 		text := strings.TrimSpace(m.input.Value())
-		m.resetInput()
 		if text != "" {
+			m.resetInput()
 			return m.handleInput(text)
 		}
 		return nil

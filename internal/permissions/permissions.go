@@ -202,6 +202,9 @@ func (m *Manager) Authorize(ctx context.Context, request agent.PermissionRequest
 	case ModeBypass:
 		return allow("bypass mode")
 	case ModePlan:
+		if request.ToolName == "load_tool" {
+			return deny("plan mode blocks MCP integration discovery and loading")
+		}
 		if request.ToolName == "terminal" {
 			return deny("plan mode terminal execution is disabled until sandbox Unix socket isolation is hardened")
 		}

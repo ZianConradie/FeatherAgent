@@ -298,3 +298,243 @@ func TestFileSystemResolveRejectsEscapes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFileSystemResolveAllowsAbsolutePathsInsideWorkspace(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "nested", "fixture.txt")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := NewFileSystem(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := fs.resolve(path)
+	if err != nil {
+		t.Fatalf("resolve in-workspace absolute path: %v", err)
+	}
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := filepath.Join(canonicalRoot, rel)
+	if resolved != expected {
+		t.Fatalf("resolved path = %q, want canonical path %q", resolved, expected)
+	}
+	outside := filepath.Join(t.TempDir(), "fixture.txt")
+	if _, err := fs.resolve(outside); err == nil {
+		t.Fatal("absolute path outside workspace unexpectedly allowed")
+	}
+}
+
+func TestProtectedPathMatchesCaseInsensitiveWindowsNames(t *testing.T) {
+	for _, path := range []string{
+		"project/.SSH/id_ed25519",
+		"project/.SSH/config",
+		"project/.AWS/config",
+		"project/.GIT/config",
+		"project/.CONFIG/FEATHERAGENT/config.json",
+		"project/.ENV.local",
+		"project/Credentials.JSON",
+	} {
+		if !protectedPath(path) {
+			t.Errorf("protectedPath(%q) = false, want true", path)
+		}
+	}
+	for _, path := range []string{"project/.env.example", "project/.env.sample", "project/src/main.go"} {
+		if protectedPath(path) {
+			t.Errorf("protectedPath(%q) = true, want false", path)
+		}
+	}
+}
+
+func TestFileSystemRootPreventsSymlinkSwapAfterPathValidation(t *testing.T) {
+	t.Run("read", func(t *testing.T) {
+		root, outside := t.TempDir(), t.TempDir()
+		insideDir := filepath.Join(root, "nested")
+		if err := os.Mkdir(insideDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(insideDir, "fixture.txt")
+		if err := os.WriteFile(path, []byte("inside"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		outsidePath := filepath.Join(outside, "fixture.txt")
+		if err := os.WriteFile(outsidePath, []byte("outside secret"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fs, err := NewFileSystem(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		validated, err := fs.resolve(filepath.Join("nested", "fixture.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(insideDir, filepath.Join(root, "nested-original")); err != nil {
+			t.Fatal(err)
+		}
+		makeDirectoryEscapeLink(t, filepath.Join(root, "nested"), outside)
+		if _, _, err := fs.readLocked(validated); err == nil {
+			t.Fatal("read followed a directory link swapped in after path validation")
+		}
+		got, err := os.ReadFile(outsidePath)
+		if err != nil || string(got) != "outside secret" {
+			t.Fatalf("outside fixture changed: %q, %v", got, err)
+		}
+	})
+
+	t.Run("write", func(t *testing.T) {
+		root, outside := t.TempDir(), t.TempDir()
+		insideDir := filepath.Join(root, "nested")
+		if err := os.Mkdir(insideDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(insideDir, "fixture.txt")
+		if err := os.WriteFile(path, []byte("inside"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		outsidePath := filepath.Join(outside, "fixture.txt")
+		if err := os.WriteFile(outsidePath, []byte("outside secret"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fs, err := NewFileSystem(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		validated, err := fs.resolve(filepath.Join("nested", "fixture.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(insideDir, filepath.Join(root, "nested-original")); err != nil {
+			t.Fatal(err)
+		}
+		makeDirectoryEscapeLink(t, filepath.Join(root, "nested"), outside)
+		previous := hashBytes([]byte("inside"))
+		if err := fs.atomicWritePath(validated, []byte("changed"), &previous); err == nil {
+			t.Fatal("write followed a directory link swapped in after path validation")
+		}
+		got, err := os.ReadFile(outsidePath)
+		if err != nil || string(got) != "outside secret" {
+			t.Fatalf("outside fixture changed: %q, %v", got, err)
+		}
+	})
+}
+
+func TestMemoryAndTodoSymlinkSwapAfterValidationStaysInWorkspace(t *testing.T) {
+	t.Run("memory-write", func(t *testing.T) {
+		root, outside := t.TempDir(), t.TempDir()
+		insideDir := filepath.Join(root, ".featheragent")
+		if err := os.Mkdir(insideDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(insideDir, "MEMORY.md"), []byte("inside"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		outsidePath := filepath.Join(outside, "MEMORY.md")
+		if err := os.WriteFile(outsidePath, []byte("outside secret"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		fs, err := NewFileSystem(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		validated, err := fs.resolve(filepath.Join(".featheragent", "MEMORY.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(insideDir, filepath.Join(root, ".featheragent-original")); err != nil {
+			t.Fatal(err)
+		}
+		makeDirectoryEscapeLink(t, insideDir, outside)
+		previous := hashBytes([]byte("inside"))
+		if err := fs.atomicWritePath(validated, []byte("changed"), &previous); err == nil {
+			t.Fatal("memory write followed a directory link swapped in after path validation")
+		}
+		if _, err := (&MemoryTool{FS: fs}).Execute(context.Background(), json.RawMessage(`{"action":"write","content":"changed"}`)); err == nil {
+			t.Fatal("memory tool wrote through a directory link")
+		}
+		got, err := os.ReadFile(outsidePath)
+		if err != nil || string(got) != "outside secret" {
+			t.Fatalf("outside fixture changed: %q, %v", got, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(root, ".featheragent-original", "MEMORY.md")); err != nil || string(got) != "inside" {
+			t.Fatalf("inside fixture changed: %q, %v", got, err)
+		}
+	})
+
+	t.Run("todo-write", func(t *testing.T) {
+		root, outside := t.TempDir(), t.TempDir()
+		insideDir := filepath.Join(root, ".featheragent")
+		if err := os.Mkdir(insideDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		insidePath := filepath.Join(insideDir, "todos.json")
+		if err := os.WriteFile(insidePath, []byte("{}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		outsidePath := filepath.Join(outside, "todos.json")
+		if err := os.WriteFile(outsidePath, []byte("outside secret"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		tool := &TodoTool{WorkDir: root, Path: insidePath}
+		if err := os.Rename(insideDir, filepath.Join(root, ".featheragent-original")); err != nil {
+			t.Fatal(err)
+		}
+		makeDirectoryEscapeLink(t, insideDir, outside)
+		state := TodoState{Revision: 1, Items: []TodoItem{{ID: "a", Content: "escaped", Status: TodoPending}}}
+		if err := tool.persistLocked(state); err == nil {
+			t.Fatal("todo write followed a directory link swapped in after path validation")
+		}
+		got, err := os.ReadFile(outsidePath)
+		if err != nil || string(got) != "outside secret" {
+			t.Fatalf("outside fixture changed: %q, %v", got, err)
+		}
+	})
+
+	t.Run("todo-read", func(t *testing.T) {
+		root, outside := t.TempDir(), t.TempDir()
+		insideDir := filepath.Join(root, ".featheragent")
+		if err := os.Mkdir(insideDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		insidePath := filepath.Join(insideDir, "todos.json")
+		if err := os.WriteFile(insidePath, []byte(`{"revision":1,"items":[{"id":"a","content":"inside","status":"pending"}]}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		outsidePath := filepath.Join(outside, "todos.json")
+		if err := os.WriteFile(outsidePath, []byte(`{"revision":9,"items":[{"id":"x","content":"outside secret","status":"pending"}]}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(insideDir, filepath.Join(root, ".featheragent-original")); err != nil {
+			t.Fatal(err)
+		}
+		makeDirectoryEscapeLink(t, insideDir, outside)
+		if state, err := loadTodoState(root, insidePath); err == nil {
+			t.Fatalf("todo read followed a directory link swapped in after path validation: %+v", state)
+		}
+		if _, err := NewTodoTool(root); err == nil {
+			t.Fatal("todo bind read through a directory link")
+		}
+		got, err := os.ReadFile(outsidePath)
+		if err != nil || !strings.Contains(string(got), "outside secret") {
+			t.Fatalf("outside fixture changed: %q, %v", got, err)
+		}
+	})
+}
+
+func makeDirectoryEscapeLink(t *testing.T, link, target string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err == nil {
+		return
+	} else if runtime.GOOS != "windows" {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Fatalf("create directory junction: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+}

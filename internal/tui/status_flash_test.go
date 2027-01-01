@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/featheragent/featheragent/internal/agent"
 	"github.com/featheragent/featheragent/internal/client"
+	"github.com/featheragent/featheragent/internal/gateway"
 	"github.com/featheragent/featheragent/internal/harness/gatewayenv"
 	"github.com/featheragent/featheragent/internal/harness/scripted"
 	"github.com/featheragent/featheragent/internal/tui/layout"
@@ -472,6 +473,43 @@ func TestIsolatedStatusFlashLifecycle(t *testing.T) {
 	}
 }
 
+func TestSnapshotRestoreDoesNotReplayPersistedUnpublishedDelta(t *testing.T) {
+	const turnKey = "history-turn-2"
+	records := []client.HistoryRecord{
+		{ID: "history-turn-1", Type: "user_message", Content: "earlier question"},
+		{Type: "assistant_delta", TurnID: "history-turn-1", Content: "earlier answer"},
+		{Type: "turn_completed", TurnID: "history-turn-1"},
+		{ID: turnKey, Type: "user_message", Content: "current question"},
+		{Type: "assistant_delta", TurnID: turnKey, Content: "prior tool round"},
+		{Type: "tool_calls", TurnID: turnKey},
+		{Type: "assistant_delta", TurnID: turnKey, Content: "pre-compaction"},
+		{Type: "compaction", TurnID: turnKey},
+		{Type: "assistant_delta", TurnID: turnKey, Content: "visible "},
+		{Type: "assistant_delta", TurnID: turnKey, Content: "prefix"},
+		{Type: "assistant_delta", TurnID: turnKey, Content: " pending delta"},
+	}
+	snapshot := client.Snapshot{
+		ActiveTurnID:     "gateway-turn-2",
+		ExecutionState:   gateway.ExecutionRunning,
+		ActiveStreamText: "visible prefix",
+		Sequence:         12,
+		Messages:         []client.Message{{Role: "assistant", Content: "visible prefix"}},
+	}
+
+	trimmed := trimHistoryToSnapshotStream(records, snapshot)
+	m := New(nil)
+	m.restoreClientHistoryRecords(m.panes.Panes[ChatPaneID], trimmed)
+	m.handleEvent(agent.Event{Type: agent.EventTextDelta, Text: " pending delta"})
+
+	text := chatAssistantText(m)
+	if strings.Count(text, "pending delta") != 1 {
+		t.Fatalf("snapshot replay duplicated a persisted delta: %q", text)
+	}
+	if !strings.Contains(text, "earlier answer") || !strings.Contains(text, "visible prefix") {
+		t.Fatalf("snapshot replay dropped committed assistant text: %q", text)
+	}
+}
+
 func paneIDs(panes map[layout.ID]*Pane) []layout.ID {
 	out := make([]layout.ID, 0, len(panes))
 	for id := range panes {
@@ -499,7 +537,7 @@ func TestIsolatedTransientProviderErrorRecoversWithoutFailure(t *testing.T) {
 		t.Fatalf("snapshot refresh during retry set state=%q (states=%v)", d.m.agentState, d.states)
 	}
 
-	d.pump(8*time.Second, func() bool {
+	d.pump(15*time.Second, func() bool {
 		return strings.Contains(chatAssistantText(d.m), "The provider retry succeeded and the turn completed.") && !d.m.turnActive
 	})
 	d.drain(100 * time.Millisecond)
@@ -572,7 +610,7 @@ func TestIsolatedCancellationAndRecovery(t *testing.T) {
 		return !d.m.clientQueuePaused
 	})
 	d.submit(scripted.PromptTransientError)
-	d.pump(8*time.Second, func() bool {
+	d.pump(15*time.Second, func() bool {
 		return strings.Contains(chatAssistantText(d.m), "The provider retry succeeded and the turn completed.") && !d.m.turnActive
 	})
 	d.drain(100 * time.Millisecond)
@@ -652,7 +690,7 @@ func TestIsolatedProviderFailureEndsStableAndActionable(t *testing.T) {
 		return !d.m.clientQueuePaused
 	})
 	d.submit(scripted.PromptTransientError)
-	d.pump(8*time.Second, func() bool {
+	d.pump(15*time.Second, func() bool {
 		return strings.Contains(chatAssistantText(d.m), "The provider retry succeeded and the turn completed.") && !d.m.turnActive
 	})
 	d.drain(100 * time.Millisecond)

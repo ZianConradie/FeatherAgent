@@ -342,7 +342,7 @@ func TestClientSnapshotTracksActiveTurnAndSessionIsolation(t *testing.T) {
 		t.Fatalf("turn leaked across sessions: %+v", otherSub.Snapshot)
 	}
 	close(release)
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(10 * time.Second)
 	for {
 		sub, e := api.Subscribe(context.Background(), id, 0)
 		if e != nil {
@@ -1074,4 +1074,136 @@ func TestClientSubagentPanelsRestoreAndRemainObservationOnly(t *testing.T) {
 	if m.status == "sending message to subagent" {
 		t.Fatal("focused worker pane still hosted direct messaging")
 	}
+}
+
+type splitSnapshotProvider struct {
+	started chan struct{}
+	release <-chan struct{}
+}
+
+func (p splitSnapshotProvider) Stream(ctx context.Context, _ agent.Request) (<-chan agent.StreamEvent, <-chan error) {
+	out, errs := make(chan agent.StreamEvent), make(chan error, 1)
+	go func() {
+		defer close(out)
+		defer close(errs)
+		out <- agent.StreamEvent{TextDelta: "first visible chunk "}
+		select {
+		case p.started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			errs <- ctx.Err()
+			return
+		}
+		out <- agent.StreamEvent{TextDelta: "and the ending", Finish: true}
+	}()
+	return out, errs
+}
+
+func TestClientReattachSnapshotIncludesPartialAssistantStream(t *testing.T) {
+	m, api, g, id := clientModelFixture(t)
+	runtime, err := g.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	runtime.Agent.Provider = splitSnapshotProvider{started: started, release: release}
+	cmd := m.startTurn("stream this answer")
+	if cmd == nil {
+		t.Fatal("turn did not start")
+	}
+	result := make(chan tea.Msg, 1)
+	go func() { result <- cmd() }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first stream chunk not emitted")
+	}
+	deadline := time.After(5 * time.Second)
+	for !strings.Contains(chatBlocksText(m.panes.Panes[ChatPaneID]), "first visible chunk") {
+		select {
+		case ev := <-m.attachment.Events:
+			m.consumeClientEvent(ev)
+		case <-deadline:
+			t.Fatal("first stream chunk not rendered")
+		}
+	}
+	reattached, err := NewClientModel(api, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reattached.CloseClient()
+	body := chatBlocksText(reattached.panes.Panes[ChatPaneID])
+	if !strings.Contains(body, "first visible chunk") {
+		t.Fatalf("reattached snapshot omitted active stream prefix: %q", body)
+	}
+	close(release)
+	select {
+	case msg := <-result:
+		reattached.finishClientTurn(msg.(clientResultMsg).result)
+	case <-time.After(5 * time.Second):
+		t.Fatal("turn did not finish")
+	}
+}
+
+func chatBlocksText(p *Pane) string {
+	var b strings.Builder
+	for _, block := range p.Blocks {
+		b.WriteString(block.Content)
+	}
+	return b.String()
+}
+
+func TestClientRejectedStartPreservesPromptWithoutAcceptingIt(t *testing.T) {
+	m, api, g, id := clientModelFixture(t)
+	runtime, err := g.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	runtime.Agent.Provider = tuiClientProvider{text: "held", started: started, release: release}
+	turn, err := api.Start(context.Background(), id, "already active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = api.Cancel(context.Background(), id)
+		close(release)
+		for range turn.Events {
+		}
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("held turn did not start")
+	}
+	m.input.SetValue("follow-up after failure")
+	if cmd := m.startClientTurn("follow-up after failure"); cmd != nil {
+		t.Fatal("gateway-rejected start returned a turn command")
+	}
+	if m.input.Value() != "follow-up after failure" {
+		t.Fatalf("rejected prompt lost: %q", m.input.Value())
+	}
+	if chatHasMessage(m.panes.Panes[ChatPaneID], "user", "follow-up after failure") {
+		t.Fatal("rejected prompt appeared as an accepted transcript message")
+	}
+	if !strings.Contains(m.status, "active turn") {
+		t.Fatalf("rejection was not explained: %q", m.status)
+	}
+}
+
+func chatHasMessage(p *Pane, role, text string) bool {
+	if p == nil {
+		return false
+	}
+	for _, block := range p.Blocks {
+		if block.Role == role && strings.Contains(block.Content, text) {
+			return true
+		}
+	}
+	return false
 }

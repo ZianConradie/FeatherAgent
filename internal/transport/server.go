@@ -29,6 +29,7 @@ const MaxRequestBytes = 1 << 20
 const MaxResponseBytes = 16 << 20
 const MaxWebSocketMessageBytes = 16 << 20
 const maxWebSocketControlBytes = 1024
+const completedOperationRetention = 5 * time.Minute
 
 type operation struct {
 	mu        sync.Mutex
@@ -46,6 +47,11 @@ type Server struct {
 	API      client.API
 	Token    string
 	upgrader websocket.Upgrader
+	// operationRetention and expireOperation inject the completed-operation
+	// retention window for deterministic server-level expiry tests. Zero values
+	// select the production defaults.
+	operationRetention time.Duration
+	expireOperation    func(id string, o *operation, retention time.Duration) <-chan struct{}
 }
 type envelope struct {
 	Version string          `json:"version"`
@@ -375,7 +381,39 @@ func (s *Server) ownOperation(id string, turn *client.Turn, comp *client.Compact
 		o.completed = true
 		close(o.done)
 		o.mu.Unlock()
+		s.retainCompletedOperation(id, o)
 	}()
+}
+
+func (s *Server) retainCompletedOperation(id string, o *operation) <-chan struct{} {
+	retention := s.operationRetention
+	if retention <= 0 {
+		retention = completedOperationRetention
+	}
+	if s.expireOperation != nil {
+		return s.expireOperation(id, o, retention)
+	}
+	return expireOperationAfter(id, o, retention)
+}
+
+// expireOperationAfter keeps a completed operation available briefly for a
+// disconnected client to reconnect, then releases retained events and results.
+// CompareAndDelete prevents an old timer from removing a newer operation that
+// happens to reuse the same watch ID.
+func expireOperationAfter(id string, o *operation, retention time.Duration) <-chan struct{} {
+	expired := make(chan struct{})
+	time.AfterFunc(retention, func() {
+		defer close(expired)
+		if !operations.CompareAndDelete(id, o) {
+			return
+		}
+		o.mu.Lock()
+		o.events = nil
+		o.result = agent.Result{}
+		o.cancel = nil
+		o.mu.Unlock()
+	})
+	return expired
 }
 
 // writeWS marshals first so a too-large event is a recoverable condition, not a

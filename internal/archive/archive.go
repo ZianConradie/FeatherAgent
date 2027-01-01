@@ -210,6 +210,18 @@ type ArchiveSession struct {
 	disabled bool
 	// lastError records the most recent persistence/initialization failure.
 	lastError error
+	// sanitizeRecord, when set, redacts records before they are written to the
+	// archive. It is configured by the owning runtime boundary so archived
+	// tool arguments and outputs follow the same redaction policy as the
+	// session event log.
+	sanitizeRecord func(ArchiveRecord) ArchiveRecord
+}
+
+// SetRecordSanitizer installs the persisted-record sanitizer before writes.
+func (a *ArchiveSession) SetRecordSanitizer(fn func(ArchiveRecord) ArchiveRecord) {
+	a.mu.Lock()
+	a.sanitizeRecord = fn
+	a.mu.Unlock()
 }
 
 // IsDisabled returns true if the archive is disabled.
@@ -432,6 +444,9 @@ func (a *ArchiveSession) addRecord(record ArchiveRecord) (*ArchiveRecord, error)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	if a.sanitizeRecord != nil {
+		record = a.sanitizeRecord(record)
+	}
 	if a.IsDisabled() {
 		if err := a.LastError(); err != nil {
 			return nil, fmt.Errorf("archive is disabled: %w", err)
@@ -1056,7 +1071,6 @@ func (a *ArchiveSession) GetByOriginalRecordID(originalRecordID string) *Archive
 func (a *ArchiveSession) Delete(recordID string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-
 	if a.IsDisabled() {
 		if err := a.LastError(); err != nil {
 			return fmt.Errorf("archive is disabled: %w", err)
@@ -1229,7 +1243,6 @@ func (a *ArchiveSession) truncateFile() error {
 func (a *ArchiveSession) Save() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-
 	if a.IsDisabled() {
 		if err := a.LastError(); err != nil {
 			return fmt.Errorf("%w: %v", ErrArchiveDisabled, err)

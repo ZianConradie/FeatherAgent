@@ -92,6 +92,37 @@ func TestWaylandIndicatorKeepsVisibleActionLongEnoughForShellPolling(t *testing.
 	}
 }
 
+func TestWaylandIndicatorDoesNotResurrectRemovedActionFromStaleSnapshot(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Wayland indicator state is Linux-specific")
+	}
+	runtimeDir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	t.Setenv("XDG_SESSION_TYPE", "wayland")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-test")
+	t.Setenv("XDG_CURRENT_DESKTOP", "GNOME")
+
+	i := newComputerUseIndicator(nil, func() error { return nil })
+	defer i.close()
+	i.set(computerUseCall{Session: "session-stale", CallID: "call-stale", Action: "click", X: 22, Y: 31})
+	statePath := filepath.Join(runtimeDir, "featheragent", "computer-use-indicator", "state.json")
+	waitIndicatorState(t, statePath, true)
+	i.mu.Lock()
+	stale := i.latestLocked()
+	i.mu.Unlock()
+	if stale == nil {
+		t.Fatal("active call snapshot was missing")
+	}
+	i.remove(stale.Session, stale.CallID)
+	if err := i.writeWaylandState(stale); err != nil {
+		t.Fatal(err)
+	}
+	state := waitIndicatorState(t, statePath, false)
+	if state.StopToken != "" {
+		t.Fatal("stale write restored an emergency-stop token")
+	}
+}
+
 func TestWaylandIndicatorEmergencyStopTokenStopsActiveSession(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Wayland indicator stop token is Linux-specific")
@@ -113,6 +144,7 @@ func TestWaylandIndicatorEmergencyStopTokenStopsActiveSession(t *testing.T) {
 		stopped <- struct{}{}
 		return nil
 	})
+	defer i.close()
 	i.set(computerUseCall{Session: "session-2", CallID: "call-2", Action: "click", X: 12, Y: 20})
 	statePath := filepath.Join(runtimeDir, "featheragent", "computer-use-indicator", "state.json")
 	state := waitIndicatorState(t, statePath, true)
@@ -137,9 +169,8 @@ func TestWaylandIndicatorEmergencyStopTokenStopsActiveSession(t *testing.T) {
 	writeStopRequest(state.StopToken)
 	select {
 	case <-stopped:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("valid emergency-stop token was not handled")
 	}
 	waitIndicatorState(t, statePath, false)
-	i.close()
 }

@@ -118,6 +118,32 @@ func TestSkillsValidateMutationsAndBundledReadOnly(t *testing.T) {
 	}
 }
 
+func TestMalformedSkillCanBeRepairedAndRediscovered(t *testing.T) {
+	manager, project := newTestManager(t)
+	dir := filepath.Join(project, ".featheragent", "skills", "recoverable")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, SkillFile)
+	if err := os.WriteFile(path, []byte("---\nname: recoverable\ndescription: [invalid\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := manager.Get("recoverable"); ok {
+		t.Fatal("malformed skill was exposed as usable")
+	}
+	if _, err := manager.Mutate("update", "recoverable", ScopeProject, SkillFile, skillMarkdown("recoverable", "Recovered project skill", "Recovered instructions")); err != nil {
+		t.Fatalf("repair malformed skill: %v", err)
+	}
+	skill, ok := manager.Get("recoverable")
+	if !ok || skill.Description != "Recovered project skill" {
+		t.Fatalf("repaired skill discovery = %+v, found=%v", skill, ok)
+	}
+	_, content, err := manager.Read("recoverable", SkillFile)
+	if err != nil || !strings.Contains(content, "Recovered instructions") {
+		t.Fatalf("repaired skill read = %q, %v", content, err)
+	}
+}
+
 func TestSkillsRejectRootAndAncestorLinks(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

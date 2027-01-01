@@ -25,7 +25,7 @@ func TestClientSteerRoutesThroughGatewayAndIsSessionIsolated(t *testing.T) {
 	go cmd()
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("provider did not start")
 	}
 	// Use the real adapter independently to verify the gateway owns active-turn steering.

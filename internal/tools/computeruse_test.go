@@ -17,17 +17,17 @@ func fixtureComputerTool() (*ComputerUseTool, *computeruse.Mock) {
 }
 func TestComputerUseValidatesBoundsAndCancellation(t *testing.T) {
 	tool, m := fixtureComputerTool()
-	_, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"click","x":100,"y":20}`))
+	_, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"click","coordinate_space":"desktop","x":100,"y":20}`))
 	if err == nil || !strings.Contains(err.Error(), "outside") {
 		t.Fatalf("bounds error=%v", err)
 	}
-	_, err = tool.Execute(context.Background(), json.RawMessage(`{"action":"click","x":10,"y":20}`))
+	_, err = tool.Execute(context.Background(), json.RawMessage(`{"action":"click","coordinate_space":"desktop","x":10,"y":20}`))
 	if err != nil || len(m.Actions) != 1 {
 		t.Fatalf("click err=%v actions=%d", err, len(m.Actions))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = tool.Execute(ctx, json.RawMessage(`{"action":"click","x":10,"y":20}`))
+	_, err = tool.Execute(ctx, json.RawMessage(`{"action":"click","coordinate_space":"desktop","x":10,"y":20}`))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel error=%v", err)
 	}
@@ -51,7 +51,7 @@ func TestComputerUseCapabilitiesAndFailure(t *testing.T) {
 		t.Fatalf("out=%q err=%v", out, err)
 	}
 	m.Fail = errors.New("offline")
-	_, err = tool.Execute(context.Background(), json.RawMessage(`{"action":"click","x":5,"y":5}`))
+	_, err = tool.Execute(context.Background(), json.RawMessage(`{"action":"click","coordinate_space":"desktop","x":5,"y":5}`))
 	if err == nil || err.Error() != "offline" {
 		t.Fatalf("backend failure=%v", err)
 	}

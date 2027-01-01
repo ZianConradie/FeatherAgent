@@ -1,11 +1,33 @@
 # FeatherAgent PR #21 Windows AMD64 manual acceptance checklist
 
+## Final qualification status
+
+The user reported Windows manual acceptance passed for text replacement,
+multiline input, screenshot interpretation, overlay transparency, emergency
+Stop, overlay cleanup, and GUI responsiveness. The report applies to the
+PR #21 acceptance workflow. The exact tested build and DPI settings were not
+provided in the report.
+
+Emergency Stop intentionally remains latched until the gateway is restarted.
+Restart the gateway to re-enable Computer Use. Automatic recovery is not
+implemented.
+
+The following cases remain unverified and require follow-up qualification
+
+- Cancellation during active typing, including key release and cleanup.
+- Additional DPI configurations, including mixed scaling across displays.
+
+Earlier checklist instructions and qualification results below are historical.
+The reported emergency Stop check does not establish general cancellation
+coverage.
+
+
 **Qualified source:** PR #21 branch `codex/quality-stabilization`; the exact commit and workflow run are recorded in `build-info.txt` in the downloaded artifact.
 **Prior hosted CI:** run [52983349810](https://github.com/ZianConradie/FeatherAgent/actions/runs/52983349810) passed shared qualification plus Linux AMD64, Windows AMD64, macOS AMD64, and macOS ARM64.
 **Test package:** `FeatherAgent-windows-amd64.zip` and `FeatherAgent-windows-amd64.zip.sha256`, built natively on Windows by `.github/workflows/windows-test-package.yml`.
 **SHA-256:** compare `Get-FileHash` output with `FeatherAgent-windows-amd64.zip.sha256` (or `build-info.txt`).
 
-No merge, issue closure, or release publication was performed. The branch, backups, and stash are unchanged.
+This checklist records qualification history. PR #21 was submitted for merge without a release or tag.
 
 ## Before you begin
 
@@ -127,3 +149,36 @@ Observed:
 Sanitized evidence (no secrets):
 Restart/upgrade changed result?:
 ```
+# Final Windows stabilization checks
+
+Use a disposable Notepad document and explicit Manual permission for each
+Computer Use action. Record actual results and keep unrelated windows off screen.
+
+1. Type `FeatherAgent Windows Test 123`. Compare the document text exactly.
+2. Select all and replace it with `FeatherAgent Computer Use works!`. Compare
+   the document text exactly, including the final exclamation mark.
+3. Type two lines with mixed case, punctuation and accented characters. Check
+   the line break and use Ctrl+A to verify selection.
+4. During typing, check for a translucent blue tint, blue cursor and visible
+   Stop control. Confirm ordinary clicks outside Stop still reach the target.
+5. Take a screenshot of a disposable colored window. Check that the model
+   describes its contents and that the overlay is absent from the screenshot.
+6. Click Stop during a long typing action. Confirm input stops, the overlay
+   disappears, typing works normally, and another Computer Use action is rejected.
+7. Restart the gateway and relaunch the desktop. Send a short prompt and confirm
+   the session reconnects. Check Task Manager for leftover helper windows.
+
+The remaining acceptance scenarios below cover installation, settings,
+permissions, sessions and accessibility.
+
+## Windows focus and scaling acceptance
+
+1. Place FeatherAgent on the left and a disposable Notepad document on the right.
+2. In FeatherAgent request a screenshot, click the Notepad text area, press
+   Ctrl+A, type `FeatherAgent Computer Use works!`, then capture a screenshot.
+3. Approve each intended action in Manual mode. Check that Notepad contains
+   exactly the replacement and FeatherAgent has no selected transcript text.
+4. Inspect each input result for desktop coordinates and matching foreground
+   window and process IDs. A changed foreground must reject keyboard input.
+5. Repeat at 1920×1080 and with a scaled display. Check that Stop never takes
+   foreground focus and that clicking Stop ends input promptly.

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -407,7 +408,7 @@ func (t *EditFileTool) ExecuteWithEvents(ctx context.Context, r json.RawMessage,
 	if !validText(updated) {
 		return "", errors.New("edit would create invalid UTF-8 or binary content")
 	}
-	if err := atomicWrite(path, updated, &hash); err != nil {
+	if err := f.atomicWritePath(path, updated, &hash); err != nil {
 		f.invalidate(path)
 		return "", err
 	}
@@ -463,7 +464,7 @@ func (t *WriteFileTool) ExecuteWithEvents(ctx context.Context, r json.RawMessage
 	var before []byte
 	var expected *string
 	created := false
-	if _, err := os.Lstat(path); err == nil {
+	if _, err := f.lstatPath(path); err == nil {
 		data, hash, readErr := f.readLocked(path)
 		if readErr != nil {
 			return "", readErr
@@ -473,14 +474,14 @@ func (t *WriteFileTool) ExecuteWithEvents(ctx context.Context, r json.RawMessage
 		}
 		before = data
 		expected = &hash
-	} else if os.IsNotExist(err) {
+	} else if errors.Is(err, fs.ErrNotExist) {
 		created = true
 		empty := hashBytes(nil)
 		expected = &empty
 	} else {
 		return "", err
 	}
-	if err := atomicWrite(path, []byte(in.Content), expected); err != nil {
+	if err := f.atomicWritePath(path, []byte(in.Content), expected); err != nil {
 		f.invalidate(path)
 		return "", err
 	}

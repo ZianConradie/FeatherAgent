@@ -35,6 +35,7 @@ type NetworkClient struct {
 	HTTP           *http.Client
 	seq            atomic.Uint64
 	mu             sync.Mutex
+	endpointMu     sync.RWMutex
 	ops            map[string]*remoteOp
 }
 type remoteOp struct {
@@ -46,6 +47,19 @@ type remoteOp struct {
 
 func NewNetworkClient(base, token string) *NetworkClient {
 	return &NetworkClient{BaseURL: strings.TrimRight(base, "/"), Token: token, HTTP: &http.Client{Timeout: 30 * time.Second}, ops: map[string]*remoteOp{}}
+}
+
+// SetEndpoint updates the gateway endpoint after deployment metadata changes.
+// Each request snapshots URL and token together so reconnects never mix values.
+func (n *NetworkClient) SetEndpoint(base, token string) {
+	n.endpointMu.Lock()
+	n.BaseURL, n.Token = strings.TrimRight(base, "/"), token
+	n.endpointMu.Unlock()
+}
+func (n *NetworkClient) endpoint() (string, string) {
+	n.endpointMu.RLock()
+	defer n.endpointMu.RUnlock()
+	return n.BaseURL, n.Token
 }
 func GenerateToken() (string, error) {
 	b := make([]byte, 32)
@@ -63,11 +77,12 @@ func (n *NetworkClient) rpc(ctx context.Context, op string, a any, out any) erro
 	if len(body) > MaxRequestBytes {
 		return ErrRequestTooLarge
 	}
-	req, e := http.NewRequestWithContext(ctx, http.MethodPost, n.BaseURL+"/v1/rpc", bytes.NewReader(body))
+	base, token := n.endpoint()
+	req, e := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/rpc", bytes.NewReader(body))
 	if e != nil {
 		return e
 	}
-	req.Header.Set("Authorization", "Bearer "+n.Token)
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, e := n.HTTP.Do(req)
 	if e != nil {
@@ -176,11 +191,12 @@ func (n *NetworkClient) rpcID(c context.Context, op string, a rpcArgs, id string
 	if len(b) > MaxRequestBytes {
 		return ErrRequestTooLarge
 	}
-	req, e := http.NewRequestWithContext(c, "POST", n.BaseURL+"/v1/rpc", bytes.NewReader(b))
+	base, token := n.endpoint()
+	req, e := http.NewRequestWithContext(c, "POST", base+"/v1/rpc", bytes.NewReader(b))
 	if e != nil {
 		return e
 	}
-	req.Header.Set("Authorization", "Bearer "+n.Token)
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, e := n.HTTP.Do(req)
 	if e != nil {
@@ -263,7 +279,8 @@ func (n *NetworkClient) watchOperation(id string, r *remoteOp) {
 	}
 }
 func (n *NetworkClient) dialOperation(id string, cursor uint64) (*websocket.Conn, *http.Response, error) {
-	u, e := url.Parse(n.BaseURL + "/v1/events")
+	base, token := n.endpoint()
+	u, e := url.Parse(base + "/v1/events")
 	if e != nil {
 		return nil, nil, e
 	}
@@ -273,10 +290,11 @@ func (n *NetworkClient) dialOperation(id string, cursor uint64) (*websocket.Conn
 	q.Set("watch", id)
 	q.Set("cursor", strconv.FormatUint(cursor, 10))
 	u.RawQuery = q.Encode()
-	return websocket.DefaultDialer.Dial(u.String(), http.Header{"Authorization": []string{"Bearer " + n.Token}})
+	return websocket.DefaultDialer.Dial(u.String(), http.Header{"Authorization": []string{"Bearer " + token}})
 }
 func (n *NetworkClient) dialEvents(ctx context.Context, id string, after uint64, presentation ...bool) (*websocket.Conn, *http.Response, error) {
-	u, e := url.Parse(n.BaseURL + "/v1/events")
+	base, token := n.endpoint()
+	u, e := url.Parse(base + "/v1/events")
 	if e != nil {
 		return nil, nil, e
 	}
@@ -289,7 +307,7 @@ func (n *NetworkClient) dialEvents(ctx context.Context, id string, after uint64,
 		q.Set("presentation", "true")
 	}
 	u.RawQuery = q.Encode()
-	h := http.Header{"Authorization": []string{"Bearer " + n.Token}}
+	h := http.Header{"Authorization": []string{"Bearer " + token}}
 	return websocket.DefaultDialer.DialContext(ctx, u.String(), h)
 }
 

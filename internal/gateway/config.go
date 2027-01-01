@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/featheragent/featheragent/internal/agent"
@@ -138,6 +139,9 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 	}
 	g.configMu.Lock()
 	defer g.configMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	g.mu.Lock()
 	e := g.sessions[id]
 	closed := g.closed
@@ -149,9 +153,19 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 		return ErrNotFound
 	}
 	e.mu.Lock()
+	for e.active != nil && e.active.finishing && e.active.done != nil {
+		done := e.active.done
+		e.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		e.mu.Lock()
+	}
 	if e.active != nil {
 		e.mu.Unlock()
-		return ErrConfigBusy
+		return fmt.Errorf("%w in session %s", ErrConfigBusy, id)
 	}
 	workDir := e.session.Session.WorkingDir
 	if u.Scope == ConfigSession {
@@ -208,21 +222,49 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 		}
 	}
 	g.mu.Unlock()
-	for _, target := range targets {
-		target.mu.Lock()
-		if target.active != nil {
-			target.mu.Unlock()
-			return ErrConfigBusy
+	sort.Slice(targets, func(i, j int) bool {
+		return targets[i].session.Session.ID < targets[j].session.Session.ID
+	})
+	for {
+		var finishing <-chan struct{}
+		var blockingID string
+		for i, target := range targets {
+			target.mu.Lock()
+			if target.active == nil {
+				continue
+			}
+			blockingID = target.session.Session.ID
+			if target.active.finishing {
+				finishing = target.active.done
+			}
+			for j := i; j >= 0; j-- {
+				targets[j].mu.Unlock()
+			}
+			break
 		}
-		target.mu.Unlock()
+		if blockingID == "" {
+			break // all target locks are held for the transaction below
+		}
+		if finishing == nil {
+			return fmt.Errorf("%w in session %s", ErrConfigBusy, blockingID)
+		}
+		select {
+		case <-finishing:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
+	defer func() {
+		for i := len(targets) - 1; i >= 0; i-- {
+			targets[i].mu.Unlock()
+		}
+	}()
 	if err := config.UpdateManaged(workDir, u.Scope, u.Patch); err != nil {
 		return err
 	}
 	keys := changedConfigKeys(u.Patch)
 	if u.Patch.Permissions != nil && u.Patch.Permissions.Mode != "" {
 		for _, target := range targets {
-			target.mu.Lock()
 			dir := target.session.Session.WorkingDir
 			if !target.closed && !target.closing && (u.Scope == ConfigGlobal || sameProject(dir, workDir)) {
 				target.permissionsRestartRequired = true
@@ -231,17 +273,14 @@ func (g *Gateway) UpdateConfig(ctx context.Context, id string, u ConfigUpdate) e
 					g.publishQueueLocked(target, "paused", "", "")
 				}
 			}
-			target.mu.Unlock()
 		}
 	}
 	for _, target := range targets {
-		target.mu.Lock()
 		dir := target.session.Session.WorkingDir
 		affected := u.Scope == ConfigGlobal || sameProject(dir, workDir)
 		if affected && !target.closed && !target.closing {
 			g.publishConfigLocked(target, u.Scope, keys)
 		}
-		target.mu.Unlock()
 	}
 	return nil
 }

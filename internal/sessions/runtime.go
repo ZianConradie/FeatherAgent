@@ -34,9 +34,14 @@ type Runtime struct {
 	// pipeline while preserving existing behavior.
 	ContextEngine contextengine.ContextEngine
 	// Archive provides persistent session archive storage.
-	Archive     *archive.ArchiveSession
-	persistence sync.Mutex
-	historyMu   sync.RWMutex
+	Archive *archive.ArchiveSession
+	// RedactEvent and RedactRecord, when non-nil, sanitize event-derived
+	// persisted state (session event log, archive, and context records)
+	// without mutating live runtime events or broker approvals.
+	RedactEvent  func(agent.Event) agent.Event
+	RedactRecord func(Record) Record
+	persistence  sync.Mutex
+	historyMu    sync.RWMutex
 }
 
 func Resume(store *Store, id string, runtime agent.Runtime) (*Runtime, error) {
@@ -382,6 +387,9 @@ func (r *Runtime) AskSideQuestion(ctx context.Context, snapshot []agent.Message,
 }
 
 func (r *Runtime) persist(event agent.Event) error {
+	if r.RedactEvent != nil {
+		event = r.RedactEvent(event)
+	}
 	record := Record{}
 	switch event.Type {
 	case agent.EventTextDelta:
@@ -517,6 +525,9 @@ func archiveToolResult(session *archive.ArchiveSession, toolName string, call *a
 }
 
 func (r *Runtime) appendRecord(record Record) error {
+	if r.RedactRecord != nil {
+		record = r.RedactRecord(record)
+	}
 	r.persistence.Lock()
 	defer r.persistence.Unlock()
 	return r.Store.Append(r.Session.ID, record)

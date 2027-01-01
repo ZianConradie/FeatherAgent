@@ -232,13 +232,13 @@ func (p *conptyManagedProcess) Cleanup() error {
 				p.addCleanupErr("ConPTY Close", err)
 			}
 		}
+		if drain != nil {
+			<-drain
+		}
 		if w != nil {
 			if err := w.Close(); err != nil {
 				p.addCleanupErr("ConPTY output pipe writer Close", err)
 			}
-		}
-		if drain != nil {
-			<-drain
 		}
 		p.mu.Lock()
 		if p.drainErr != nil {

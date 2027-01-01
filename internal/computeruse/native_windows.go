@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"syscall"
 	"unsafe"
 
 	"github.com/lxn/win"
@@ -30,7 +29,7 @@ const (
 	winKeyUp      = 0x0002
 )
 
-func (n Native) Act(ctx context.Context, a Action) (Result, error) {
+func (n Native) Act(ctx context.Context, a Action) (result Result, err error) {
 	ctx, done, err := n.lifecycle.operationContext(ctx)
 	if err != nil {
 		return Result{}, err
@@ -44,6 +43,15 @@ func (n Native) Act(ctx context.Context, a Action) (Result, error) {
 		return Result{}, err
 	}
 	defer release()
+	before := foregroundFocus()
+	defer func() {
+		after := foregroundFocus()
+		if err == nil {
+			result.InputContext = &InputContext{Before: before, After: after, X: a.X, Y: a.Y}
+		} else {
+			err = fmt.Errorf("%w (foreground before pid=%d window=%d; after pid=%d window=%d)", err, before.PID, before.Window, after.PID, after.Window)
+		}
+	}()
 	ds, err := n.Displays(ctx)
 	if err != nil {
 		return Result{}, err
@@ -63,6 +71,22 @@ func (n Native) Act(ctx context.Context, a Action) (Result, error) {
 	}
 	if a.Type == "drag" && !image.Pt(a.ToX, a.ToY).In(d.Bounds) {
 		return Result{}, errors.New("drag destination outside display")
+	}
+	if a.Type == "click" && n.lifecycle != nil {
+		n.lifecycle.inputTarget.Store(0)
+		n.lifecycle.inputTargetPID.Store(0)
+	}
+	var clicked WindowFocus
+	if a.Type == "click" || a.Type == "drag" || a.Type == "scroll" {
+		clicked = windowAt(a.X, a.Y)
+		if !allowedInputWindow(clicked) {
+			return Result{}, fmt.Errorf("refusing pointer input to FeatherAgent or unknown window (pid=%d window=%d)", clicked.PID, clicked.Window)
+		}
+	}
+	if a.Type == "key" || a.Type == "type" {
+		if err := n.requireInputTarget(); err != nil {
+			return Result{}, err
+		}
 	}
 	move := func(x, y int) error {
 		if e := ctx.Err(); e != nil {
@@ -120,6 +144,18 @@ func (n Native) Act(ctx context.Context, a Action) (Result, error) {
 				}
 			}
 		}
+		if err == nil && (a.Button == "" || a.Button == "left") {
+			if !waitForInputTarget(clicked) {
+				if n.lifecycle != nil {
+					n.lifecycle.inputTarget.Store(0)
+				}
+				return Result{}, fmt.Errorf("clicked window did not acquire foreground (target pid=%d window=%d)", clicked.PID, clicked.Window)
+			}
+			if n.lifecycle != nil {
+				n.lifecycle.inputTargetPID.Store(clicked.PID)
+				n.lifecycle.inputTarget.Store(clicked.Window)
+			}
+		}
 	case "drag":
 		down, up, e := winButton(a.Button)
 		if e != nil {
@@ -163,21 +199,20 @@ func (n Native) Act(ctx context.Context, a Action) (Result, error) {
 			keyIDs[i] = uint32(vk)
 		}
 		err = runKeySequence(ctx, keyIDs,
-			func(v uint32) error { return key(uint16(v), 0) },
+			func(v uint32) error {
+				if err := n.requireInputTarget(); err != nil {
+					return err
+				}
+				return key(uint16(v), 0)
+			},
 			func(v uint32) error { return keyRaw(uint16(v), 0, winKeyUp) })
 	case "type":
-		utf := syscall.StringToUTF16(a.Text)
-		for _, unit := range utf[:len(utf)-1] {
-			if err = ctx.Err(); err != nil {
-				break
+		err = sendUnicodeText(a.Text, ctx.Err, func(unit uint16) error {
+			if err := n.requireInputTarget(); err != nil {
+				return err
 			}
-			if err = keyRaw(0, unit, winUnicode); err != nil {
-				break
-			}
-			if err = keyRaw(0, unit, winUnicode|winKeyUp); err != nil {
-				break
-			}
-		}
+			return sendUnicodePair(unit)
+		}, func() error { return waitUnicodeKeyInterval(ctx) })
 	default:
 		return Result{}, fmt.Errorf("unsupported action %q", a.Type)
 	}
@@ -185,6 +220,17 @@ func (n Native) Act(ctx context.Context, a Action) (Result, error) {
 		return Result{}, err
 	}
 	return Result{OK: true, Action: a.Type, Message: "desktop action completed"}, nil
+}
+func sendUnicodePair(unit uint16) error {
+	pair := unicodeKeyPair(unit)
+	if n := win.SendInput(2, unsafe.Pointer(&pair[0]), int32(unsafe.Sizeof(pair[0]))); n != 2 {
+		if n == 1 {
+			// Best effort release: do not leave an injected key down.
+			_ = win.SendInput(1, unsafe.Pointer(&pair[1]), int32(unsafe.Sizeof(pair[1])))
+		}
+		return errors.New("Windows SendInput rejected the keyboard event")
+	}
+	return nil
 }
 func winButton(s string) (uint32, uint32, error) {
 	switch s {

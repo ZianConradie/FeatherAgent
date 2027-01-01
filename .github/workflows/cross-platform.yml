@@ -2,6 +2,8 @@ name: Cross-platform Go CI
 
 on:
   push:
+    branches: [main]
+    tags: ['v0.9.0*']
   pull_request:
   workflow_dispatch:
 
@@ -11,7 +13,8 @@ permissions:
 # Keep only the newest run for a branch/PR. Release tags use their own group and
 # are never cancelled by pushes to the source branch.
 concurrency:
-  group: feather-ci-${{ github.workflow }}-${{ github.ref }}
+  # Pull requests qualify feature branches. Push events cover main and release tags.
+  group: feather-ci-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
@@ -161,6 +164,7 @@ jobs:
         run: |
           $out = Join-Path $env:RUNNER_TEMP 'Feather Agent Distribution'
           $install = Join-Path $env:RUNNER_TEMP 'Isolated Feather Agent Install'
+          $filesystemRoot = [IO.Path]::GetPathRoot($env:RUNNER_TEMP)
           $userPath = [Environment]::GetEnvironmentVariable('Path','User')
           & ./packaging/windows/build.ps1 -OutputDir $out
           if ($LASTEXITCODE -ne 0) { throw 'Windows package build failed' }
@@ -177,9 +181,31 @@ jobs:
           # Users extract the ZIP and invoke the installer from its FeatherAgent
           # subdirectory. The installer locates the parent ZIP automatically.
           $artifactPackage = Join-Path $artifactDir 'FeatherAgent'
-          foreach ($script in @('install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1')) { if (-not (Test-Path (Join-Path $artifactPackage $script))) { throw "Final archive missing $script" } }
+          foreach ($file in @('featheragent.png','featheragent.ico','install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1')) { if (-not (Test-Path (Join-Path $artifactPackage $file))) { throw "Final archive missing $file" } }
           $windowsPowerShell = Get-Command powershell.exe -ErrorAction Stop
           $powerShellCore = Get-Command pwsh.exe -ErrorAction Stop
+          $rootGuardCommand = @'
+          $ErrorActionPreference = 'Stop'
+          if ($env:FEATHERAGENT_ROOT_GUARD_KIND -eq 'uninstall') {
+            function global:Remove-Item { throw 'Root guard qualification intercepted filesystem deletion.' }
+          }
+          try {
+            $scriptPath = $env:FEATHERAGENT_ROOT_GUARD_SCRIPT
+            if ($env:FEATHERAGENT_ROOT_GUARD_KIND -eq 'install') {
+              & $scriptPath -Archive $env:FEATHERAGENT_ROOT_GUARD_ARCHIVE -InstallDir $env:FEATHERAGENT_ROOT_GUARD_PATH -NoPath
+            } else {
+              & $scriptPath -InstallDir $env:FEATHERAGENT_ROOT_GUARD_PATH
+            }
+          } catch {
+            if ($_.Exception.Message -match 'dedicated directory below a filesystem root') { exit 0 }
+            [Console]::Error.WriteLine($_.Exception.Message)
+            exit 1
+          }
+          [Console]::Error.WriteLine('The installer accepted a filesystem-root target.')
+          exit 2
+          '@
+          $pathBeforeRootGuard = [Environment]::GetEnvironmentVariable('Path','User')
+          try {
           foreach ($engine in @(@{Name='Windows PowerShell 5.1'; Path=$windowsPowerShell.Source}, @{Name='PowerShell Core'; Path=$powerShellCore.Source})) {
             Write-Host "Checking packaged scripts with $($engine.Name)"
             foreach ($script in @('install.ps1','uninstall.ps1','integrations/ddgs/setup.ps1')) {
@@ -188,6 +214,22 @@ jobs:
               & $engine.Path -NoProfile -NonInteractive -Command $parseCommand
               if ($LASTEXITCODE -ne 0) { throw "$($engine.Name) parse failure in $script" }
             }
+            foreach ($scriptName in @('install.ps1','uninstall.ps1')) {
+              $env:FEATHERAGENT_ROOT_GUARD_SCRIPT = Join-Path $artifactPackage $scriptName
+              $env:FEATHERAGENT_ROOT_GUARD_KIND = if ($scriptName -eq 'install.ps1') { 'install' } else { 'uninstall' }
+              # If root rejection regresses, a missing archive makes the
+              # installer stop before it creates a stage or touches the root.
+              $env:FEATHERAGENT_ROOT_GUARD_ARCHIVE = Join-Path $artifactDir 'root-guard-nonexistent-fixture.zip'
+              foreach ($targetPath in @($filesystemRoot, '\\featheragent-ci.invalid\share\')) {
+                $env:FEATHERAGENT_ROOT_GUARD_PATH = $targetPath
+                $guardOutput = & $engine.Path -NoProfile -NonInteractive -Command $rootGuardCommand 2>&1
+                if ($LASTEXITCODE -ne 0) { throw "$($engine.Name) $scriptName did not reject root target '$targetPath': $guardOutput" }
+              }
+            }
+          }
+          } finally {
+          [Environment]::SetEnvironmentVariable('Path',$pathBeforeRootGuard,'User')
+          Remove-Item Env:FEATHERAGENT_ROOT_GUARD_SCRIPT,Env:FEATHERAGENT_ROOT_GUARD_KIND,Env:FEATHERAGENT_ROOT_GUARD_ARCHIVE,Env:FEATHERAGENT_ROOT_GUARD_PATH -ErrorAction SilentlyContinue
           }
           # Run install/uninstall scripts from only the extracted final artifact.
           # Isolate user PATH so the test proves the installer creates the entry.
@@ -196,11 +238,17 @@ jobs:
           $sentinelPath = if ($originalUserPath) { "$originalUserPath;$existingPathEntry" } else { $existingPathEntry }
           [Environment]::SetEnvironmentVariable('Path',$sentinelPath,'User')
           try {
-            # Install as users do: invoke the script from its extracted package
-            # folder and let it locate the adjacent app ZIP automatically.
+            # Exercise browser-suffixed download discovery from the extracted package.
+            $renamedArtifact = Join-Path $artifactDir 'FeatherAgent-windows-amd64 (1).zip'
+            Copy-Item $artifactZip $renamedArtifact
+            Remove-Item $artifactZip
             Push-Location $artifactPackage
-            try { & .\install.ps1 -InstallDir $install } finally { Pop-Location }
-            if ($LASTEXITCODE -ne 0) { throw 'Extracted-package installer failed' }
+            try { & .\install.ps1 -InstallDir $install } finally {
+              Pop-Location
+              Copy-Item $renamedArtifact $artifactZip -Force
+              Remove-Item $renamedArtifact -Force
+            }
+            if ($LASTEXITCODE -ne 0) { throw 'Extracted-package installer failed to discover the single browser-suffixed ZIP' }
             $installedUserPath = [Environment]::GetEnvironmentVariable('Path','User')
             $pathEntries = @($installedUserPath -split ';')
             if ($pathEntries -notcontains $existingPathEntry) { throw 'Installer dropped pre-existing user PATH entry' }
@@ -218,6 +266,12 @@ jobs:
             }
           } finally { [Environment]::SetEnvironmentVariable('Path',$originalUserPath,'User') }
           if (-not (Test-Path (Join-Path $install 'featheragent.exe'))) { throw 'Installer did not install launcher' }
+          $shortcutDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'FeatherAgent'
+          $shortcutPath = Join-Path $shortcutDir 'FeatherAgent.lnk'
+          if (-not (Test-Path -LiteralPath $shortcutPath)) { throw 'Installer did not create the Start menu shortcut' }
+          $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
+          if ($shortcut.TargetPath -ine (Join-Path $install 'featheragent.exe') -or $shortcut.Arguments -ne 'desktop') { throw 'Start menu shortcut does not launch the installed desktop app' }
+          if ($shortcut.IconLocation -notmatch [regex]::Escape((Join-Path $install 'featheragent.ico'))) { throw 'Start menu shortcut does not use the FeatherAgent icon' }
           if (-not (Test-Path (Join-Path $install 'feather-rtk.exe'))) { throw 'RTK companion missing' }
           if (-not (Test-Path (Join-Path $install 'integrations/ddgs/ddgs_bridge.py'))) { throw 'DDGS files missing' }
           if (-not (Test-Path (Join-Path $install 'THIRD_PARTY_NOTICES.md'))) { throw 'Third-party notices missing' }
@@ -227,6 +281,7 @@ jobs:
           Set-Content -LiteralPath (Join-Path $install '.featheragent') -Value 'preserve-session'
           $userPath = [Environment]::GetEnvironmentVariable('Path','User')
           & (Join-Path $artifactPackage 'install.ps1') -Archive $artifactZip -InstallDir $install -NoPath
+          if (-not (Test-Path -LiteralPath $shortcutPath)) { throw 'Upgrade removed the Start menu shortcut' }
           if ((Get-Content (Join-Path $install 'credentials.json')) -ne 'preserve-me') { throw 'Upgrade lost credentials' }
           if ((Get-Content (Join-Path $install '.featheragent')) -ne 'preserve-session') { throw 'Upgrade lost session data' }
           $user = Join-Path $env:RUNNER_TEMP 'Feather Agent User Data'
@@ -238,6 +293,7 @@ jobs:
           if ([Environment]::GetEnvironmentVariable('Path','User') -ne $userPath) { throw 'NoPath upgrade modified the user PATH entry' }
           & (Join-Path $install 'uninstall.ps1') -InstallDir $install
           if (Test-Path $install) { throw 'Uninstaller left installation directory' }
+          if (Test-Path -LiteralPath $shortcutPath) { throw 'Uninstaller left the Start menu shortcut' }
           Remove-Item $out,$install -Recurse -Force -ErrorAction SilentlyContinue
       - name: Build and test native macOS distribution
         if: ${{ matrix.goos == 'darwin' }}

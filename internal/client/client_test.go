@@ -60,8 +60,11 @@ func (f fakeAPI) InvokeSkill(context.Context, string, string, string) (Turn, err
 func (f fakeAPI) Compact(context.Context, string) (Compaction, error) { return Compaction{}, nil }
 
 func TestCopySnapshotPreservesMessagesAndInteractionQuestions(t *testing.T) {
-	s := gateway.Snapshot{Session: sessions.Metadata{ID: "s"}, Configuration: &gateway.ConfigView{Context: config.Context{WindowTokens: 42}}, Messages: []agent.Message{{Role: "assistant", Content: "hello", ToolCalls: []agent.ToolCall{{ID: "c", Name: "read", Arguments: json.RawMessage(`{"path":"x"}`)}}}}, Interactions: []gateway.Interaction{{ID: "i", Questions: []interaction.Question{{Question: "pick", Choices: []string{"a", "b"}}}}}}
+	s := gateway.Snapshot{Session: sessions.Metadata{ID: "s"}, ActiveStreamText: "published prefix", Configuration: &gateway.ConfigView{Context: config.Context{WindowTokens: 42}}, Messages: []agent.Message{{Role: "assistant", Content: "hello", ToolCalls: []agent.ToolCall{{ID: "c", Name: "read", Arguments: json.RawMessage(`{"path":"x"}`)}}}}, Interactions: []gateway.Interaction{{ID: "i", Questions: []interaction.Question{{Question: "pick", Choices: []string{"a", "b"}}}}}}
 	out := copySnapshot(s)
+	if out.ActiveStreamText != "published prefix" {
+		t.Fatalf("active stream prefix was not copied: %q", out.ActiveStreamText)
+	}
 	if len(out.Messages) != 1 || len(out.Messages[0].ToolCalls) != 1 || out.Messages[0].ToolCalls[0].Arguments != `{"path":"x"}` {
 		t.Fatalf("message conversion lost tool calls: %+v", out.Messages)
 	}

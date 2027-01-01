@@ -86,8 +86,10 @@ type turn struct {
 	id         string
 	cancel     context.CancelFunc
 	cancelling bool
+	finishing  bool
 	done       chan struct{}
 	goal       bool
+	streamText strings.Builder
 }
 type subscriber struct {
 	presentation bool
@@ -129,8 +131,22 @@ func New(opts Options) (*Gateway, error) {
 	return &Gateway{sessions: map[string]*entry{}, store: store, usageStore: us, live: opts.Live, interactive: opts.Interactive, replayLimit: replay, subscriberBuffer: buffer}, nil
 }
 func (g *Gateway) Create(ctx context.Context, dir string) (*sessions.Runtime, error) {
+	g.configMu.Lock()
+	defer g.configMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// Validate the live provider/model configuration before persisting a new
+	// session record. Otherwise a first-run configuration error leaves a failed
+	// entry in the session list even though no usable runtime was created.
+	if g.live {
+		cfg, err := config.Load(dir)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := runtimebuild.ConfiguredRuntime(cfg); err != nil {
+			return nil, err
+		}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -210,6 +226,9 @@ func (g *Gateway) construct(meta sessions.Metadata) (*sessions.Runtime, error) {
 	}
 	e := &entry{session: wrapped, steering: make(chan string, 32), queue: newPendingMessageQueue(), subscribers: make(map[uint64]*subscriber), state: append([]agent.Message(nil), runtime.History...), pending: make(map[string]*pendingInteraction), interactionHistory: make(map[string]Interaction), subagentCancels: make(map[string]context.CancelFunc), providerHealth: make(map[string]ProviderHealth)}
 	e.redact = redactorForRuntimeConfig(meta.WorkingDir)
+	configureArchiveRedaction(wrapped.Archive, e.redact)
+	wrapped.RedactEvent = func(event agent.Event) agent.Event { return redactEvent(event, e.redact) }
+	wrapped.RedactRecord = func(record sessions.Record) sessions.Record { return redactSessionRecord(record, e.redact) }
 	restored, hasRestoredGoal, loadGoalErr := loadGoalState(g.store, meta.ID)
 	if loadGoalErr != nil {
 		if runtime.Close != nil {
@@ -260,6 +279,8 @@ func (g *Gateway) Get(id string) (*sessions.Runtime, error) {
 
 // Start uses a gateway-owned context; ctx only controls request acceptance. Cancel is explicit.
 func (g *Gateway) Start(ctx context.Context, id, input string, steering <-chan string) (Handle, error) {
+	g.configMu.Lock()
+	defer g.configMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return Handle{}, err
 	}
@@ -331,8 +352,9 @@ func (g *Gateway) startTurnLocked(e *entry, input string, steering <-chan string
 		defer close(t.done)
 		for item := range ev {
 			e.publish(t.id, item, g.replayLimit)
+			publicItem := redactEvent(item, e.redact)
 			select {
-			case out <- item:
+			case out <- publicItem:
 			default:
 			}
 		}
@@ -598,10 +620,11 @@ func (g *Gateway) Cancel(id string) error {
 		e.queuePaused = true
 		g.publishQueueLocked(e, "paused", "", "")
 	}
-	e.mu.Unlock()
 	if compactCancel != nil {
 		compactCancel()
 	}
+	// Keep cancellation and the transition marker atomic with turn completion.
+	e.mu.Unlock()
 	if t != nil {
 		g.cancelTurnInteractions(e, t)
 	}
@@ -984,6 +1007,11 @@ func (g *Gateway) subscribe(id string, after uint64, presentation bool) (*Subscr
 	if presentation {
 		visibleHistory = presentationMessages(history)
 	}
+	// Keep the in-flight assistant output in snapshots so clients that switch
+	// away and reattach during streaming can restore the complete visible prefix.
+	if e.active != nil && e.active.streamText.Len() > 0 {
+		visibleHistory = append(append([]agent.Message(nil), visibleHistory...), agent.Message{Role: "assistant", Content: e.active.streamText.String()})
+	}
 	var goalSnapshot *GoalView
 	if e.goal != nil {
 		view := goalView(e.goal.state, time.Now().UTC())
@@ -994,6 +1022,7 @@ func (g *Gateway) subscribe(id string, after uint64, presentation bool) (*Subscr
 	if e.active != nil {
 		snapshot.ActiveTurnID = e.active.id
 		snapshot.ExecutionState = ExecutionRunning
+		snapshot.ActiveStreamText = redactText(e.active.streamText.String(), rd)
 		if e.active.cancelling {
 			snapshot.ExecutionState = ExecutionCancelling
 		}
@@ -1085,13 +1114,38 @@ func (g *Gateway) unsubscribe(e *entry, id uint64) {
 		close(sub.done)
 	}
 }
+func withoutImages(messages []agent.Message) []agent.Message {
+	out := append([]agent.Message(nil), messages...)
+	for i := range out {
+		out[i].Images = nil
+	}
+	return out
+}
+
 func (e *entry) publish(turnID string, event agent.Event, capacity int) {
 	pub := redactEvent(event, e.redact)
-	if event.Type == agent.EventContextSnapshot {
-		e.session.UpdateAgentHistory(event.Messages)
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if event.Type == agent.EventContextSnapshot {
+		// Keep context and the stream prefix in the same snapshot generation.
+		// The prefix is per provider round because prior rounds are already in
+		// the context snapshot. Screenshot bytes are turn-local to the runtime's
+		// provider loop and must not be retained by gateway history.
+		e.session.UpdateAgentHistory(withoutImages(event.Messages))
+	}
+	if e.active != nil && e.active.id == turnID {
+		switch event.Type {
+		case agent.EventCompleted, agent.EventCancelled, agent.EventFailed:
+			// Clients treat terminal events as completion and may submit
+			// configuration updates immediately. Keep those updates waiting
+			// through the gateway's final state transition below.
+			e.active.finishing = true
+		case agent.EventTextDelta:
+			e.active.streamText.WriteString(event.Text)
+		case agent.EventResponseReset, agent.EventContextSnapshot:
+			e.active.streamText.Reset()
+		}
+	}
 	if event.Type == agent.EventContextSnapshot {
 		e.state = append(e.state[:0], event.Messages...)
 		// Publish usage with every round snapshot so clients do not show a stale

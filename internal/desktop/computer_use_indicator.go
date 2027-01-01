@@ -29,24 +29,26 @@ type computerUseCall struct {
 }
 
 type computerUseIndicator struct {
-	mu        sync.Mutex
-	fileMu    sync.Mutex
-	app       *application.App
-	stopAllFn func() error
-	calls     map[string]computerUseCall
-	completed map[string]bool
-	full      map[string]application.Window
-	bounds    map[string]application.Rect
-	stop      application.Window
-	closed    bool
-	stopToken string
-	watchOnce sync.Once
+	mu         sync.Mutex
+	fileMu     sync.Mutex
+	app        *application.App
+	stopAllFn  func() error
+	calls      map[string]computerUseCall
+	completed  map[string]bool
+	full       map[string]application.Window
+	native     map[string]indicatorOverlay
+	bounds     map[string]application.Rect
+	stop       application.Window
+	nativeStop indicatorOverlay
+	closed     bool
+	stopToken  string
+	watchOnce  sync.Once
 }
 
 const computerUseFeedbackLifetime = 3 * time.Second
 
 func newComputerUseIndicator(app *application.App, stopAll func() error) *computerUseIndicator {
-	return &computerUseIndicator{app: app, stopAllFn: stopAll, calls: map[string]computerUseCall{}, completed: map[string]bool{}, full: map[string]application.Window{}, bounds: map[string]application.Rect{}}
+	return &computerUseIndicator{app: app, stopAllFn: stopAll, calls: map[string]computerUseCall{}, completed: map[string]bool{}, full: map[string]application.Window{}, native: map[string]indicatorOverlay{}, bounds: map[string]application.Rect{}}
 }
 
 func (b *Backend) clearComputerUseIndicator(session string) {
@@ -291,10 +293,17 @@ func (i *computerUseIndicator) showWindowsLocked() application.Window {
 	if len(screens) == 0 {
 		return nil
 	}
-	if len(i.full) == 0 {
+	if len(i.full) == 0 && len(i.native) == 0 {
 		i.bounds = map[string]application.Rect{}
 		for index, screen := range screens {
 			name := fmt.Sprintf("computer-use-overlay-%d", index)
+			if runtime.GOOS == "windows" {
+				if overlay, ok := newNativeIndicatorOverlay(screen.Bounds); ok {
+					i.native[name] = overlay
+					i.bounds[name] = screen.Bounds
+				}
+				continue
+			}
 			w := i.app.Window.NewWithOptions(application.WebviewWindowOptions{
 				Name: name, Title: "FeatherAgent Computer Use", Width: screen.Bounds.Width, Height: screen.Bounds.Height,
 				X: screen.Bounds.X - screen.WorkArea.X, Y: screen.Bounds.Y - screen.WorkArea.Y,
@@ -318,6 +327,24 @@ func (i *computerUseIndicator) showWindowsLocked() application.Window {
 			i.bounds[name] = screen.Bounds
 		}
 	}
+	for _, overlay := range i.native {
+		overlay.show()
+	}
+	if runtime.GOOS == "windows" {
+		if i.nativeStop == nil {
+			screen := i.app.Screen.GetPrimary()
+			if screen == nil {
+				screen = screens[0]
+			}
+			if stop, ok := newNativeIndicatorStop(screen.Bounds, func() { _ = i.stopAll() }); ok {
+				i.nativeStop = stop
+			}
+		}
+		if i.nativeStop != nil {
+			i.nativeStop.show()
+			return nil
+		}
+	}
 	if i.stop == nil {
 		screen := i.app.Screen.GetPrimary()
 		if screen == nil {
@@ -328,7 +355,7 @@ func (i *computerUseIndicator) showWindowsLocked() application.Window {
 			X: max(0, screen.Bounds.Width-290), Y: 12, Screen: screen, InitialPosition: application.WindowXY,
 			Frameless: true, AlwaysOnTop: true, BackgroundType: application.BackgroundTypeTransparent,
 			URL:     "/computer-use-indicator.html?mode=stop",
-			Windows: application.WindowsWindow{ExStyle: 0x08000000}, // WS_EX_NOACTIVATE
+			Windows: application.WindowsWindow{ExStyle: 0x08000000 | 0x00000008 | 0x00000080 | 0x00200000, WebView2CompositionHosting: true}, // NOACTIVATE, TOPMOST, TOOLWINDOW, NOREDIRECTIONBITMAP
 			Mac: application.MacWindow{Backdrop: application.MacBackdropTransparent, WindowLevel: application.MacWindowLevelStatus,
 				WindowClass: application.MacWindowClassPanel, PanelPreferences: application.MacPanelPreferences{NonActivating: true, FloatingPanel: true},
 				CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces | application.MacWindowCollectionBehaviorFullScreenAuxiliary},
@@ -356,9 +383,20 @@ func (i *computerUseIndicator) updateWindowsLocked(call computerUseCall) {
 		inside := showCursor && localX >= 0 && localY >= 0 && localX < bounds.Width && localY < bounds.Height
 		window.ExecJS(fmt.Sprintf("window.__featherComputerUseUpdate&&window.__featherComputerUseUpdate(%q,%d,%d,%t,%t)", call.Action, localX, localY, call.Click && inside, inside))
 	}
+	for name, overlay := range i.native {
+		bounds := i.bounds[name]
+		inside := showCursor && x >= bounds.X && y >= bounds.Y && x < bounds.X+bounds.Width && y < bounds.Y+bounds.Height
+		overlay.update(x, y, inside, call.Click && inside)
+	}
 }
 
 func (i *computerUseIndicator) hideWindowsLocked() {
+	if i.nativeStop != nil {
+		i.nativeStop.hide()
+	}
+	for _, overlay := range i.native {
+		overlay.hide()
+	}
 	for _, w := range i.full {
 		w.Hide()
 	}
@@ -374,6 +412,12 @@ func (i *computerUseIndicator) close() {
 		return
 	}
 	i.closed = true
+	if i.nativeStop != nil {
+		i.nativeStop.close()
+	}
+	for _, overlay := range i.native {
+		overlay.close()
+	}
 	for _, w := range i.full {
 		w.Close()
 	}
@@ -423,13 +467,15 @@ func (i *computerUseIndicator) writeWaylandState(call *computerUseCall) error {
 	}
 	i.fileMu.Lock()
 	defer i.fileMu.Unlock()
-	if call != nil {
-		i.mu.Lock()
-		closed := i.closed
-		i.mu.Unlock()
-		if closed {
-			return nil
-		}
+	// Callers may have captured a snapshot before waiting on fileMu. Resolve
+	// against the current indicator state while writes are serialized so a
+	// delayed active snapshot cannot resurrect an action after it was removed.
+	i.mu.Lock()
+	call = i.latestLocked()
+	closed := i.closed
+	i.mu.Unlock()
+	if closed {
+		call = nil
 	}
 	state := waylandIndicatorState{Updated: time.Now().UTC()}
 	if call != nil {

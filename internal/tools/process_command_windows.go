@@ -4,15 +4,22 @@ package tools
 
 import (
 	"fmt"
-	"golang.org/x/sys/windows"
 	"os/exec"
 	"sync"
+	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 var jobsMu sync.Mutex
 var jobByPID = map[int]windows.Handle{}
 
-func configureProcess(cmd *exec.Cmd) {}
+func configureProcess(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
+}
 
 // assignProcessToJob opens the PID as a real Windows process handle. A PID is
 // not an OS handle and must never be converted to windows.Handle.

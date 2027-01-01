@@ -90,7 +90,7 @@ func (t *TodoTool) bindSession(workDir, owner string, persisted []byte, migrate 
 		relative = filepath.Join(".featheragent", "todos", scoped+".json")
 	}
 	path := filepath.Join(abs, relative)
-	state, err := loadTodoState(path)
+	state, err := loadTodoState(abs, path)
 	if err != nil {
 		return err
 	}
@@ -113,8 +113,16 @@ func (t *TodoTool) bindSession(workDir, owner string, persisted []byte, migrate 
 	return err
 }
 
-func loadTodoState(path string) (TodoState, error) {
-	data, err := os.ReadFile(path)
+func loadTodoState(workDir, path string) (TodoState, error) {
+	root, relative, err := openWorkspaceRoot(workDir, path)
+	if errors.Is(err, os.ErrNotExist) {
+		return TodoState{}, nil
+	}
+	if err != nil {
+		return TodoState{}, err
+	}
+	defer root.Close()
+	data, err := root.ReadFile(relative)
 	if errors.Is(err, os.ErrNotExist) {
 		return TodoState{}, nil
 	}
@@ -214,8 +222,13 @@ func (t *TodoTool) persistLocked(state TodoState) error {
 	if err != nil {
 		return err
 	}
+	root, relative, err := openWorkspaceRoot(t.WorkDir, t.Path)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	var expected *string
-	if current, err := os.ReadFile(t.Path); err == nil {
+	if current, err := root.ReadFile(relative); err == nil {
 		hash := hashBytes(current)
 		expected = &hash
 	} else if errors.Is(err, os.ErrNotExist) {
@@ -224,7 +237,7 @@ func (t *TodoTool) persistLocked(state TodoState) error {
 	} else {
 		return err
 	}
-	return atomicWrite(t.Path, append(data, '\n'), expected)
+	return atomicWriteInRoot(root, relative, append(data, '\n'), expected)
 }
 
 func mergeTodos(existing, incoming []TodoItem, merge bool, revision int64) (TodoState, error) {

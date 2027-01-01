@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/featheragent/featheragent/internal/agent"
+	"github.com/featheragent/featheragent/internal/config"
 	"github.com/featheragent/featheragent/internal/demo"
 	"github.com/featheragent/featheragent/internal/deployment"
 	"github.com/featheragent/featheragent/internal/runtimebuild"
@@ -207,6 +208,49 @@ func TestVersionCommand(t *testing.T) {
 	}
 	if got := stdout.String(); got != "v0.9.0\n" {
 		t.Fatalf("version output = %q", got)
+	}
+}
+
+func TestGatewayAndDesktopEntryPointsLoadCredentials(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("FEATHERAGENT_CONFIG_HOME", root)
+	const envName = "FEATHER_TEST_ENTRY_CREDENTIAL"
+	os.Unsetenv(envName)
+	t.Cleanup(func() { os.Unsetenv(envName) })
+	credDir := filepath.Join(root, "featheragent")
+	if err := os.MkdirAll(credDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	credPath := filepath.Join(credDir, "credentials.sh")
+	if err := os.WriteFile(credPath, []byte("export "+envName+"='entry-file-value'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SecureCredentialFile(credPath); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"desktop"},
+		{"gateway", "start"},
+		{"gateway", "restart"},
+		{"--gateway-service"},
+		{"--gateway-internal", "--listen", "127.0.0.1:0", "--token", "test"},
+	} {
+		os.Unsetenv(envName)
+		if err := loadEntryCredentials(args); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if got := os.Getenv(envName); got != "entry-file-value" {
+			t.Fatalf("%v: loaded credential %q, want %q", args, got, "entry-file-value")
+		}
+	}
+	for _, args := range [][]string{{"gateway", "status"}, {"gateway", "stop"}, {"--version"}} {
+		os.Unsetenv(envName)
+		if err := loadEntryCredentials(args); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if _, ok := os.LookupEnv(envName); ok {
+			t.Fatalf("%v unexpectedly loaded credentials", args)
+		}
 	}
 }
 

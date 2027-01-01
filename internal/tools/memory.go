@@ -98,7 +98,7 @@ func (t *MemoryTool) ExecuteWithEvents(ctx context.Context, raw json.RawMessage,
 		if !validText([]byte(after)) {
 			return "", errors.New("memory content is invalid UTF-8")
 		}
-		if err := atomicWrite(path, []byte(after), expected); err != nil {
+		if err := t.FS.atomicWritePath(path, []byte(after), expected); err != nil {
 			t.FS.invalidate(path)
 			return "", err
 		}
